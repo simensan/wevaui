@@ -142,6 +142,8 @@ typedef struct weva_backdrop_effect {
     double blur_radius;
     float color_matrix[9];
     float color_offset[3];
+    /* Effective element opacity times filter opacity(). Composite the filtered
+     * image source-over; replacing the destination discards its contribution. */
     float color_alpha;
 } weva_backdrop_effect;
 

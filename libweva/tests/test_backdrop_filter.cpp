@@ -169,6 +169,41 @@ const char* kPage = "html, body { margin: 0; height: 100% }";
 
 } // namespace
 
+// Chrome/158.0.8127.37: a black filtered copy over red retains red at
+// opacity zero and contributes proportionally at 0.25/0.5/1. The filter's
+// opacity() composes with the element opacity. These checks cover source-over
+// ownership (including destination alpha), using the observed sRGB pixels.
+void test_backdrop_filter_opacity() {
+    for (double opacity : {0.0, 0.25, 0.5, 1.0}) {
+        const std::string css = std::string(kPage) +
+            "body { background:red } #g { position:absolute; left:40px; top:20px;"
+            "width:80px; height:60px; backdrop-filter:brightness(0); opacity:" +
+            std::to_string(opacity) + " }";
+        Rendered p(css, "<body><div id=g></div></body>");
+        int color[3];
+        p.at(80, 50, color);
+        CHECK(std::abs(color[0] - std::lround(255 * (1.0 - opacity))) <= 1);
+        CHECK(color[1] == 0 && color[2] == 0);
+        CHECK(std::abs(p.r.pixel(80, 50).a - 1.0) < 0.001);
+        CHECK(p.r.pixel(10, 50).r == 1.0f);
+        BackdropSpy spy;
+        paint_tree(p.f.tree, p.f.root, p.f.ctx, &spy);
+        if (opacity == 0) CHECK(spy.calls.empty());
+        else {
+            CHECK(spy.calls.size() == 1);
+            CHECK(std::abs(spy.calls[0].effect.color.alpha - opacity) < 0.001);
+        }
+    }
+    Rendered combined(std::string(kPage) +
+        "body { background:red } #g { position:absolute; left:40px; top:20px;"
+        "width:80px; height:60px; backdrop-filter:brightness(0) opacity(0.5);opacity:0.5}",
+        "<body><div id=g></div></body>");
+    int color[3];
+    combined.at(80, 50, color);
+    CHECK(std::abs(color[0] - 192) <= 1);
+    CHECK(std::abs(combined.r.pixel(80, 50).a - 1.0f) < 0.001);
+}
+
 // The colour half. A saturating backdrop-filter changes what is BEHIND the
 // element, which nothing else in the engine can do: every other effect only
 // changes what the element itself paints.

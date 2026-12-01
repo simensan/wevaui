@@ -1,0 +1,419 @@
+{
+  "date": "2026-12-01",
+  "base_revision": "66ca8d18abb83c7432e0095c809e8b5c3383860d",
+  "abi_minor": 46,
+  "scope": "Backdrop element/filter opacity and source-over compositing; no isolated opacity groups or backdrop roots",
+  "source_sha256": {
+    "libweva/src/paint.cpp": "4381d0ccb6d0cd96901124364b2a65a10dc4306d6a26bfd837c7a9a08148f433",
+    "libweva/src/software_renderer.cpp": "2971dd041dcdad5662712f71c973951b3efa444e87ba7739b1875fe98593ee93",
+    "libweva/include/weva/render_interface.h": "c3616065f8f98c15c4f0e09f7fb25b475811485b90461dbb5c7d3ca57582b3fd",
+    "libweva/include/weva_c.h": "8b23400cd1ad162c3bcaa726992b43df3f70c138ee67a03738756b7323e9aa94",
+    "Packages/com.wevaui/Runtime/Native/Resources/Weva-NativeBackdrop.shader": "31f631f06df9d7704d1f3dbcf2f70d268cd48330d7a7eb628fff552261f36a5e",
+    "hosts/godot/src/weva_node.cpp": "8d5a4af11219511e6939678bc2062137fc958067b22e9e0297b71e43b4c47135",
+    "libweva/tests/test_backdrop_filter.cpp": "b9807963ead1d80866cba92e4c26020080aee70f3a5552821432380dd6f2863b",
+    "Packages/com.wevaui/Tests/Editor/Native/NativeDocumentRenderTests.cs": "6af0b89223d69f72d78a12b79ec546b036c7cc7f9de4053ed98767db2cf6545f",
+    "Tools/oracle/check_backdrop_opacity_chrome.cjs": "8d8bd3f425c6233312ad5160e81da3280cc8b27843516826124ed00d3bac641f"
+  },
+  "checks": {
+    "windows_msvc_core": {
+      "passed": true,
+      "checks": 724952
+    },
+    "linux_gcc": {
+      "passed": true,
+      "suites": 21,
+      "main_checks": 724952,
+      "warnings": 0
+    },
+    "linux_clang": {
+      "passed": true,
+      "suites": 21,
+      "main_checks": 724952,
+      "warnings": 0
+    },
+    "unity_6000_4_1f1_native_editmode": {
+      "passed": 263,
+      "failed": 0,
+      "inconclusive": 2
+    },
+    "godot_4_7_2_native_host": {
+      "checks": 247,
+      "failed": 0
+    },
+    "chrome_reference": {
+      "browser": "Chrome/158.0.8127.37",
+      "rows": [
+        {
+          "name": "zero",
+          "opacity": 0,
+          "parent": 1,
+          "filter": "brightness(0)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            255,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 255,
+          "passed": true
+        },
+        {
+          "name": "quarter",
+          "opacity": 0.25,
+          "parent": 1,
+          "filter": "brightness(0)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            191,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 191,
+          "passed": true
+        },
+        {
+          "name": "half",
+          "opacity": 0.5,
+          "parent": 1,
+          "filter": "brightness(0)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            128,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 128,
+          "passed": true
+        },
+        {
+          "name": "full",
+          "opacity": 1,
+          "parent": 1,
+          "filter": "brightness(0)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            0,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 0,
+          "passed": true
+        },
+        {
+          "name": "nested-half",
+          "opacity": 1,
+          "parent": 0.5,
+          "filter": "brightness(0)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            255,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 255,
+          "passed": true
+        },
+        {
+          "name": "filter-half",
+          "opacity": 1,
+          "parent": 1,
+          "filter": "brightness(0) opacity(0.5)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            128,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 128,
+          "passed": true
+        },
+        {
+          "name": "combined-quarter",
+          "opacity": 0.5,
+          "parent": 1,
+          "filter": "brightness(0) opacity(0.5)",
+          "sample": [
+            80,
+            50
+          ],
+          "pixel": [
+            192,
+            0,
+            0,
+            255
+          ],
+          "expectedRed": 192,
+          "passed": true
+        }
+      ]
+    },
+    "software_pixels": [
+      {
+        "name": "zero",
+        "pixel": [
+          255,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          255,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "quarter",
+        "pixel": [
+          191,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          191,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "half",
+        "pixel": [
+          128,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          128,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "full",
+        "pixel": [
+          0,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "nested-half",
+        "pixel": [
+          128,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          255,
+          0,
+          0,
+          255
+        ],
+        "matches": false,
+        "known_group_limitation": true
+      },
+      {
+        "name": "filter-half",
+        "pixel": [
+          128,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          128,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "combined-quarter",
+        "pixel": [
+          191,
+          0,
+          0
+        ],
+        "chrome_pixel": [
+          192,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      }
+    ],
+    "godot_pixels": [
+      {
+        "name": "zero",
+        "pixel": [
+          255,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          255,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "quarter",
+        "pixel": [
+          191,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          191,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "half",
+        "pixel": [
+          127,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          128,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "full",
+        "pixel": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "nested-half",
+        "pixel": [
+          127,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          255,
+          0,
+          0,
+          255
+        ],
+        "matches": false,
+        "known_group_limitation": true
+      },
+      {
+        "name": "filter-half",
+        "pixel": [
+          127,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          128,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      },
+      {
+        "name": "combined-quarter",
+        "pixel": [
+          191,
+          0,
+          0,
+          255
+        ],
+        "chrome_pixel": [
+          192,
+          0,
+          0,
+          255
+        ],
+        "matches": true,
+        "known_group_limitation": false
+      }
+    ]
+  },
+  "binaries": {
+    "build-audit-msvc/libweva/tests/Release/weva_tests.exe": "d18fc6cbe47c153c8f741323b9e9ecb65f94ffd890019398006687df5b37cbd1",
+    "build-audit-msvc/Tools/weva_render/Release/weva_render.exe": "e6d2729128f776df0bf963c38403807002badb7000f881330e7a31ba9216b05d",
+    "build-audit-unity/Release/weva_core.dll": "18e2491d928ab182f66978a50df868495b5aa62d9e54b140984b82fa706f8cf9",
+    "hosts/godot/project/addons/weva/bin/libweva_godot.so": "533c8b3381c6cd546b9274e68b5d9abdf5e4f647ea86d5a02a8dcb1612f73dc4"
+  },
+  "evidence_root": "E:\\Convoy_Agentic-slots\\weva-glyph-batches\\build",
+  "known_limit": "Ancestor opacity does not establish a backdrop root. Nested-half remains red255 in Chrome but red128 in software and red127 in Godot; documented CSS group-opacity limitation, not claimed fixed. Linear render targets keep their existing linear blending contract.",
+  "correction": "The pinned base already returns before painting zero-opacity subtrees. The remaining defect fixed here is partial opacity; historical zero-opacity claims are not a fresh reproduction."
+}

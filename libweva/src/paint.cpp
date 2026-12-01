@@ -777,8 +777,8 @@ void draw_mesh(Mesh&& mesh, RenderInterface* backend, TextureHandle tex, double 
 //
 // The shape goes through the same transform and the same clip stack a fill
 // would, so a backdrop-filtered panel is confined by an ancestor's overflow
-// exactly as its background is. Opacity is deliberately NOT folded in: it
-// scales what the element paints, and the backdrop is not that.
+// exactly as its background is. The caller folds effective element opacity
+// into the filtered image alpha; the backend composites that image source-over.
 void filter_backdrop(Mesh&& cur, RenderInterface* backend, const BackdropEffect& effect,
                      const Transform2D* xform = nullptr, const ClipNode* clip = nullptr) {
     if (cur.empty()) return;
@@ -3826,7 +3826,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             }
             effect.color.alpha = cf.alpha;
         }
-        if (effect.blur_radius > 0 || !effect.color.is_identity()) {
+        const bool has_backdrop = effect.blur_radius > 0 || !effect.color.is_identity();
+        effect.color.alpha *= static_cast<float>(state.opacity);
+        if (has_backdrop && effect.color.alpha > 0) {
             // The shape is emitted TRANSPARENT on purpose. It is a region, not
             // something to paint, and a host that does not know this draw kind
             // will hand it to its rasterizer like any other: transparent, that

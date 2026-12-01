@@ -4,9 +4,9 @@
 // shader: each fragment blurs the copy under itself and applies the colour
 // matrix the core composed from the filter list (grayscale, sepia, saturate,
 // invert, brightness, contrast, opacity -- one affine transform in sRGB), so
-// nothing here parses CSS. It REPLACES what is behind the element (Blend One
-// Zero), as the Godot host's does; the element's own background is a later
-// draw that lands on top.
+// nothing here parses CSS. Composite the filtered copy source-over using the
+// effective element/filter opacity supplied by the core. The element's own
+// background is a later draw that lands on top.
 //
 // Where a fragment samples: its own pixel in the copy, which pass 1 made
 // in memory order. In the URP pass the sample's y is inverted when the
@@ -31,7 +31,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
         ZWrite Off
         ZTest Always
         Cull Off
-        Blend One Zero
+        Blend SrcAlpha OneMinusSrcAlpha, One OneMinusSrcAlpha
         Pass {
             HLSLPROGRAM
             #pragma vertex vert

@@ -82,6 +82,8 @@ struct ColorMatrix {
 struct BackdropEffect {
     // A CSS blur RADIUS, not a sigma; the sigma is half of it, as for a shadow.
     double blur_radius = 0;
+    // Alpha includes effective element opacity; composite the filtered image
+    // source-over the destination rather than replacing it at partial alpha.
     ColorMatrix color;
 };
 

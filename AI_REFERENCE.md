@@ -21,6 +21,12 @@ two inconclusive, Mono player 7/7. See the audit for scope and build identities.
 The [host-engine memory follow-up](docs/verification/host-engine-memory-20261101.md)
 records five-minute lifecycle controls for its identified SDK.
 
+The [2026-12-01 backdrop receipt](docs/verification/backdrop-opacity-20261201.json)
+qualifies partial-opacity compositing on the `66ca8d18` source line: MSVC core,
+21 GCC/Clang suites each, 263 Unity native passes and Godot pixel comparisons.
+Isolated opacity groups/backdrop roots remain unsupported. This is a focused
+qualification, not a rerun of the full integration checkpoint above.
+
 ## 1. What it is
 
 A **runtime HTML/CSS UI engine** — `libweva`, C++ behind a C ABI — hosted by a

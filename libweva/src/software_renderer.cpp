@@ -333,14 +333,14 @@ void SoftwareRenderer::filter_backdrop(const std::vector<Vertex>& vertices,
                 out[i] = std::clamp(out[i], 0.0f, 1.0f);
             }
             const float a = std::clamp(p[3] / 255.0f * effect.color.alpha, 0.0f, 1.0f);
-            // Blend the filtered backdrop back over the original by coverage,
-            // so an antialiased edge does not step.
+            // Composite the filtered image source-over, retaining the original
+            // backdrop at partial element/filter opacity and clipped edges.
             LinearColor& dst = pixels_[static_cast<size_t>(y) * width_ + x];
             const LinearColor filtered(out[0] * a, out[1] * a, out[2] * a, a);
-            dst.r += (filtered.r - dst.r) * cov;
-            dst.g += (filtered.g - dst.g) * cov;
-            dst.b += (filtered.b - dst.b) * cov;
-            dst.a += (filtered.a - dst.a) * cov;
+            dst.r += (filtered.r - dst.r * a) * cov;
+            dst.g += (filtered.g - dst.g * a) * cov;
+            dst.b += (filtered.b - dst.b * a) * cov;
+            dst.a += (filtered.a - dst.a * a) * cov;
         }
     }
 }

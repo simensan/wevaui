@@ -3633,11 +3633,10 @@ void WevaDocument::add_triangles(const RID& item, const weva_draw* draws, size_t
 // convention ambiguous and a transposed saturate is not obviously wrong on
 // screen.
 //
-// `blend_disabled` because a backdrop filter REPLACES what is behind the
-// element rather than drawing over it; the element's own background is a
-// separate draw that lands on top.
+// The filtered copy is composited source-over: the core supplies effective
+// element/filter opacity. The element background is a later draw.
 static const char* kBackdropShader = R"(shader_type canvas_item;
-render_mode blend_disabled, unshaded;
+render_mode blend_mix, unshaded;
 
 uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear;
 uniform float sigma = 0.0;

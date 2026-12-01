@@ -11,6 +11,12 @@ name. Pointer inheritance and replaced-image backgrounds have Chrome-backed
 regressions. Adoption into a separate host-engine SDK is a distinct qualification
 step; a passing core/Unity/Godot receipt does not prove that SDK contains it.
 
+Backdrop filters now blend their filtered copy using effective element/filter
+opacity. [Focused core and host checks](verification/backdrop-opacity-20261201.json)
+cover zero, quarter, half, full and combined opacity against Chrome pixels.
+The existing group-opacity limitation remains: a translucent ancestor does not
+create an isolated backdrop root, so nested filtering can differ from Chrome.
+
 ## Choose your host
 
 | Host | Requirements and tested scope | Start here |

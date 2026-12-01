@@ -284,6 +284,38 @@ namespace Weva.Tests.EditorTests.Native
             }
         }
 
+        [TestCase("0", "1", 255)]
+        [TestCase("0.25", "1", 191)]
+        [TestCase("0.5", "1", 128)]
+        [TestCase("1", "1", 0)]
+        [TestCase("0.5", "0.5", 192)]
+        public void Render_BackdropOpacity_PreservesDestination(string opacity, string filterOpacity, int expectedRed)
+        {
+            Assume.That(HasGraphics, "a graphics device is required");
+            using var doc = new NativeDocument(200, 100);
+            using var renderer = new NativeDocumentRenderer();
+            doc.LoadHtml("<body><div id=glass></div></body>");
+            doc.SetCss("html,body{margin:0;width:100%;height:100%;background:red}" +
+                "#glass{position:absolute;left:40px;top:20px;width:80px;height:60px;" +
+                "backdrop-filter:brightness(0) opacity(" + filterOpacity + ");opacity:" + opacity + "}");
+            doc.Update(0);
+            Texture2D image = renderer.RenderToTexture(doc, 200, 100, Color.clear);
+            try
+            {
+                Color32 inside = PageTopDown(image, 80, 50);
+                Assert.That(Near(inside, new Color32((byte)expectedRed, 0, 0, 255), 2), "Chrome source-over pixel: " + inside);
+                Assert.That(inside.a, Is.EqualTo(255), "an opaque destination stays opaque");
+                Assert.That(Near(PageTopDown(image, 10, 50), new Color32(255, 0, 0, 255)), "outside filter unchanged");
+                string directory = System.Environment.GetEnvironmentVariable("WEVA_AUDIT_RENDER_OUT");
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                    File.WriteAllBytes(Path.Combine(directory, "backdrop-" + opacity + "-" + filterOpacity + ".png"), image.EncodeToPNG());
+                }
+            }
+            finally { Object.DestroyImmediate(image); }
+        }
+
         [Test]
         public void Render_BlursTheBackdrop_AcrossAnEdge()
         {
