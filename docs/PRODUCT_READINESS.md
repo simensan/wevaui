@@ -11,11 +11,13 @@ name. Pointer inheritance and replaced-image backgrounds have Chrome-backed
 regressions. Adoption into a separate host-engine SDK is a distinct qualification
 step; a passing core/Unity/Godot receipt does not prove that SDK contains it.
 
-Backdrop filters now blend their filtered copy using effective element/filter
-opacity. [Focused core and host checks](verification/backdrop-opacity-20261201.json)
-cover zero, quarter, half, full and combined opacity against Chrome pixels.
-The existing group-opacity limitation remains: a translucent ancestor does not
-create an isolated backdrop root, so nested filtering can differ from Chrome.
+Opacity below one now creates an isolated transparent group. Overlapping
+children composite once, and descendant backdrop filters read the local group.
+Nested auto-fill/auto-fit grids also report intrinsic sizes independently of the
+previous wide layout. [Focused checks](verification/opacity-groups-grid-20261203.json)
+cover Chrome references, core, Unity and Godot. Godot retains one explicit parent
+snapshot dependency limit and requires the retained transparent-backbuffer patch
+for Vulkan; see [host constraints](../hosts/godot/README.md).
 
 ## Choose your host
 

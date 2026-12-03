@@ -111,6 +111,33 @@ struct Fixture {
 } // namespace
 
 void test_grid_items() {
+    // Chrome auto-repeat intrinsic matrix (24 exact layouts): an indefinite
+    // contribution materializes one repetition, then applies item placement.
+    // Re-layout the SAME tree after a wide pass to catch stale track floors.
+    for (const char* parent : {"grid", "flex"}) for (const char* repeat : {"auto-fill", "auto-fit"}) {
+        for (int span : {1, 2}) {
+            Fixture fixture;
+            CHECK(fixture.css(std::string("html,body{margin:0}#outer{display:") + parent +
+                ";grid-template-columns:1fr 380px;gap:24px}#list{flex:1}#details{flex:0 0 380px;height:200px}"
+                "#cards{display:grid;grid-template-columns:repeat(" + repeat +
+                ",minmax(140px,1fr));gap:16px}.card{height:80px}"));
+            std::string html = "<body><div id=outer><div id=list><div id=cards>";
+            for (int item = 0; item < 11; ++item) html += item == 0
+                ? "<div class=card style='grid-column:span " + std::to_string(span) + "'>Card</div>"
+                : "<div class=card>Card</div>";
+            html += "</div></div><div id=details>Details</div></div></body>";
+            CHECK(fixture.layout(html, 1920, 600));
+            for (double width : {1920.0, 960.0, 600.0, 1920.0}) {
+                BlockLayout layout(&fixture.tree, fixture.ctx, &fixture.metrics);
+                layout.layout_root(fixture.root, width, 600);
+                run_positioning(&fixture.tree, fixture.root, fixture.ctx, &layout);
+                const double expected_list = width - 404;
+                CHECK(near(fixture.box("list").width, expected_list));
+                CHECK(near(fixture.box("details").x, expected_list + 24));
+                CHECK(near(fixture.box("details").width, 380));
+            }
+        }
+    }
     // Edge-only grid reuse proves final track/area constraints before moving
     // any item. Check successive snapshots against complete fresh layouts,
     // including content distribution that moves each column differently.

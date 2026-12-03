@@ -404,6 +404,8 @@ void test_blurred_text_shadow_is_one_blurred_run() {
     // Counts draws rather than looking at pixels: the lattice and the blur can
     // both put ink in the same places, but one of them costs twenty-five draws.
     struct Counter : RenderInterface {
+        void begin_opacity_group(float) override {}
+        void end_opacity_group() override {}
         int draws = 0;
         int textured = 0;
         uint64_t next = 1;

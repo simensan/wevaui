@@ -401,9 +401,8 @@ double letter_spacing_of(const ComputedStyle* style, const LayoutContext& ctx, d
 
 std::vector<std::string_view> split_shadow_list(std::string_view s, char sep);
 
-// `opacity` scales every vertex alpha: the group is not composited through a
-// layer, so overlapping children of a translucent box double up where they
-// overlap. A layer per opacity group is the later, exact form.
+// Color filters are evaluated on vertex colors; element opacity is owned by
+// the isolated group around its subtree.
 float srgb_to_linear_f(float v);
 float linear_to_srgb_f(float v) {
     if (v <= 0) return 0;
@@ -3641,12 +3640,18 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     const auto containing_blocks = containing_block_kinds(b);
     if (containing_blocks.absolute) state.absolute_cb = id;
     if (containing_blocks.fixed) state.fixed_cb = id;
-    if (decorated && b.style) state.opacity *= resolve_opacity(b.style);
+    const double own_opacity = decorated && b.style ? resolve_opacity(b.style) : 1.0;
     // Group opacity cannot be undone by a descendant. Keep layout and hit
     // testing intact, but do not rasterize gradients, glyphs or shadows whose
     // final alpha is zero. Capture an empty subtree so a later opacity change
     // invalidates/repaints it through the normal retained-paint path.
-    if (state.opacity <= 0) return;
+    if (own_opacity <= 0) return;
+    const bool isolated = own_opacity < 1.0;
+    struct OpacityGroupScope {
+        RenderInterface* backend;
+        ~OpacityGroupScope() { if (backend) backend->end_opacity_group(); }
+    } opacity_group{isolated ? paint.backend : nullptr};
+    if (opacity_group.backend) opacity_group.backend->begin_opacity_group(static_cast<float>(own_opacity));
     // `mix-blend-mode`: told to the backend once per box, and again when the
     // box's subtree is done, so a sibling painted after it is back to the
     // parent's mode.
@@ -3827,7 +3832,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             effect.color.alpha = cf.alpha;
         }
         const bool has_backdrop = effect.blur_radius > 0 || !effect.color.is_identity();
-        effect.color.alpha *= static_cast<float>(state.opacity);
+        effect.source_parent = isolated;
         if (has_backdrop && effect.color.alpha > 0) {
             // The shape is emitted TRANSPARENT on purpose. It is a region, not
             // something to paint, and a host that does not know this draw kind

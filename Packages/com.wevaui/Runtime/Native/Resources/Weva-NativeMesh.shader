@@ -36,7 +36,7 @@ Shader "Hidden/Weva/NativeMesh" {
         ZWrite Off
         ZTest Always
         Cull Off
-        Blend [_WevaSrcBlend] [_WevaDstBlend]
+        Blend [_WevaSrcBlend] [_WevaDstBlend], One OneMinusSrcAlpha
         BlendOp [_WevaBlendOp]
         Pass {
             HLSLPROGRAM

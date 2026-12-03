@@ -253,6 +253,8 @@ int main(int argc, char** argv) {
     const weva_draw* draws = weva_document_draws(doc, &draw_count);
     for (size_t i = 0; i < draw_count; ++i) {
         const weva_draw& d = draws[i];
+        if (d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP) { renderer.begin_opacity_group(d.group_opacity); continue; }
+        if (d.kind == WEVA_DRAW_END_OPACITY_GROUP) { renderer.end_opacity_group(); continue; }
         if (d.vertex_count == 0 || d.index_count == 0) continue;
 
         std::vector<weva::Vertex> vertices(d.vertex_count);
@@ -292,6 +294,7 @@ int main(int argc, char** argv) {
                 effect.color.add[r] = d.backdrop.color_offset[r];
             }
             effect.color.alpha = d.backdrop.color_alpha;
+            effect.source_parent = d.backdrop.source_parent != 0;
             renderer.filter_backdrop(vertices, indices, effect);
             continue;
         }

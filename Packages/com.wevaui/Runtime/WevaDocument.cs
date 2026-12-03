@@ -935,7 +935,7 @@ namespace Weva
             {
                 if (_doc == null || !_visible || _renderer == null) return false;
                 _renderer.Sync(_doc);
-                return _renderer.BackdropDraws > 0;
+                return _renderer.BackdropDraws > 0 || _renderer.OpacityGroups > 0;
             }
         }
 #endif

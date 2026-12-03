@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -785,6 +786,8 @@ WevaDocument::~WevaDocument() {
     release_retained_batches();
     RenderingServer* rs_ = RenderingServer::get_singleton();
     if (backdrop_shader_.is_valid()) rs_->free_rid(backdrop_shader_);
+    for (RID shader : {opacity_shader_, opacity_filter_shader_, opacity_mask_shader_, opacity_mask_material_})
+        if (shader.is_valid()) rs_->free_rid(shader);
     for (const RID& r : rounded_materials_) {
         if (r.is_valid()) rs_->free_rid(r);
     }
@@ -831,6 +834,7 @@ RID WevaDocument::acquire_item(const RID& parent) {
 void WevaDocument::begin_items() {
     items_used_ = 0;
     backdrops_used_ = 0;
+    opacity_used_ = 0;
 }
 
 void WevaDocument::end_items() {
@@ -843,6 +847,7 @@ void WevaDocument::end_items() {
         if (layer_materials_[i].is_valid()) rs->free_rid(layer_materials_[i]);
     }
     layer_materials_.resize(backdrops_used_);
+    release_opacity_surfaces(opacity_used_);
 }
 
 void WevaDocument::release_layers() {
@@ -3635,9 +3640,7 @@ void WevaDocument::add_triangles(const RID& item, const weva_draw* draws, size_t
 //
 // The filtered copy is composited source-over: the core supplies effective
 // element/filter opacity. The element background is a later draw.
-static const char* kBackdropShader = R"(shader_type canvas_item;
-render_mode blend_mix, unshaded;
-
+static const char* kBackdropFunctions = R"(
 uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear;
 uniform float sigma = 0.0;
 uniform vec3 mat_r = vec3(1.0, 0.0, 0.0);
@@ -3645,39 +3648,146 @@ uniform vec3 mat_g = vec3(0.0, 1.0, 0.0);
 uniform vec3 mat_b = vec3(0.0, 0.0, 1.0);
 uniform vec3 mat_add = vec3(0.0);
 uniform float out_alpha = 1.0;
-
-void fragment() {
-    vec3 c;
-    if (sigma <= 0.0) {
-        c = texture(screen_tex, SCREEN_UV).rgb;
-    } else {
-        // A 7x7 Gaussian, spaced so the taps span about two sigma: enough of
-        // the kernel to look like a blur rather than a smear, in one pass.
-        // The reference rasteriser runs three box passes instead, so the two
-        // agree on shape and not to the last few units.
+vec4 filtered_backdrop(vec2 at, vec2 pixel_size) {
+    vec4 c = texture(screen_tex, at);
+    if (sigma > 0.0) {
         float d = sigma * 0.66;
-        vec3 acc = vec3(0.0);
+        vec4 acc = vec4(0.0);
         float wsum = 0.0;
         for (int y = -3; y <= 3; y++) {
             for (int x = -3; x <= 3; x++) {
                 vec2 o = vec2(float(x), float(y)) * d;
                 float w = exp(-dot(o, o) / (2.0 * sigma * sigma));
-                acc += texture(screen_tex, SCREEN_UV + o * SCREEN_PIXEL_SIZE).rgb * w;
+                acc += texture(screen_tex, at + o * pixel_size) * w;
                 wsum += w;
             }
         }
         c = acc / wsum;
     }
-    c = vec3(dot(mat_r, c), dot(mat_g, c), dot(mat_b, c)) + mat_add;
-    COLOR = vec4(clamp(c, vec3(0.0), vec3(1.0)), out_alpha);
+    // Canvas targets store premultiplied alpha. Blur all four channels and
+    // recover straight colour before the affine transform, then premultiply
+    // again. Empty local backdrops must stay empty even for brightness/offset.
+    if (c.a > 0.0) c.rgb /= c.a;
+    c.rgb = clamp(vec3(dot(mat_r, c.rgb), dot(mat_g, c.rgb), dot(mat_b, c.rgb)) + mat_add, vec3(0.0), vec3(1.0));
+    c.a = clamp(c.a * out_alpha, 0.0, 1.0);
+    c.rgb *= c.a;
+    return c;
 }
 )";
+static const char* kOpacityShader = R"(shader_type canvas_item;
+render_mode blend_premul_alpha, unshaded;
+uniform float opacity = 1.0;
+varying vec4 tint;
+void vertex() { tint = COLOR; }
+void fragment() {
+    vec4 c = texture(TEXTURE, UV);
+    COLOR = vec4(c.rgb * tint.rgb, c.a) * (opacity * tint.a);
+}
+)";
+static const char* kOpacityFilterFragment = R"(
+uniform float opacity = 1.0;
+uniform sampler2D shape_mask : repeat_disable, filter_nearest;
+varying vec4 tint;
+void vertex() { tint = COLOR; }
+void fragment() {
+    vec4 content = texture(TEXTURE, UV);
+    vec4 behind = filtered_backdrop(SCREEN_UV, SCREEN_PIXEL_SIZE) * texture(shape_mask, UV).a;
+    vec4 c = content + behind * (1.0 - content.a);
+    COLOR = vec4(c.rgb * tint.rgb, c.a) * (opacity * tint.a);
+}
+)";
+
+static void set_backdrop_parameters(RenderingServer* rs, const RID& material, const weva_backdrop_effect& effect) {
+    rs->material_set_param(material, "sigma", effect.blur_radius / 2.0);
+    rs->material_set_param(material, "mat_r", Vector3(effect.color_matrix[0],effect.color_matrix[1],effect.color_matrix[2]));
+    rs->material_set_param(material, "mat_g", Vector3(effect.color_matrix[3],effect.color_matrix[4],effect.color_matrix[5]));
+    rs->material_set_param(material, "mat_b", Vector3(effect.color_matrix[6],effect.color_matrix[7],effect.color_matrix[8]));
+    rs->material_set_param(material, "mat_add", Vector3(effect.color_offset[0],effect.color_offset[1],effect.color_offset[2]));
+    rs->material_set_param(material, "out_alpha", effect.color_alpha);
+}
+
+void WevaDocument::release_opacity_surfaces(size_t from) {
+    auto* rs = RenderingServer::get_singleton();
+    for (size_t i = from; i < opacity_surfaces_.size(); ++i) {
+        const auto& group = opacity_surfaces_[i];
+        for (RID resource : {group.root, group.canvas, group.viewport, group.material,
+                             group.mask_root, group.mask_canvas, group.mask_viewport})
+            if (resource.is_valid()) rs->free_rid(resource);
+    }
+    opacity_surfaces_.resize(from);
+}
+
+size_t WevaDocument::acquire_opacity_surface(const RID& parent_viewport) {
+    auto* rs = RenderingServer::get_singleton();
+    if (!opacity_shader_.is_valid()) {
+        opacity_shader_ = rs->shader_create();
+        rs->shader_set_code(opacity_shader_, String(kOpacityShader));
+        opacity_filter_shader_ = rs->shader_create();
+        rs->shader_set_code(opacity_filter_shader_, String("shader_type canvas_item; render_mode blend_premul_alpha, unshaded;\n") + kBackdropFunctions + kOpacityFilterFragment);
+        opacity_mask_shader_ = rs->shader_create();
+        rs->shader_set_code(opacity_mask_shader_, "shader_type canvas_item; render_mode unshaded; void fragment(){ COLOR=vec4(1.0); }");
+        opacity_mask_material_ = rs->material_create();
+        rs->material_set_shader(opacity_mask_material_, opacity_mask_shader_);
+    }
+    const size_t index = opacity_used_++;
+    if (index == opacity_surfaces_.size()) {
+        OpacitySurface group;
+        group.viewport = rs->viewport_create();
+        group.canvas = rs->canvas_create();
+        group.root = rs->canvas_item_create();
+        group.material = rs->material_create();
+        rs->viewport_attach_canvas(group.viewport, group.canvas);
+        rs->canvas_item_set_parent(group.root, group.canvas);
+        rs->viewport_set_transparent_background(group.viewport, true);
+        rs->viewport_set_disable_3d(group.viewport, true);
+        rs->viewport_set_active(group.viewport, true);
+        rs->viewport_set_clear_mode(group.viewport, RenderingServer::VIEWPORT_CLEAR_ALWAYS);
+        opacity_surfaces_.push_back(group);
+    }
+    auto& group = opacity_surfaces_[index];
+    rs->viewport_set_parent_viewport(group.viewport, parent_viewport);
+    rs->viewport_set_size(group.viewport, std::max(1, static_cast<int>(std::ceil(size_.x))), std::max(1, static_cast<int>(std::ceil(size_.y))));
+    // The immutable paint list only changes when this document redraws. Parent
+    // backdrop reads happen at composite time and still see live host pixels.
+    rs->viewport_set_update_mode(group.viewport, RenderingServer::VIEWPORT_UPDATE_ONCE);
+    rs->canvas_item_clear(group.root);
+    rs->material_set_shader(group.material, opacity_shader_);
+    if (group.mask_viewport.is_valid()) {
+        rs->canvas_item_clear(group.mask_root);
+        rs->viewport_set_update_mode(group.mask_viewport, RenderingServer::VIEWPORT_UPDATE_DISABLED);
+    }
+    return index;
+}
+
+bool WevaDocument::opacity_dependencies_supported(const weva_draw* draws, size_t count) {
+    // Godot's public canvas API has no same-frame parent-target snapshot for
+    // a child viewport. Defer the owner's filter to the group's composite;
+    // descendants may not then read that deferred filter. Reject the frame
+    // explicitly instead of sampling stale host pixels or flattening opacity.
+    std::vector<bool> owner_filters;
+    bool supported = true;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& draw = draws[i];
+        if (draw.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP) owner_filters.push_back(false);
+        else if (draw.kind == WEVA_DRAW_END_OPACITY_GROUP) {
+            if (owner_filters.empty()) { supported = false; break; }
+            owner_filters.pop_back();
+        } else if (draw.kind == WEVA_DRAW_BACKDROP_FILTER && !owner_filters.empty()) {
+            if (std::find(owner_filters.begin(), owner_filters.end(), true) != owner_filters.end()) { supported = false; break; }
+            if (draw.backdrop.source_parent) owner_filters.back() = true;
+        }
+    }
+    if (!supported && !opacity_dependency_reported_)
+        UtilityFunctions::push_error("Weva Godot unsupported backdrop dependency: a descendant filter reads an opacity owner's filtered parent backdrop. Frame rejected; no CPU or flattened fallback.");
+    opacity_dependency_reported_ = !supported;
+    return supported;
+}
 
 RID WevaDocument::backdrop_material() {
     RenderingServer* rs = RenderingServer::get_singleton();
     if (!backdrop_shader_.is_valid()) {
         backdrop_shader_ = rs->shader_create();
-        rs->shader_set_code(backdrop_shader_, String(kBackdropShader));
+        rs->shader_set_code(backdrop_shader_, String("shader_type canvas_item; render_mode blend_premul_alpha, unshaded;\n") + kBackdropFunctions + "void fragment(){ COLOR=filtered_backdrop(SCREEN_UV,SCREEN_PIXEL_SIZE); }");
     }
     // Pooled across frames like the items; every parameter is set per draw.
     if (backdrops_used_ < layer_materials_.size()) return layer_materials_[backdrops_used_++];
@@ -3696,9 +3806,14 @@ void WevaDocument::draw_layered(const weva_draw* draws, size_t count, const uint
     // nothing: children render after their parent's commands, so anything
     // left on it would land under everything. A blended run or rounded rect
     // on a child of the node's item painted over whatever came after it.
-    int32_t z = 0;
+    struct ActiveGroup { size_t surface; float opacity; int32_t z = 0; bool filter = false; };
+    std::vector<ActiveGroup> groups;
+    int32_t root_z = 0;
+    const auto parent_viewport = [&]() { return groups.empty() ? get_viewport()->get_viewport_rid() : opacity_surfaces_[groups.back().surface].viewport; };
     const auto new_layer = [&]() {
-        const RID item = acquire_item(get_canvas_item());
+        const RID parent = groups.empty() ? get_canvas_item() : opacity_surfaces_[groups.back().surface].root;
+        int32_t& z = groups.empty() ? root_z : groups.back().z;
+        const RID item = acquire_item(parent);
         rs->canvas_item_set_z_index(item, z++);
         return item;
     };
@@ -3706,7 +3821,51 @@ void WevaDocument::draw_layered(const weva_draw* draws, size_t count, const uint
     RID current = new_layer();
     for (size_t i = 0; i < count; ++i) {
         const weva_draw& d = draws[i];
+        if (d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP) {
+            groups.push_back({acquire_opacity_surface(parent_viewport()), d.group_opacity});
+            current = new_layer();
+            continue;
+        }
+        if (d.kind == WEVA_DRAW_END_OPACITY_GROUP) {
+            if (groups.empty()) return; // core publishes balanced commands
+            const ActiveGroup group = groups.back();
+            groups.pop_back();
+            const auto& surface = opacity_surfaces_[group.surface];
+            const RID item = new_layer();
+            rs->material_set_param(surface.material, "opacity", group.opacity);
+            rs->canvas_item_set_material(item, surface.material);
+            if (group.filter) rs->canvas_item_set_copy_to_backbuffer(item, true, Rect2());
+            rs->canvas_item_add_texture_rect(item, Rect2(Vector2(), size_), rs->viewport_get_texture(surface.viewport));
+            current = new_layer();
+            continue;
+        }
         if (d.vertex_count == 0 || d.index_count == 0) continue;
+        if (d.kind == WEVA_DRAW_BACKDROP_FILTER && d.backdrop.source_parent && !groups.empty()) {
+            auto& group = groups.back();
+            auto& surface = opacity_surfaces_[group.surface];
+            group.filter = true;
+            if (!surface.mask_viewport.is_valid()) {
+                surface.mask_viewport = rs->viewport_create();
+                surface.mask_canvas = rs->canvas_create();
+                surface.mask_root = rs->canvas_item_create();
+                rs->viewport_attach_canvas(surface.mask_viewport, surface.mask_canvas);
+                rs->canvas_item_set_parent(surface.mask_root, surface.mask_canvas);
+                rs->viewport_set_transparent_background(surface.mask_viewport, true);
+                rs->viewport_set_disable_3d(surface.mask_viewport, true);
+                rs->viewport_set_clear_mode(surface.mask_viewport, RenderingServer::VIEWPORT_CLEAR_ALWAYS);
+                rs->viewport_set_active(surface.mask_viewport, true);
+                rs->canvas_item_set_material(surface.mask_root, opacity_mask_material_);
+            }
+            const RID parent = groups.size() > 1 ? opacity_surfaces_[groups[groups.size()-2].surface].viewport : get_viewport()->get_viewport_rid();
+            rs->viewport_set_parent_viewport(surface.mask_viewport, parent);
+            rs->viewport_set_size(surface.mask_viewport, std::max(1, static_cast<int>(std::ceil(size_.x))), std::max(1, static_cast<int>(std::ceil(size_.y))));
+            rs->viewport_set_update_mode(surface.mask_viewport, RenderingServer::VIEWPORT_UPDATE_ONCE);
+            add_triangles(surface.mask_root, &d, 1, versions ? versions+i : nullptr);
+            rs->material_set_shader(surface.material, opacity_filter_shader_);
+            set_backdrop_parameters(rs, surface.material, d.backdrop);
+            rs->material_set_param(surface.material, "shape_mask", rs->viewport_get_texture(surface.mask_viewport));
+            continue;
+        }
 
         if (d.kind == WEVA_DRAW_ROUNDED_RECT && use_sdf_rects_) {
             // The quad is a child of the current layer, so it paints after
@@ -3751,20 +3910,7 @@ void WevaDocument::draw_layered(const weva_draw* draws, size_t count, const uint
         const RID item = new_layer();
         rs->canvas_item_set_copy_to_backbuffer(item, true, region);
         const RID mat = backdrop_material();
-        rs->material_set_param(mat, "sigma", sigma);
-        rs->material_set_param(mat, "mat_r",
-                               Vector3(d.backdrop.color_matrix[0], d.backdrop.color_matrix[1],
-                                       d.backdrop.color_matrix[2]));
-        rs->material_set_param(mat, "mat_g",
-                               Vector3(d.backdrop.color_matrix[3], d.backdrop.color_matrix[4],
-                                       d.backdrop.color_matrix[5]));
-        rs->material_set_param(mat, "mat_b",
-                               Vector3(d.backdrop.color_matrix[6], d.backdrop.color_matrix[7],
-                                       d.backdrop.color_matrix[8]));
-        rs->material_set_param(mat, "mat_add",
-                               Vector3(d.backdrop.color_offset[0], d.backdrop.color_offset[1],
-                                       d.backdrop.color_offset[2]));
-        rs->material_set_param(mat, "out_alpha", d.backdrop.color_alpha);
+        set_backdrop_parameters(rs, mat, d.backdrop);
         rs->canvas_item_set_material(item, mat);
         add_triangles(item, &d, 1, versions ? versions+i : nullptr);
 
@@ -3786,12 +3932,19 @@ void WevaDocument::_draw() {
 
     rounded_used_ = 0;
     begin_items();
+    if (!opacity_dependencies_supported(draws, count)) {
+        release_retained_batches();
+        end_items();
+        packed_batches_.clear();
+        return;
+    }
     // Anything that needs its own canvas item -- a backdrop filter, a blend
     // mode's material, an SDF rect's shader -- goes through the ordered
     // layer path; only a document of plain geometry draws on the node's item.
     bool layered = false;
     for (size_t i = 0; i < count && !layered; ++i) {
         layered = draws[i].kind == WEVA_DRAW_BACKDROP_FILTER ||
+                  draws[i].kind == WEVA_DRAW_BEGIN_OPACITY_GROUP ||
                   draws[i].blend_mode != WEVA_BLEND_NORMAL ||
                   (use_sdf_rects_ && draws[i].kind == WEVA_DRAW_ROUNDED_RECT);
     }

@@ -12,6 +12,31 @@
 #include <vector>
 #include <string>
 
+void test_c_abi_opacity_group_backend_contract() {
+    weva_config config{};
+    config.viewport_width = 100;
+    config.viewport_height = 100;
+    config.use_user_agent_stylesheet = 1;
+    auto doc = weva_document_create(&config);
+    const char* html = "<body><div style='opacity:.5;width:20px;height:20px;background:red'></div></body>";
+    CHECK(weva_document_load_html(doc, html, std::strlen(html)) == WEVA_OK);
+    weva_render_backend backend{};
+    weva_document_set_render_backend(doc, &backend);
+    CHECK(weva_document_update(doc, 0) == WEVA_ERR_UNSUPPORTED);
+    CHECK(weva_document_update(doc, 0) == WEVA_ERR_UNSUPPORTED);
+    struct Groups { int depth = 0, count = 0; float opacity = 0; } groups;
+    backend.user_data = &groups;
+    backend.begin_opacity_group = [](void* data, float opacity) {
+        auto* group = static_cast<Groups*>(data);
+        ++group->depth; ++group->count; group->opacity = opacity;
+    };
+    backend.end_opacity_group = [](void* data) { --static_cast<Groups*>(data)->depth; };
+    weva_document_set_render_backend(doc, &backend);
+    CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    CHECK(groups.depth == 0 && groups.count == 1 && groups.opacity == .5f);
+    weva_document_destroy(doc);
+}
+
 namespace {
 
 bool near(double a, double b, double eps = 1e-6) { return std::fabs(a - b) < eps; }

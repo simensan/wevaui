@@ -359,6 +359,7 @@ void test_abi_binding_text();
 void test_abi_binding_reload();
 void test_abi_binding_attributes();
 void test_c_abi_binding_boolean_attributes();
+void test_c_abi_opacity_group_backend_contract();
 void test_abi_binding_classes();
 void test_abi_binding_without_a_source();
 void test_abi_template_content_is_inert();
@@ -855,6 +856,7 @@ int main() {
     test_abi_binding_reload();
     test_abi_binding_attributes();
     test_c_abi_binding_boolean_attributes();
+    test_c_abi_opacity_group_backend_contract();
     test_abi_binding_classes();
     test_abi_binding_without_a_source();
     test_abi_template_content_is_inert();

@@ -65,6 +65,8 @@ struct Styles : StyleProvider {
 };
 
 struct RecordingBackend : RenderInterface {
+    void begin_opacity_group(float) override {}
+    void end_opacity_group() override {}
     struct Geometry {
         std::vector<Vertex> vertices;
         std::vector<uint32_t> indices;

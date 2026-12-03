@@ -82,9 +82,12 @@ struct ColorMatrix {
 struct BackdropEffect {
     // A CSS blur RADIUS, not a sigma; the sigma is half of it, as for a shadow.
     double blur_radius = 0;
-    // Alpha includes effective element opacity; composite the filtered image
-    // source-over the destination rather than replacing it at partial alpha.
+    // Filter opacity. Element opacity belongs to the surrounding group;
+    // source-over the filtered image, preserving sampled backdrop alpha.
     ColorMatrix color;
+    // The opacity-group owner's own backdrop reads its immediate parent.
+    // Descendant filters read only the current isolated surface.
+    bool source_parent = false;
 };
 
 // A rounded rectangle, described rather than tessellated.
@@ -156,6 +159,11 @@ public:
 
     // Null disables clipping.
     virtual void set_scissor(const Recti* rect) = 0;
+
+    // A transparent surface in the current viewport coordinates. Its contents
+    // are composited once, source-over, at end. Calls are balanced and nested.
+    virtual void begin_opacity_group(float opacity) = 0;
+    virtual void end_opacity_group() = 0;
 
     // ---- Optional: a backend that ignores these still renders --------------
     virtual void set_transform(const Transform2D* transform) { (void)transform; }

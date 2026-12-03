@@ -244,6 +244,31 @@ namespace Weva.Tests.Rendering {
         }
 
         [UnityTest]
+        public IEnumerator Pass_IsolatesOpacityGroups_AndTheirBackdropRoots()
+        {
+            Assume.That(UrpFeatureStatus.UrpActive, "the project renders with URP");
+            var doc = NewDocument("doc-opacity-group",
+                "<body><div id=group><div id=a></div><div id=b></div><div id=glass></div></div></body>",
+                "html,body{margin:0;background:red}#group{position:absolute;inset:0;opacity:.5}" +
+                "#a,#b{position:absolute;left:0;top:0;width:50%;height:100%;background:black}" +
+                "#glass{position:absolute;left:50%;top:0;width:50%;height:100%;backdrop-filter:brightness(0)}");
+            for (int i = 0; i < SettleFrames; i++) yield return null;
+            Capture();
+            Assert.That(UIRenderGraphPass.LastTargetWasBackBuffer, Is.False, "groups request an intermediate target");
+            // URP blends in linear space; readback is sRGB encoded.
+            float half = Mathf.LinearToGammaSpace(.5f);
+            AssertColour(Band(20,140), half,0,0, "overlap gets group opacity once");
+            AssertColour(Band(180,300), 1,0,0, "empty local backdrop stays transparent");
+            doc.Query("#group").SetAttribute("style", "opacity:1");
+            for (int i = 0; i < SettleFrames; i++) yield return null;
+            Capture();
+            AssertColour(Band(20,140), 0,0,0, "retained group removal draws opaque children");
+            AssertColour(Band(180,300), 0,0,0, "removed backdrop root exposes page background");
+            Object.Destroy(doc.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator Pass_BlursTheBackdrop_AcrossAnEdge()
         {
             var doc = NewDocument("doc-blur",

@@ -69,34 +69,35 @@ Shader "Hidden/Weva/NativeBackdrop" {
             float4 frag(Varyings IN) : SV_Target {
                 float2 uv = IN.positionCS.xy * _WevaNativeViewport.zw;
                 if (_WevaNativeFlip == 0 && _ProjectionParams.x > 0) uv.y = 1.0 - uv.y;
-                float3 c;
+                float4 sampled;
                 float sigma = _WevaBackdropSigma;
                 if (sigma <= 0.0) {
-                    c = SAMPLE_TEXTURE2D(_WevaBackdropCopy, sampler_WevaBackdropCopy, uv).rgb;
+                    sampled = SAMPLE_TEXTURE2D(_WevaBackdropCopy, sampler_WevaBackdropCopy, uv);
                 } else {
                     // A 7x7 Gaussian spaced to span about two sigma, in one
                     // pass: the same kernel the Godot host runs, so the two
                     // hosts agree on the blur's shape.
                     float d = sigma * 0.66;
-                    float3 acc = 0;
+                    float4 acc = 0;
                     float wsum = 0;
                     for (int y = -3; y <= 3; y++) {
                         for (int x = -3; x <= 3; x++) {
                             float2 o = float2(x, y) * d;
                             float w = exp(-dot(o, o) / (2.0 * sigma * sigma));
-                            acc += SAMPLE_TEXTURE2D(_WevaBackdropCopy, sampler_WevaBackdropCopy, uv + o * _WevaNativeViewport.zw).rgb * w;
+                            acc += SAMPLE_TEXTURE2D(_WevaBackdropCopy, sampler_WevaBackdropCopy, uv + o * _WevaNativeViewport.zw) * w;
                             wsum += w;
                         }
                     }
-                    c = acc / wsum;
+                    sampled = acc / wsum;
                 }
+                float3 c = sampled.a > 0 ? sampled.rgb / sampled.a : 0;
                 // The matrix is composed in sRGB: a linear target is encoded
                 // for it and decoded after.
                 if (_WevaNativeGamma == 0) c = LinearToSRGB(saturate(c));
                 c = float3(dot(_WevaBackdropRow0.xyz, c), dot(_WevaBackdropRow1.xyz, c), dot(_WevaBackdropRow2.xyz, c)) + _WevaBackdropOffset.xyz;
                 c = saturate(c);
                 if (_WevaNativeGamma == 0) c = SRGBToLinear(c);
-                return float4(c, _WevaBackdropOffset.w);
+                return float4(c, sampled.a * _WevaBackdropOffset.w);
             }
             ENDHLSL
         }
@@ -130,6 +131,30 @@ Shader "Hidden/Weva/NativeBackdrop" {
 
             float4 fragCopy(CopyVaryings IN) : SV_Target {
                 return SAMPLE_TEXTURE2D(_WevaBackdropSource, sampler_WevaBackdropSource, IN.positionCS.xy * _WevaNativeViewport.zw);
+            }
+            ENDHLSL
+        }
+        // Pass 2: one composite of the premultiplied transparent group.
+        Pass {
+            Name "OpacityGroup"
+            Blend One OneMinusSrcAlpha
+            HLSLPROGRAM
+            #pragma vertex vertGroup
+            #pragma fragment fragGroup
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            TEXTURE2D(_WevaBackdropSource);
+            SAMPLER(sampler_WevaBackdropSource);
+            float4 _WevaNativeViewport;
+            float _WevaGroupOpacity;
+            struct GroupVaryings { float4 positionCS : SV_POSITION; };
+            GroupVaryings vertGroup(uint id : SV_VertexID) {
+                GroupVaryings OUT;
+                OUT.positionCS = float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0, 1);
+                return OUT;
+            }
+            float4 fragGroup(GroupVaryings IN) : SV_Target {
+                return SAMPLE_TEXTURE2D(_WevaBackdropSource, sampler_WevaBackdropSource,
+                    IN.positionCS.xy * _WevaNativeViewport.zw) * _WevaGroupOpacity;
             }
             ENDHLSL
         }

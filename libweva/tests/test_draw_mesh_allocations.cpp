@@ -41,6 +41,8 @@ struct Digest {
     }
 };
 struct KeepingBackend : weva::RenderInterface {
+    void begin_opacity_group(float opacity) override { events.add(5); events.add(opacity); }
+    void end_opacity_group() override { events.add(6); }
     std::vector<weva::Mesh> draws;
     Digest events;
     KeepingBackend() { draws.reserve(512); }

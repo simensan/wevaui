@@ -39,6 +39,8 @@ namespace Weva.Native
             public int Triangles;
             public int Blend;   // weva_blend_mode
             public bool Backdrop;
+            public int GroupCommand;
+            public float GroupOpacity;
             public weva_backdrop_effect Effect;
             // The draw versions this run was built from, when the core
             // publishes them: an identical sequence next frame is the same
@@ -54,10 +56,13 @@ namespace Weva.Native
         private static readonly int IdBackdropRow2 = Shader.PropertyToID("_WevaBackdropRow2");
         private static readonly int IdBackdropOffset = Shader.PropertyToID("_WevaBackdropOffset");
         private Material _backdrop;
+        private readonly List<RenderTexture> _groupTargets = new List<RenderTexture>();
+        private static readonly int IdGroupOpacity = Shader.PropertyToID("_WevaGroupOpacity");
         private readonly MaterialPropertyBlock _backdropProps = new MaterialPropertyBlock();
 
         /// <summary>How many backdrop-filter draws the last sync produced.</summary>
         public int BackdropDraws { get; private set; }
+        public int OpacityGroups { get; private set; }
 
         private static readonly int IdBlend = Shader.PropertyToID("_WevaBlend");
         private static readonly int IdSrcBlend = Shader.PropertyToID("_WevaSrcBlend");
@@ -166,7 +171,7 @@ namespace Weva.Native
         {
             foreach (Batch batch in _batches)
             {
-                if (batch.Backdrop) EnsureBackdropMaterial();
+                if (batch.Backdrop || batch.GroupCommand != 0) EnsureBackdropMaterial();
                 else MaterialFor(batch.Texture, batch.Blend);
             }
         }
@@ -236,13 +241,14 @@ namespace Weva.Native
             {
                 if (b.Versions != null && b.Versions.Length > 0 && !_previousRuns.ContainsKey(b.Versions[0]))
                     _previousRuns[b.Versions[0]] = b;
-                else
+                else if (b.Mesh != null)
                     _meshPool.Add(b.Mesh);
             }
             _batches.Clear();
             DrawsSkipped = 0;
             TrianglesUploaded = 0;
             BackdropDraws = 0;
+            OpacityGroups = 0;
             RunsReused = 0;
             ReadOnlySpan<weva_draw> draws = doc.Draws();
             ReadOnlySpan<ulong> versions = doc.DrawVersions();
@@ -251,6 +257,14 @@ namespace Weva.Native
             while (i < draws.Length)
             {
                 weva_draw first = draws[i];
+                if (first.kind == (int)weva_draw_kind.WEVA_DRAW_BEGIN_OPACITY_GROUP ||
+                    first.kind == (int)weva_draw_kind.WEVA_DRAW_END_OPACITY_GROUP)
+                {
+                    _batches.Add(new Batch { GroupCommand = first.kind, GroupOpacity = first.group_opacity });
+                    if (first.kind == (int)weva_draw_kind.WEVA_DRAW_BEGIN_OPACITY_GROUP) OpacityGroups++;
+                    i++;
+                    continue;
+                }
                 if (first.vertex_count == 0 || first.index_count == 0)
                 {
                     DrawsSkipped++;
@@ -287,7 +301,9 @@ namespace Weva.Native
                 while (end < draws.Length)
                 {
                     weva_draw d = draws[end];
-                    if (d.kind == (int)weva_draw_kind.WEVA_DRAW_BACKDROP_FILTER) break;
+                    if (d.kind == (int)weva_draw_kind.WEVA_DRAW_BACKDROP_FILTER ||
+                        d.kind == (int)weva_draw_kind.WEVA_DRAW_BEGIN_OPACITY_GROUP ||
+                        d.kind == (int)weva_draw_kind.WEVA_DRAW_END_OPACITY_GROUP) break;
                     if (d.vertex_count == 0 || d.index_count == 0)
                     {
                         skipped++;
@@ -434,17 +450,74 @@ namespace Weva.Native
             cmd.SetGlobalVector(IdViewport, Viewport(width, height));
             cmd.SetGlobalInt(IdFlip, flip);
             cmd.SetGlobalInt(IdGamma, gamma ? 1 : 0);
+            var groups = new Stack<(NativeRenderTarget parent, float opacity)>();
+            NativeRenderTarget current = target;
             foreach (Batch b in _batches)
             {
+                if (b.GroupCommand == (int)weva_draw_kind.WEVA_DRAW_BEGIN_OPACITY_GROUP)
+                {
+                    if (!target.IsSet) throw new InvalidOperationException("Opacity groups require a NativeRenderTarget.");
+                    RenderTexture group = GroupTarget(groups.Count, current.Descriptor);
+                    groups.Push((current, b.GroupOpacity));
+                    current = NativeRenderTarget.Of(group);
+                    cmd.SetRenderTarget(group);
+                    cmd.ClearRenderTarget(false, true, Color.clear);
+                    continue;
+                }
+                if (b.GroupCommand == (int)weva_draw_kind.WEVA_DRAW_END_OPACITY_GROUP)
+                {
+                    var saved = groups.Pop();
+                    EnsureBackdropMaterial();
+                    BindTarget(cmd, saved.parent);
+                    cmd.SetGlobalTexture(IdBackdropSource, current.Color);
+                    cmd.SetGlobalFloat(IdGroupOpacity, saved.opacity);
+                    cmd.DrawProcedural(Matrix4x4.identity, _backdrop, 2, MeshTopology.Triangles, 3);
+                    current = saved.parent;
+                    continue;
+                }
                 if (b.Backdrop)
                 {
-                    if (!target.IsSet) continue;
-                    DrawBackdrop(cmd, b, target);
+                    if (!current.IsSet) continue;
+                    NativeRenderTarget source = b.Effect.source_parent != 0 && groups.Count > 0 ? groups.Peek().parent : current;
+                    DrawBackdrop(cmd, b, source, current, target);
                     continue;
                 }
                 Material m = MaterialFor(b.Texture, b.Blend);
                 if (m != null) cmd.DrawMesh(b.Mesh, Matrix4x4.identity, m);
             }
+        }
+
+        private RenderTexture GroupTarget(int depth, RenderTextureDescriptor descriptor)
+        {
+            descriptor.depthBufferBits = 0;
+            descriptor.msaaSamples = 1;
+            descriptor.bindMS = false;
+            descriptor.useMipMap = false;
+            if (depth == _groupTargets.Count) _groupTargets.Add(null);
+            RenderTexture texture = _groupTargets[depth];
+            if (texture != null && (texture.width != descriptor.width || texture.height != descriptor.height ||
+                texture.graphicsFormat != descriptor.graphicsFormat))
+            {
+                texture.Release(); Destroy(texture); texture = null;
+            }
+            if (texture == null)
+            {
+                texture = new RenderTexture(descriptor) { name = "Weva.Native.OpacityGroup", hideFlags = HideFlags.HideAndDontSave };
+                texture.Create();
+                _groupTargets[depth] = texture;
+            }
+            return texture;
+        }
+
+        private static void BindTarget(CommandBuffer cmd, in NativeRenderTarget target)
+        {
+            if (target.ColorHandle != null)
+            {
+                if (target.HasDepth) cmd.SetRenderTarget(target.ColorHandle, target.DepthHandle);
+                else cmd.SetRenderTarget(target.ColorHandle);
+            }
+            else if (target.HasDepth) cmd.SetRenderTarget(target.Color, target.Depth);
+            else cmd.SetRenderTarget(target.Color);
         }
 
         public void Draw(CommandBuffer cmd, int width, int height, int flip = 0, bool gamma = false)
@@ -473,7 +546,8 @@ namespace Weva.Native
             }
         }
 
-        private void DrawBackdrop(CommandBuffer cmd, Batch b, in NativeRenderTarget target)
+        private void DrawBackdrop(CommandBuffer cmd, Batch b, in NativeRenderTarget source,
+            in NativeRenderTarget destination, in NativeRenderTarget target)
         {
             EnsureBackdropMaterial();
             if (_backdrop == null) return;
@@ -486,10 +560,9 @@ namespace Weva.Native
             if (graph)
             {
                 cmd.SetRenderTarget(target.CopyHandle);
-                cmd.SetGlobalTexture(IdBackdropSource, target.Color);
+                cmd.SetGlobalTexture(IdBackdropSource, source.Color);
                 cmd.DrawProcedural(Matrix4x4.identity, _backdrop, 1, MeshTopology.Triangles, 3);
-                if (target.HasDepth) cmd.SetRenderTarget(target.ColorHandle, target.DepthHandle);
-                else cmd.SetRenderTarget(target.ColorHandle);
+                BindTarget(cmd, destination);
                 cmd.SetGlobalTexture(IdBackdropCopy, target.CopyHandle);
             }
             else
@@ -500,9 +573,10 @@ namespace Weva.Native
                 copy.bindMS = false;
                 copy.useMipMap = false;
                 cmd.GetTemporaryRT(IdBackdropCopy, copy, FilterMode.Bilinear);
-                cmd.Blit(target.Color, IdBackdropCopy);
-                if (target.HasDepth) cmd.SetRenderTarget(target.Color, target.Depth);
-                else cmd.SetRenderTarget(target.Color);
+                cmd.SetRenderTarget(IdBackdropCopy);
+                cmd.SetGlobalTexture(IdBackdropSource, source.Color);
+                cmd.DrawProcedural(Matrix4x4.identity, _backdrop, 1, MeshTopology.Triangles, 3);
+                BindTarget(cmd, destination);
                 cmd.SetGlobalTexture(IdBackdropCopy, IdBackdropCopy);
             }
             weva_backdrop_effect e = b.Effect;
@@ -560,6 +634,8 @@ namespace Weva.Native
 
         public void Dispose()
         {
+            foreach (RenderTexture group in _groupTargets) { if (group != null) group.Release(); Destroy(group); }
+            _groupTargets.Clear();
             foreach (Batch b in _batches) Destroy(b.Mesh);
             _batches.Clear();
             foreach (Mesh m in _meshPool) Destroy(m);

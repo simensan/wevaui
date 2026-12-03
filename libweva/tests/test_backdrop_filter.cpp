@@ -132,6 +132,9 @@ struct BackdropSpy : RenderInterface {
         BackdropEffect effect;
     };
     std::vector<Call> calls;
+    std::vector<float> groups;
+    void begin_opacity_group(float opacity) override { groups.push_back(opacity); }
+    void end_opacity_group() override {}
     int geometry_draws = 0;
     uint64_t next_id = 1;
     std::map<uint64_t, std::pair<std::vector<Vertex>, std::vector<uint32_t>>> pending;
@@ -191,7 +194,9 @@ void test_backdrop_filter_opacity() {
         if (opacity == 0) CHECK(spy.calls.empty());
         else {
             CHECK(spy.calls.size() == 1);
-            CHECK(std::abs(spy.calls[0].effect.color.alpha - opacity) < 0.001);
+            CHECK(std::abs(spy.calls[0].effect.color.alpha - 1) < 0.001);
+            CHECK(spy.calls[0].effect.source_parent == (opacity < 1));
+            if (opacity < 1) CHECK(spy.groups.size() == 1 && std::abs(spy.groups[0] - opacity) < 0.001);
         }
     }
     Rendered combined(std::string(kPage) +
@@ -202,6 +207,25 @@ void test_backdrop_filter_opacity() {
     combined.at(80, 50, color);
     CHECK(std::abs(color[0] - 192) <= 1);
     CHECK(std::abs(combined.r.pixel(80, 50).a - 1.0f) < 0.001);
+
+    // Chrome source matrix: opacity applies once to overlapping children;
+    // descendant backdrop filters stop at the isolated ancestor surface.
+    struct Case { const char* css; const char* html; int r, g, b; };
+    for (const Case& c : std::vector<Case>{
+        {"#a,#b{background:black}#b{left:60px}", "<div id=a></div><div id=b></div>",128,0,0},
+        {"#a{opacity:.5;background:black}", "<div id=a></div>",192,0,0},
+        {"#a{backdrop-filter:brightness(0)}", "<div id=a></div>",255,0,0},
+        {"#parent{backdrop-filter:brightness(0)}", "",128,0,0},
+        {"#parent{backdrop-filter:brightness(0);background:blue}", "",128,0,127},
+        {"#parent{background:blue}#a{backdrop-filter:brightness(0)}", "<div id=a></div>",128,0,0},
+        {"#a{opacity:.5;backdrop-filter:brightness(0)}", "<div id=a></div>",255,0,0},
+    }) {
+        Rendered p(std::string(kPage) + "body{background:red}#parent{position:absolute;inset:0;opacity:.5}"
+            "#a,#b{position:absolute;left:40px;top:20px;width:80px;height:60px}" + c.css,
+            std::string("<body><div id=parent>") + c.html + "</div></body>");
+        p.at(80,50,color);
+        CHECK(std::abs(color[0]-c.r)<=1 && std::abs(color[1]-c.g)<=1 && std::abs(color[2]-c.b)<=1);
+    }
 }
 
 // The colour half. A saturating backdrop-filter changes what is BEHIND the

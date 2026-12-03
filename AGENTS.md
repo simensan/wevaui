@@ -108,10 +108,10 @@ two inconclusive, Mono player 7/7. See the audit for scope and build identities.
 The [host-engine memory follow-up](docs/verification/host-engine-memory-20261101.md)
 records five-minute lifecycle controls for its identified SDK.
 
-Focused backdrop qualification (2026-12-01, based on the separately pinned
-`66ca8d18`): MSVC 724,952 checks; GCC and Clang 21 suites each; Unity native
-263 passes / two inconclusive; Godot 247 checks and rendered pixel comparisons.
-See [receipt and limits](docs/verification/backdrop-opacity-20261201.json).
+Focused ABI47 qualification (2026-12-03): isolated opacity groups and intrinsic
+repeat-grid sizing; MSVC/GCC/Clang 21 suites each, Unity 270 native EditMode
+passes / two inconclusive and eight URP passes, Godot GL13 / Vulkan13 controls.
+See [receipt and host limits](docs/verification/opacity-groups-grid-20261203.json).
 This focused run does not replace the full integration checkpoint above.
 
 The qualified full gate uses the patched Linux Godot editor and templates, pinned

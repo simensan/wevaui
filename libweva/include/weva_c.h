@@ -43,7 +43,7 @@ extern "C" {
 /* Bumped on any incompatible change. A host that sees a different major value
  * must refuse to load rather than guess. */
 #define WEVA_ABI_VERSION_MAJOR 0
-#define WEVA_ABI_VERSION_MINOR 46
+#define WEVA_ABI_VERSION_MINOR 47
 
 uint32_t weva_abi_version(void);
 
@@ -101,7 +101,11 @@ typedef enum weva_draw_kind {
      * still a complete tessellation, so a host that ignores this kind draws
      * the shape correctly; one that can evaluate a rounded box per pixel uses
      * `rounded_rect` instead and gets exact coverage off two triangles. */
-    WEVA_DRAW_ROUNDED_RECT = 2
+    WEVA_DRAW_ROUNDED_RECT = 2,
+    /* Balanced zero-geometry commands. Render the enclosed draws into a
+     * transparent viewport-sized surface, then source-over it once at opacity. */
+    WEVA_DRAW_BEGIN_OPACITY_GROUP = 3,
+    WEVA_DRAW_END_OPACITY_GROUP = 4
 } weva_draw_kind;
 
 /* CSS Compositing 1 <blend-mode>, in the specification's order: how a draw
@@ -142,9 +146,12 @@ typedef struct weva_backdrop_effect {
     double blur_radius;
     float color_matrix[9];
     float color_offset[3];
-    /* Effective element opacity times filter opacity(). Composite the filtered
-     * image source-over; replacing the destination discards its contribution. */
+    /* Filter opacity(). Element opacity is applied by its surrounding group.
+     * Source-over the filtered image, preserving the sampled backdrop alpha. */
     float color_alpha;
+    /* Nonzero only for the group's owner's own filter: read the immediate
+     * parent surface. Other filters read the current isolated surface. */
+    int32_t source_parent;
 } weva_backdrop_effect;
 
 typedef struct weva_draw {
@@ -171,6 +178,8 @@ typedef struct weva_draw {
      * (an element's mode applies to every draw of its subtree). Since ABI
      * minor 33; WEVA_BLEND_NORMAL for everything before it. */
     int32_t blend_mode;
+    /* Meaningful only for BEGIN_OPACITY_GROUP, ABI minor 47. */
+    float group_opacity;
 } weva_draw;
 
 /* A texture the host must create before issuing the draws that reference it.
@@ -216,6 +225,10 @@ typedef struct weva_render_backend {
     /* `enable` of zero disables clipping and the rect is ignored. */
     void (*set_scissor)(void* user_data, int32_t enable, int32_t x, int32_t y, int32_t width,
                         int32_t height);
+    /* Required when painting opacity below one. Missing callbacks report
+     * WEVA_ERR_UNSUPPORTED from document_update, never flattened alpha. */
+    void (*begin_opacity_group)(void* user_data, float opacity);
+    void (*end_opacity_group)(void* user_data);
 } weva_render_backend;
 
 typedef struct weva_glyph_bitmap {

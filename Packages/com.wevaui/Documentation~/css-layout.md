@@ -50,6 +50,9 @@ track sizing, `fr` distribution, gap, alignment, auto-flow. Supports
 `place-self`, `repeat()`, `minmax()`, `fr`, `auto-fill`, `auto-fit`, and
 `subgrid` on `grid-template-rows/columns`. Intrinsic track sizing for spanning
 items follows the §11.5 growth-limit-priority walk.
+Auto-repeat intrinsic sizing rematerializes tracks for the indefinite constraint,
+so a nested auto-fill/auto-fit grid does not force its parent's `1fr` or flex item
+to retain the previous wide layout's column count.
 
 ## Positioning
 

@@ -457,6 +457,17 @@ private:
     // item, which is every sample but two.
     void draw_layered(const weva_draw* draws, size_t count, const uint64_t* versions);
     godot::RID backdrop_material();
+    struct OpacitySurface {
+        godot::RID viewport, canvas, root, material;
+        godot::RID mask_viewport, mask_canvas, mask_root;
+    };
+    std::vector<OpacitySurface> opacity_surfaces_;
+    size_t opacity_used_ = 0;
+    godot::RID opacity_shader_, opacity_filter_shader_, opacity_mask_shader_, opacity_mask_material_;
+    size_t acquire_opacity_surface(const godot::RID& parent_viewport);
+    void release_opacity_surfaces(size_t from = 0);
+    bool opacity_dependencies_supported(const weva_draw* draws, size_t count);
+    bool opacity_dependency_reported_ = false;
     // Draws a rounded rect by EVALUATING it per pixel rather than uploading its
     // tessellation: exact coverage instead of the core's half-pixel ramp, off
     // two triangles instead of a fan and a ring. Returns false when the shape

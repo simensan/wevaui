@@ -22,6 +22,8 @@ namespace Weva.Native
         WEVA_DRAW_GEOMETRY = 0,
         WEVA_DRAW_BACKDROP_FILTER = 1,
         WEVA_DRAW_ROUNDED_RECT = 2,
+        WEVA_DRAW_BEGIN_OPACITY_GROUP = 3,
+        WEVA_DRAW_END_OPACITY_GROUP = 4,
     }
 
     internal enum weva_blend_mode : int
@@ -182,6 +184,7 @@ namespace Weva.Native
         public fixed float color_matrix[9]; // float color_matrix[9]
         public fixed float color_offset[3]; // float color_offset[3]
         public float color_alpha;
+        public int source_parent;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -201,6 +204,7 @@ namespace Weva.Native
         public weva_backdrop_effect backdrop;
         public weva_rounded_rect rounded_rect;
         public int blend_mode;
+        public float group_opacity;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -223,6 +227,8 @@ namespace Weva.Native
         public delegate* unmanaged[Cdecl]<void*, ulong, void> release_texture;
         public delegate* unmanaged[Cdecl]<void*, byte*, int*, int*, ulong> load_texture;
         public delegate* unmanaged[Cdecl]<void*, int, int, int, int, int, void> set_scissor;
+        public delegate* unmanaged[Cdecl]<void*, float, void> begin_opacity_group;
+        public delegate* unmanaged[Cdecl]<void*, void> end_opacity_group;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -351,7 +357,7 @@ namespace Weva.Native
         public const string Library = "weva_core";
 #endif
         public const int WEVA_ABI_VERSION_MAJOR = 0;
-        public const int WEVA_ABI_VERSION_MINOR = 46;
+        public const int WEVA_ABI_VERSION_MINOR = 47;
         public const uint WEVA_ELEMENT_NONE = 0xFFFFFFFFu;
         public const uint WEVA_BOX_NONE = 0xFFFFFFFFu;
 

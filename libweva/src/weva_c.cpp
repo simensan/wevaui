@@ -136,6 +136,7 @@ public:
         BackdropEffect backdrop;
         RoundedRect rounded_rect;
         int32_t blend = WEVA_BLEND_NORMAL;
+        float group_opacity = 1;
     };
 
     void begin_frame() {
@@ -348,6 +349,20 @@ public:
             }
         }
         d.scissor = scissor_;
+        d.version = next_draw_version_++;
+        draws.push_back(std::move(d));
+    }
+
+    void begin_opacity_group(float opacity) override {
+        Draw d;
+        d.kind = WEVA_DRAW_BEGIN_OPACITY_GROUP;
+        d.group_opacity = opacity;
+        d.version = next_draw_version_++;
+        draws.push_back(std::move(d));
+    }
+    void end_opacity_group() override {
+        Draw d;
+        d.kind = WEVA_DRAW_END_OPACITY_GROUP;
         d.version = next_draw_version_++;
         draws.push_back(std::move(d));
     }
@@ -1780,8 +1795,17 @@ struct StyleMap : StyleProvider {
 
 class HostRenderBackend : public RenderInterface {
 public:
+    bool unsupported_opacity_group = false;
     HostRenderBackend(const weva_render_backend& table, RenderInterface* fallback)
         : t_(table), fallback_(fallback) {}
+
+    void begin_opacity_group(float opacity) override {
+        if (t_.begin_opacity_group && t_.end_opacity_group) t_.begin_opacity_group(t_.user_data, opacity);
+        else unsupported_opacity_group = true;
+    }
+    void end_opacity_group() override {
+        if (t_.begin_opacity_group && t_.end_opacity_group) t_.end_opacity_group(t_.user_data);
+    }
 
     GeometryHandle compile_geometry(const std::vector<Vertex>& v,
                                     const std::vector<uint32_t>& i) override {
@@ -4774,6 +4798,8 @@ weva_status weva_document_update_with_input_time(weva_document_t doc, double dt_
     const weva_status status = update_document(doc, dt_seconds, input_seconds, true);
     if (doc) { ++doc->hit_generation; doc->hit_cache_off = false; }
     if (doc && status == WEVA_OK) doc->retired_nodes.clear();
+    if (status == WEVA_OK && doc && doc->host_render && doc->host_render->unsupported_opacity_group)
+        return WEVA_ERR_UNSUPPORTED;
     if (status == WEVA_OK && doc && doc->host_font) return doc->host_font->preparation_status;
     return status;
 }
@@ -5477,6 +5503,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // A scroll since the last frame moves every sticky box; a page with none
     // pays nothing here.
     if (doc->sticky_count != 0) doc->sticky_count = resolve_sticky_offsets(&doc->tree, doc->root, doc->ctx);
+    if (doc->host_render) doc->host_render->unsupported_opacity_group = false;
     paint_tree(doc->tree, doc->root, doc->ctx, paint);
     if (stage_log) std::fprintf(stderr, "  paint reused: %zu subtrees\n", doc->backend.reused_boxes);
     doc->textures.end_pass(doc->render_backend());
@@ -5533,7 +5560,9 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                 v.backdrop.color_offset[r] = d.backdrop.color.add[r];
             }
             v.backdrop.color_alpha = d.backdrop.color.alpha;
+            v.backdrop.source_parent = d.backdrop.source_parent ? 1 : 0;
         }
+        v.group_opacity = d.group_opacity;
         doc->draw_views.push_back(v);
         doc->draw_versions.push_back(d.version);
     }
@@ -5550,7 +5579,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // until it is replaced. Retire their styles afterwards, keeping repeated
     // inventory refreshes from accumulating dead styles for the session.
     doc->styles.release_retired();
-    return WEVA_OK;
+    return doc->host_render && doc->host_render->unsupported_opacity_group
+        ? WEVA_ERR_UNSUPPORTED : WEVA_OK;
 }
 
 uint64_t weva_document_draw_serial(weva_document_t doc) {

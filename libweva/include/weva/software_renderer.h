@@ -39,6 +39,8 @@ public:
 
     void set_scissor(const Recti* rect) override;
     void set_transform(const Transform2D* transform) override;
+    void begin_opacity_group(float opacity) override;
+    void end_opacity_group() override;
 
     void filter_backdrop(const std::vector<Vertex>& vertices,
                          const std::vector<uint32_t>& indices,
@@ -65,6 +67,8 @@ private:
     Recti coverage_rect_;
 
     int width_, height_;
+    struct OpacityGroup { std::vector<LinearColor> parent; float opacity; };
+    std::vector<OpacityGroup> opacity_groups_;
     // sRGB-ENCODED, PREMULTIPLIED components, despite the element type.
     //
     // Compositing happens in whatever space the framebuffer is in, and the

@@ -68,6 +68,27 @@ void SoftwareRenderer::clear(const LinearColor& color) {
     std::fill(pixels_.begin(), pixels_.end(), premultiply(encoded(color)));
 }
 
+void SoftwareRenderer::begin_opacity_group(float opacity) {
+    opacity_groups_.push_back({std::move(pixels_), std::clamp(opacity, 0.0f, 1.0f)});
+    pixels_.assign(static_cast<size_t>(width_) * height_, LinearColor::transparent());
+}
+
+void SoftwareRenderer::end_opacity_group() {
+    if (opacity_groups_.empty()) return;
+    auto group = std::move(opacity_groups_.back());
+    opacity_groups_.pop_back();
+    for (size_t i = 0; i < pixels_.size(); ++i) {
+        const auto& src = pixels_[i];
+        auto& dst = group.parent[i];
+        const float inverse = 1.0f - src.a * group.opacity;
+        dst = LinearColor(src.r * group.opacity + dst.r * inverse,
+                          src.g * group.opacity + dst.g * inverse,
+                          src.b * group.opacity + dst.b * inverse,
+                          src.a * group.opacity + dst.a * inverse);
+    }
+    pixels_ = std::move(group.parent);
+}
+
 LinearColor SoftwareRenderer::pixel(int x, int y) const {
     if (x < 0 || y < 0 || x >= width_ || y >= height_) return LinearColor::transparent();
     const LinearColor c = unpremultiply(pixels_[static_cast<size_t>(y) * width_ + x]);
@@ -308,7 +329,9 @@ void SoftwareRenderer::filter_backdrop(const std::vector<Vertex>& vertices,
     };
     for (int y = 0; y < rh; ++y) {
         for (int x = 0; x < rw; ++x) {
-            const LinearColor c = unpremultiply(pixels_[static_cast<size_t>(y + ry0) * width_ + (x + rx0)]);
+            const auto& source = effect.source_parent && !opacity_groups_.empty()
+                ? opacity_groups_.back().parent : pixels_;
+            const LinearColor c = unpremultiply(source[static_cast<size_t>(y + ry0) * width_ + (x + rx0)]);
             uint8_t* p = rgba.data() + (static_cast<size_t>(y) * rw + x) * 4;
             p[0] = to_byte(c.r);
             p[1] = to_byte(c.g);

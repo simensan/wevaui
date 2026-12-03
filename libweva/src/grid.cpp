@@ -168,6 +168,7 @@ struct Track {
     bool collapsible = false;   // produced by repeat(auto-fit)
     bool collapsed = false;     // an auto-fit track nothing landed in: no size, no gap
     bool is_flex() const { return max.kind == Sizing::Kind::Flex; }
+    bool auto_repeated = false;
     bool is_definite() const {
         return min.kind == Sizing::Kind::Fixed && max.kind == Sizing::Kind::Fixed;
     }
@@ -374,6 +375,7 @@ std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& c
                     }
                     Track t = body[j];
                     t.collapsible = collapsible;
+                    t.auto_repeated = iequals(parts[0], "auto-fill") || iequals(parts[0], "auto-fit");
                     tracks.push_back(t);
                 }
                 if (names) {
@@ -1086,144 +1088,19 @@ std::pair<double, double> intrinsic_track_extents(const std::vector<Track>& colu
     return {minimum, maximum};
 }
 
-bool independent_stretched_item(const Box& item, const ComputedStyle* parent_style) {
-    const auto width = get(item.style, kId_width);
-    const auto minimum = get(item.style, kId_min_width);
-    double ratio = 0;
-    return (width.empty() || iequals(width, "auto")) &&
-        (minimum.empty() || iequals(minimum, "auto") || minimum == "0" || minimum == "0px") &&
-        iequals(get(item.style, kId_max_width), "none") &&
-        is_stretch(self_alignment(item.style, parent_style, false)) &&
-        !try_resolve_aspect_ratio(item.style, &ratio) &&
-        item.intrinsic_width == 0 && item.intrinsic_height == 0 &&
-        get(item.style, kId_margin_left) != "auto" && get(item.style, kId_margin_right) != "auto" &&
-        !wants_subgrid(item.style, kId_grid_template_columns) &&
-        !wants_subgrid(item.style, kId_grid_template_rows);
-}
-
-double span_size(const std::vector<Track>& tracks, int start, int span, double gap) {
-    double total = 0;
-    for (int i = start; i < start + span && i < static_cast<int>(tracks.size()); ++i) {
-        total += tracks[i].size;
-    }
-    return total + gaps_within(tracks, start, span, gap);
-}
-
-} // namespace
-
-struct GridSizingInputs {
-    std::vector<grid_detail::Track> columns;
-    std::vector<grid_detail::Contribution> contributions;
-    std::vector<std::pair<const Element*, bool>> items;
-    double gap = 0;
-    double content_width = 0;
-    double font_size = 0;
-    bool edge_reuse_eligible = false;
+struct GridPlacement {
+    std::vector<Track> columns, rows;
+    std::vector<Placement> items;
+    double column_gap, row_gap;
 };
 
-bool probe_grid_edge_reuse(const Box& old, const Box& candidate,
-                          const LayoutContext& ctx, GridEdgeReuseProbe* result) {
-    if (!result || !old.grid_sizing_inputs || !old.grid_sizing_inputs->edge_reuse_eligible)
-        return false;
-    const auto& inputs = *old.grid_sizing_inputs;
-    const double font_size = candidate.font_size > 0 ? candidate.font_size : ctx.root_font_size_px;
-    const double width = candidate.content_width();
-    if (width < 0 || font_size != inputs.font_size || old.width != candidate.width ||
-        old.height != candidate.height || old.padding_top != candidate.padding_top ||
-        old.padding_bottom != candidate.padding_bottom || old.border_top != candidate.border_top ||
-        old.border_bottom != candidate.border_bottom) return false;
-    std::vector<Track> columns = inputs.columns;
-    if (width != inputs.content_width) {
-        size_tracks(&columns, width, inputs.gap, inputs.contributions, get(candidate.style, kId_justify_content));
-        distribute_content(&columns, width, inputs.gap, get(candidate.style, kId_justify_content));
-    }
-    for (size_t c = 0; c < columns.size(); ++c)
-        if (columns[c].size != inputs.columns[c].size) return false;
-    for (const Contribution& c : inputs.contributions) {
-        if (c.start < 0 || c.span <= 0 || c.start + c.span > static_cast<int>(columns.size()) ||
-            span_size(columns, c.start, c.span, inputs.gap) !=
-            span_size(inputs.columns, c.start, c.span, inputs.gap)) return false;
-    }
-    GridEdgeReuseProbe ready;
-    ready.inline_offsets.reserve(inputs.items.size());
-    const double frame_shift = candidate.padding_left + candidate.border_left - old.padding_left - old.border_left;
-    for (size_t i = 0; i < inputs.items.size(); ++i) {
-        if (!inputs.items[i].first) return false;
-        const int column = inputs.contributions[i].start;
-        ready.inline_offsets.emplace_back(inputs.items[i].first,
-            frame_shift + columns[column].position - inputs.columns[column].position);
-    }
-    if (width == inputs.content_width) ready.inputs = old.grid_sizing_inputs;
-    else {
-        auto next = std::make_shared<GridSizingInputs>(inputs);
-        next->columns = std::move(columns);
-        next->content_width = width;
-        ready.inputs = std::move(next);
-    }
-    *result = std::move(ready);
-    return true;
-}
-
-bool probe_grid_item_exports(const Box& parent, const Box& measured_item,
-                            const LayoutContext& ctx, GridItemExportProbe* result) {
-    if (!result || !parent.grid_sizing_inputs || !measured_item.element ||
-        !independent_stretched_item(measured_item, parent.style)) return false;
-    const auto& old = *parent.grid_sizing_inputs;
-    size_t index = 0;
-    while (index < old.items.size() && old.items[index].first != measured_item.element) ++index;
-    if (index == old.items.size() || !old.items[index].second) return false;
-    auto next = std::make_shared<GridSizingInputs>(old);
-    Contribution contribution = inline_contribution(measured_item, ctx, old.content_width, old.font_size);
-    contribution.start = old.contributions[index].start;
-    contribution.span = old.contributions[index].span;
-    next->contributions[index] = contribution;
-    const auto extents = intrinsic_track_extents(next->columns, next->gap, next->contributions);
-    result->inputs = std::move(next);
-    result->minimum = extents.first;
-    result->maximum = extents.second;
-    return true;
-}
-
-double layout_grid(BoxTree* tree, BoxId container, double content_width, double content_height,
-                   const LayoutContext& ctx, BlockLayout* block) {
-    if (!tree || !block || container == kNoBox) return 0;
-    (*tree)[container].first_baseline_export.reset();
-    (*tree)[container].grid_sizing_inputs.reset();
-    const ComputedStyle* style = (*tree)[container].style;
-    const double font_size =
-        (*tree)[container].font_size > 0 ? (*tree)[container].font_size : ctx.root_font_size_px;
-
-    const double own_column_gap = [&] {
-        const std::string_view raw = get(style, kId_column_gap);
-        if (raw.empty() || iequals(raw, "normal")) return 0.0;
-        const ResolvedLength r = resolve_length(style, kId_column_gap, ctx, font_size, content_width);
-        return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
-    }();
-    const double own_row_gap = [&] {
-        const std::string_view raw = get(style, kId_row_gap);
-        if (raw.empty() || iequals(raw, "normal")) return 0.0;
-        const ResolvedLength r = resolve_length(style, kId_row_gap, ctx, font_size, content_width);
-        return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
-    }();
-
-    // The longhands win; the shorthands are consulted only when NEITHER was
-    // set, which is what makes `grid-template-columns` after `grid-template`
-    // behave the way the cascade says it should. `grid` is checked after
-    // `grid-template` for the same reason and in the same way.
-    std::string_view columns_raw = get(style, kId_grid_template_columns);
-    std::string_view rows_raw = get(style, kId_grid_template_rows);
-    std::string from_rows, from_columns;
-    if (is_template_initial(columns_raw) && is_template_initial(rows_raw)) {
-        for (const char* shorthand : {"grid-template", "grid"}) {
-            const std::string_view raw = get(style, shorthand);
-            if (is_template_initial(raw)) continue;
-            split_template(raw, &from_rows, &from_columns);
-            if (!from_rows.empty()) rows_raw = from_rows;
-            if (!from_columns.empty()) columns_raw = from_columns;
-            break;
-        }
-    }
-
+// Track materialization and auto-placement share one owner for definite layout
+// and intrinsic measurement. Intrinsic auto-repeat has an indefinite basis;
+// it cannot inherit the number of columns from a previous wide layout.
+GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
+        const ComputedStyle* style, const LayoutContext& ctx, double font_size,
+        std::string_view columns_raw, std::string_view rows_raw,
+        double content_width, double content_height, double own_column_gap, double own_row_gap) {
     LineNames column_names, row_names;
     std::vector<Track> columns = parse_track_list(columns_raw, ctx,
                                                   font_size, content_width, own_column_gap,
@@ -1280,7 +1157,6 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
                 row_gap_used = it->second.row_gap;
                 rows_are_subgrid = true;
             }
-            g_subgrid_tracks.erase(it);
         }
     }
     // From here on the gaps are the ones in force for this grid.
@@ -1333,7 +1209,6 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         if (cb.kind != BoxKind::Block && cb.kind != BoxKind::AnonymousBlock) continue;
         const PositionType pos = parse_position_type(get(cb.style, kId_position));
         if (pos == PositionType::Absolute || pos == PositionType::Fixed) {
-            block->layout_block(c, content_width, style);
             continue;
         }
         Pending p;
@@ -1600,6 +1475,161 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         rows[r].collapsed = !occupied;
     }
 
+    return {std::move(columns), std::move(rows), std::move(items), column_gap, row_gap};
+}
+
+bool independent_stretched_item(const Box& item, const ComputedStyle* parent_style) {
+    const auto width = get(item.style, kId_width);
+    const auto minimum = get(item.style, kId_min_width);
+    double ratio = 0;
+    return (width.empty() || iequals(width, "auto")) &&
+        (minimum.empty() || iequals(minimum, "auto") || minimum == "0" || minimum == "0px") &&
+        iequals(get(item.style, kId_max_width), "none") &&
+        is_stretch(self_alignment(item.style, parent_style, false)) &&
+        !try_resolve_aspect_ratio(item.style, &ratio) &&
+        item.intrinsic_width == 0 && item.intrinsic_height == 0 &&
+        get(item.style, kId_margin_left) != "auto" && get(item.style, kId_margin_right) != "auto" &&
+        !wants_subgrid(item.style, kId_grid_template_columns) &&
+        !wants_subgrid(item.style, kId_grid_template_rows);
+}
+
+double span_size(const std::vector<Track>& tracks, int start, int span, double gap) {
+    double total = 0;
+    for (int i = start; i < start + span && i < static_cast<int>(tracks.size()); ++i) {
+        total += tracks[i].size;
+    }
+    return total + gaps_within(tracks, start, span, gap);
+}
+
+} // namespace
+
+struct GridSizingInputs {
+    std::vector<grid_detail::Track> columns;
+    std::vector<grid_detail::Contribution> contributions;
+    std::vector<std::pair<const Element*, bool>> items;
+    double gap = 0;
+    double content_width = 0;
+    double font_size = 0;
+    bool edge_reuse_eligible = false;
+};
+
+bool probe_grid_edge_reuse(const Box& old, const Box& candidate,
+                          const LayoutContext& ctx, GridEdgeReuseProbe* result) {
+    if (!result || !old.grid_sizing_inputs || !old.grid_sizing_inputs->edge_reuse_eligible)
+        return false;
+    const auto& inputs = *old.grid_sizing_inputs;
+    const double font_size = candidate.font_size > 0 ? candidate.font_size : ctx.root_font_size_px;
+    const double width = candidate.content_width();
+    if (width < 0 || font_size != inputs.font_size || old.width != candidate.width ||
+        old.height != candidate.height || old.padding_top != candidate.padding_top ||
+        old.padding_bottom != candidate.padding_bottom || old.border_top != candidate.border_top ||
+        old.border_bottom != candidate.border_bottom) return false;
+    std::vector<Track> columns = inputs.columns;
+    if (width != inputs.content_width) {
+        size_tracks(&columns, width, inputs.gap, inputs.contributions, get(candidate.style, kId_justify_content));
+        distribute_content(&columns, width, inputs.gap, get(candidate.style, kId_justify_content));
+    }
+    for (size_t c = 0; c < columns.size(); ++c)
+        if (columns[c].size != inputs.columns[c].size) return false;
+    for (const Contribution& c : inputs.contributions) {
+        if (c.start < 0 || c.span <= 0 || c.start + c.span > static_cast<int>(columns.size()) ||
+            span_size(columns, c.start, c.span, inputs.gap) !=
+            span_size(inputs.columns, c.start, c.span, inputs.gap)) return false;
+    }
+    GridEdgeReuseProbe ready;
+    ready.inline_offsets.reserve(inputs.items.size());
+    const double frame_shift = candidate.padding_left + candidate.border_left - old.padding_left - old.border_left;
+    for (size_t i = 0; i < inputs.items.size(); ++i) {
+        if (!inputs.items[i].first) return false;
+        const int column = inputs.contributions[i].start;
+        ready.inline_offsets.emplace_back(inputs.items[i].first,
+            frame_shift + columns[column].position - inputs.columns[column].position);
+    }
+    if (width == inputs.content_width) ready.inputs = old.grid_sizing_inputs;
+    else {
+        auto next = std::make_shared<GridSizingInputs>(inputs);
+        next->columns = std::move(columns);
+        next->content_width = width;
+        ready.inputs = std::move(next);
+    }
+    *result = std::move(ready);
+    return true;
+}
+
+bool probe_grid_item_exports(const Box& parent, const Box& measured_item,
+                            const LayoutContext& ctx, GridItemExportProbe* result) {
+    if (!result || !parent.grid_sizing_inputs || !measured_item.element ||
+        !independent_stretched_item(measured_item, parent.style)) return false;
+    const auto& old = *parent.grid_sizing_inputs;
+    size_t index = 0;
+    while (index < old.items.size() && old.items[index].first != measured_item.element) ++index;
+    if (index == old.items.size() || !old.items[index].second) return false;
+    auto next = std::make_shared<GridSizingInputs>(old);
+    Contribution contribution = inline_contribution(measured_item, ctx, old.content_width, old.font_size);
+    contribution.start = old.contributions[index].start;
+    contribution.span = old.contributions[index].span;
+    next->contributions[index] = contribution;
+    const auto extents = intrinsic_track_extents(next->columns, next->gap, next->contributions);
+    result->inputs = std::move(next);
+    result->minimum = extents.first;
+    result->maximum = extents.second;
+    return true;
+}
+
+double layout_grid(BoxTree* tree, BoxId container, double content_width, double content_height,
+                   const LayoutContext& ctx, BlockLayout* block) {
+    if (!tree || !block || container == kNoBox) return 0;
+    (*tree)[container].first_baseline_export.reset();
+    (*tree)[container].grid_sizing_inputs.reset();
+    const ComputedStyle* style = (*tree)[container].style;
+    const double font_size =
+        (*tree)[container].font_size > 0 ? (*tree)[container].font_size : ctx.root_font_size_px;
+
+    const double own_column_gap = [&] {
+        const std::string_view raw = get(style, kId_column_gap);
+        if (raw.empty() || iequals(raw, "normal")) return 0.0;
+        const ResolvedLength r = resolve_length(style, kId_column_gap, ctx, font_size, content_width);
+        return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
+    }();
+    const double own_row_gap = [&] {
+        const std::string_view raw = get(style, kId_row_gap);
+        if (raw.empty() || iequals(raw, "normal")) return 0.0;
+        const ResolvedLength r = resolve_length(style, kId_row_gap, ctx, font_size, content_width);
+        return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
+    }();
+
+    // The longhands win; the shorthands are consulted only when NEITHER was
+    // set, which is what makes `grid-template-columns` after `grid-template`
+    // behave the way the cascade says it should. `grid` is checked after
+    // `grid-template` for the same reason and in the same way.
+    std::string_view columns_raw = get(style, kId_grid_template_columns);
+    std::string_view rows_raw = get(style, kId_grid_template_rows);
+    std::string from_rows, from_columns;
+    if (is_template_initial(columns_raw) && is_template_initial(rows_raw)) {
+        for (const char* shorthand : {"grid-template", "grid"}) {
+            const std::string_view raw = get(style, shorthand);
+            if (is_template_initial(raw)) continue;
+            split_template(raw, &from_rows, &from_columns);
+            if (!from_rows.empty()) rows_raw = from_rows;
+            if (!from_columns.empty()) columns_raw = from_columns;
+            break;
+        }
+    }
+
+    for (BoxId child : tree->children(container)) {
+        const auto position = parse_position_type(get((*tree)[child].style, kId_position));
+        if (position == PositionType::Absolute || position == PositionType::Fixed)
+            block->layout_block(child, content_width, style);
+    }
+    auto placement = place_grid_items(tree, container, style, ctx, font_size, columns_raw,
+        rows_raw, content_width, content_height, own_column_gap, own_row_gap);
+    auto& columns = placement.columns;
+    auto& rows = placement.rows;
+    auto& items = placement.items;
+    const double column_gap = placement.column_gap, row_gap = placement.row_gap;
+    const bool auto_repeat_columns = std::any_of(columns.begin(), columns.end(),
+        [](const Track& track) { return track.auto_repeated; });
+
     // Fixed minima with fixed/flexible maxima do not consume item contributions
     // when the available width is definite. Resolve their areas
     // first, then perform each item's complete initial layout at the actual
@@ -1652,13 +1682,27 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     // The grid's own intrinsic inline sizes, for whoever shrink-fits it: the
     // tracks under a max-content constraint, and again with every item's
     // max-content pinned to its min-content for the min side.
-    const auto extents = intrinsic_track_extents(columns, column_gap, column_contributions);
+    auto extents = intrinsic_track_extents(columns, column_gap, column_contributions);
+    if (auto_repeat_columns) {
+        const auto intrinsic = place_grid_items(tree, container, style, ctx, font_size,
+            columns_raw, rows_raw, -1, content_height, own_column_gap, own_row_gap);
+        std::vector<Contribution> intrinsic_contributions;
+        intrinsic_contributions.reserve(intrinsic.items.size());
+        for (const Placement& item : intrinsic.items) {
+            Contribution contribution = inline_contribution((*tree)[item.box], ctx, content_width, font_size);
+            contribution.start = item.column;
+            contribution.span = item.column_span;
+            intrinsic_contributions.push_back(contribution);
+        }
+        extents = intrinsic_track_extents(intrinsic.columns, intrinsic.column_gap, intrinsic_contributions);
+    }
+    g_subgrid_tracks.erase(container);
     (*tree)[container].grid_min_content = extents.first;
     (*tree)[container].grid_max_content = extents.second;
     // Retain immutable sizing inputs only when actual columns do not depend on
     // contributions. Incremental probes still recompute intrinsic exports;
     // definite fr allocation alone does not make those exports independent.
-    const bool stable_export_inputs = independent_areas &&
+    const bool stable_export_inputs = independent_areas && !auto_repeat_columns &&
         std::all_of(items.begin(), items.end(), [&](const Placement& p) {
         const Box& item = (*tree)[p.box];
         double ratio = 0;

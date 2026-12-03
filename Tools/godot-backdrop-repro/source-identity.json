@@ -1,0 +1,7 @@
+{
+  "version": "4.7.2 stable custom archive (no Git metadata)",
+  "source": "servers/rendering/renderer_rd/storage_rd/texture_storage.cpp",
+  "before_sha256": "37d32f106cefe17872676d7a35c9ca30e881ad6474f335d7df18e826378a4917",
+  "after_sha256": "65edd8f95d776217144cebd1c071aeaed07c11be1bdc582f7725a43c7cabcda8",
+  "before_editor_sha256": "bcd747666d6f151da5ab27e24dd96e046711797c856b976dac26f637e2b2b4e3"
+}

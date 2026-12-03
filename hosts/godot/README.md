@@ -20,6 +20,40 @@ import resources, then run `addons/weva/example/example.tscn`. The archive's
 - [Western survival sample](project/samples/western_survival/README.md): an interactive HUD in the gallery.
 - [Native API reference](REFERENCE.md#driving-a-document-from-gdscript).
 
+## Opacity groups and backdrop filters
+
+ABI 47 opacity groups use transparent GPU viewports. Each group composites its
+children once, preserving overlapping alpha, nested groups, clipped geometry,
+and retained page updates. A descendant filter reads its local group; an
+owner's own filter reads the actual parent canvas, including non-Weva content.
+Offscreen targets render once per rebuilt paint list and retain their pixels
+while the document is unchanged; deferred host backdrop reads remain live.
+Viewport and mask resources are pooled across redraws and released when groups
+are removed or the document is destroyed. There is no software rendering path.
+
+Godot's public canvas API cannot expose a same-frame parent snapshot to a child
+viewport. This host therefore defers an owner's filter to the group's composite.
+A descendant filter that would read that owner's filtered backdrop is explicitly
+unsupported: the host reports `unsupported backdrop dependency` and rejects the
+frame. It does not silently flatten opacity or sample a previous frame. Agentic
+and Unity have different render APIs and do not share this Godot-specific limit.
+
+Godot 4.7.2's Vulkan backbuffer copy forces alpha to one, including transparent
+viewports. Vulkan group-local backdrop filters require the owning-engine patch
+[godot-transparent-backbuffer.patch](../../Tools/godot-backdrop-repro/godot-transparent-backbuffer.patch)
+in the editor and export templates. It preserves alpha for transparent targets
+while retaining opaque-target behavior. Compatibility/OpenGL preserves alpha
+without this patch. This is a dependency requirement, not a claim that stock
+Godot's Vulkan renderer is fixed. The source-file identities used for local
+qualification are recorded beside the patch; existing text-shaping patches still
+apply independently.
+
+`project/opacity_group_tests.tscn` runs seven Chrome reference cases plus
+transparent-alpha, host-backdrop, opaque-target, group-removal, and explicit
+unsupported-dependency controls. Use the `check_opacity_groups.py` runner to
+retain per-renderer pixels, verify the expected rejection, and reject other
+shader/runtime errors. These checks do not qualify arbitrary CSS blend modes.
+
 ## Building
 
 From the repository root, with CMake, a C++20-capable compiler, Ninja and Python 3.9+

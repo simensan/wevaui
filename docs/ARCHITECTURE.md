@@ -875,7 +875,7 @@ comparison with a frozen library, covering both windings, concave/degenerate
 polygons and duplicate points.
 
 Paint submission consumes temporary meshes through an rvalue-reference
-parameter. Colour filters, transforms and opacity mutate those owned vertices
+parameter. Colour filters and transforms mutate those owned vertices
 before the vectors move into `RenderInterface::render_mesh`. Clipping retains
 its existing screen-space operation order and replaces the owned mesh at each
 cut; it needs no initial copy. The backdrop region also consumes its temporary
@@ -1180,6 +1180,27 @@ host-supplied sheets have no owner and use the document element. These are
 internal core fields, with no additional host or ABI scope machinery.
 
 ## The C ABI
+
+ABI minor 47 adds balanced `BEGIN_OPACITY_GROUP` / `END_OPACITY_GROUP` draws,
+including zero-geometry commands. `group_opacity` applies once when the transparent
+group surface is composited source-over its parent; enclosed geometry retains its
+own alpha. Commands and their versions participate in retained subtree replay.
+The group's own backdrop filter sets `backdrop.source_parent` and reads the
+immediate parent surface. Descendant filters read the isolated local surface.
+Filtered samples retain their alpha, including empty transparent backgrounds.
+Custom callback backends provide both group callbacks; a missing pair reports
+`WEVA_ERR_UNSUPPORTED`, including unchanged updates. Draw-list hosts must process
+group boundaries before skipping empty geometry. Unity requires an explicit
+render target for groups and requests an intermediate URP target; its surface pool
+is retained per nesting depth and released with the renderer. Godot host-specific
+constraints are documented in its guide.
+
+Grid intrinsic measurement shares track materialization and auto-placement with
+ordinary layout. Auto-repeat is materialized against an indefinite inline basis
+for intrinsic exports, instead of reusing the last definite-width track count.
+Named lines, spans and implicit tracks therefore participate in the same placement
+rules. Dynamic-repeat intrinsic exports are excluded from incremental reuse proofs
+that assume the definite and intrinsic track lists are identical.
 
 Narrow by construction. Sketch, not final:
 

@@ -1,0 +1,102 @@
+{
+  "date": "2026-12-03",
+  "base_revision": "b661131f666bcdd6ee1a38c1cee59952880d61f9",
+  "abi_minor": 47,
+  "scope": "Isolated opacity groups/backdrop roots and auto-repeat intrinsic grid sizing; focused qualification, not full CSS parity",
+  "source_sha256": {
+    "Packages/com.wevaui/Runtime/Native/NativeDocumentRenderer.cs": "91c892b96147e7ebec2d54275a576a0a3a71b2e620b0566121b6f404bcf5034e",
+    "Packages/com.wevaui/Runtime/Native/Resources/Weva-NativeBackdrop.shader": "ea8ce8412cda1ebfe2ae2ac2b66d9609d71088ea174f77afc079dcbdd566a5a0",
+    "Packages/com.wevaui/Runtime/Native/Resources/Weva-NativeMesh.shader": "b27149d93dabc020d33707864469e9d4f3e21757791b33a548d18720e6086902",
+    "Packages/com.wevaui/Runtime/Native/WevaNative.g.cs": "21191ee7505aa15d35c45097d87d214ba6da3cf2cab98a2004bcac5da107b43c",
+    "Packages/com.wevaui/Runtime/WevaDocument.cs": "03fd2bb08a4e6cb7adee4b003f7aaa21b4379f72a32fe2e8418b7897271b2376",
+    "Packages/com.wevaui/Tests/Editor/Native/NativeDocumentRenderTests.cs": "2b12fd45a6be230c3a592fc3741ae0c0e31225fe46fc20bd182af8b9f0b0ffd0",
+    "Packages/com.wevaui/Tests/Runtime/Rendering/NativeRenderPassTests.cs": "413c3274bf1198c12219c8dd3b988c96ac1d520d2d55bfba776faffab96ed01f",
+    "Tools/weva_render/main.cpp": "73f7db6101a65bb51b78fb12311677fd084731b3c7cee994a72b0bf73c921a6a",
+    "hosts/godot/src/weva_node.cpp": "83a49d287b56ec84d54ea2007a1d05a1e9fe0b3e5b728989b07a19df2cf4bd28",
+    "hosts/godot/src/weva_node.h": "2c829480eb6a4560a1452574fdce3eee2bdac6367c47d6c2f81b96cb8ff015f4",
+    "libweva/include/weva/render_interface.h": "607ba6c3242f7aea46f148e60c06991cbeb6fa1174248cc8cfd3cef7a5be6b54",
+    "libweva/include/weva/software_renderer.h": "b40a0a7f646ebc8e83c0a328355c6401136a96c3d8a70437f21ef37d8aa973e8",
+    "libweva/include/weva_c.h": "8c6163ba2f12cfb116b0bfb5aa83b753808046e8bf340c0f00a9419c966d3e45",
+    "libweva/src/grid.cpp": "943f10f315ddb70aab12197455a57513b872c6484794fb3b807cf3b6fe3f0bbc",
+    "libweva/src/paint.cpp": "d8b37d10b5ab8e69de2b1f09eaa73fd6fc3a68b6fbd90dee815de2a54f3c001e",
+    "libweva/src/software_renderer.cpp": "e9ab571b33ece0801d5856748ac438d02ac3758c06094db5bac4111417ad160f",
+    "libweva/src/weva_c.cpp": "afc7277cd4d6bef64d960082bed56ad4f5894714e014d99f78b518743304c5c5",
+    "libweva/tests/main.cpp": "b47f350187aa1dfcfad4aaa6b66d17fb49a83a65bcb3082104915a6d8cfe0b56",
+    "libweva/tests/test_backdrop_filter.cpp": "026bcd5e140be9442dfe4edb9c4bc98e44641a8907410e433fefd7bd751ebef9",
+    "libweva/tests/test_background.cpp": "8bd6e01824c1acaa759f4d26708c9a798f72383548972c31fca8c815b1bdc5f2",
+    "libweva/tests/test_c_abi.cpp": "13207bc5a4b5295e3b527b6949be8b8a9d97065b1148a8ee6ff2b39365837670",
+    "libweva/tests/test_draw_mesh_allocations.cpp": "18d7322ee2f4ebaa3c8a111f420bcfa462ba79b0304d028a5e1d3ee18f3e3d1f",
+    "libweva/tests/test_grid.cpp": "04c7b7c158a2fc88c6408608b6d0f20d7ea4b4e25fcf42cabf0079c132244348",
+    "libweva/tests/test_text_render.cpp": "f7e4811948a3e04507ee03ff3b5021b74d277a60cd2b5fc4cd4686a1e902fe96"
+  },
+  "checks": {
+    "chrome_opacity": {
+      "cases": 7,
+      "receipt": "build/opacity-groups-chrome-20261203.json",
+      "sha256": "cf39e231647c7a2d5d540f181c03315061a6673b3b2dcb1b6e02fe9f84f3b7a1"
+    },
+    "chrome_grid": {
+      "cases": 24,
+      "maximum_error_px": 0,
+      "receipt": "build/grid-autorepeat-after-20261203.json",
+      "sha256": "e18e7aa154cd243fef39c91e1e85b892c6668bfebc2f213ca3889c3914720c97",
+      "failing_control": "build/grid-autorepeat-before-20261203.json",
+      "control_passed": 0,
+      "control_maximum_error_px": 672
+    },
+    "windows_msvc_core": {
+      "suites": 21,
+      "passed": true,
+      "main_checks": 725099,
+      "log": "build/group-grid-msvc-final2-tests-20261203.log",
+      "sha256": "b4aba0c0b3c51be05c6c0b117ef12d7c7ea4349a8148ed49c1d2a3409ece335d"
+    },
+    "gcc": {
+      "suites": 21,
+      "passed": true,
+      "warnings": 0,
+      "log": "build/group-grid-gcc-final-tests-20261203.log",
+      "sha256": "8495b7bc86fe4e7d58f2c3fd23a0bc54b33a2252d51f7af6b8448b39d3976533"
+    },
+    "clang": {
+      "suites": 21,
+      "passed": true,
+      "warnings": 0,
+      "log": "build/group-grid-clang-final-tests-20261203.log",
+      "sha256": "f36e49640a9d07005e0a6149bbec62afb242f2ff297c03dc6eb206d44ae479bb"
+    },
+    "unity_native_editmode": {
+      "passed": 270,
+      "failed": 0,
+      "inconclusive": 2,
+      "results": "build/opacity-unity-editmode-20261203.xml",
+      "sha256": "07e36ad62d9cdb45e05cbc043a4e58120b3d87c63f6629e2384e3be169816515"
+    },
+    "unity_urp_playmode": {
+      "passed": 8,
+      "failed": 0,
+      "results": "build/opacity-unity-playmode-20261203.xml",
+      "sha256": "1d503ecde75cc23448c728a4142696180c435f2548a41e15f5123ea59e44e8df"
+    },
+    "godot": {
+      "opengl_checks": 13,
+      "vulkan_mobile_checks": 13,
+      "native_host_checks": 247,
+      "layer_order_checks": 4,
+      "receipt": "build/godot-groups-20261203/retained-qualified/receipt.json",
+      "sha256": "30da5e76872003c9c75776b47ab13ccc2ada084d29e43916dc0dfecefb7b8d98",
+      "dependency_patch": "Tools/godot-backdrop-repro/godot-transparent-backbuffer.patch",
+      "identity": "Tools/godot-backdrop-repro/source-identity.json"
+    }
+  },
+  "reviewed_captures": [
+    "build/opacity-unity-captures-20261203/group-1097-0.png",
+    "build/opacity-groups-chrome-20261203-captures/overlap.png"
+  ],
+  "limits": [
+    "Godot rejects a descendant backdrop filter that depends on an opacity owner's deferred parent filter; Agentic and Unity do not share this public-API limitation.",
+    "Godot 4.7.2 Vulkan transparent backbuffer alpha needs the retained renderer patch; only the patched Linux editor and GL/Vulkan fixtures were qualified, not stock/export templates.",
+    "macOS native packages and other graphics backends were not exercised.",
+    "Native SDK packaging and downstream Agentic/Wavebound adoption have separate receipts."
+  ]
+}

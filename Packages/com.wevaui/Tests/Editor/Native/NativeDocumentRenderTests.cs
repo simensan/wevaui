@@ -316,6 +316,42 @@ namespace Weva.Tests.EditorTests.Native
             finally { Object.DestroyImmediate(image); }
         }
 
+        [TestCase("#a,#b{background:black}#b{left:60px}", "<div id=a></div><div id=b></div>", 128,0,0)]
+        [TestCase("#a{opacity:.5;background:black}", "<div id=a></div>", 192,0,0)]
+        [TestCase("#a{backdrop-filter:brightness(0)}", "<div id=a></div>", 255,0,0)]
+        [TestCase("#parent{backdrop-filter:brightness(0)}", "", 128,0,0)]
+        [TestCase("#parent{backdrop-filter:brightness(0);background:blue}", "", 128,0,127)]
+        [TestCase("#parent{background:blue}#a{backdrop-filter:brightness(0)}", "<div id=a></div>", 128,0,0)]
+        [TestCase("#a{opacity:.5;backdrop-filter:brightness(0)}", "<div id=a></div>", 255,0,0)]
+        public void Render_OpacityGroups_MatchChromeAndSurviveRetainedUpdate(string css, string html, int r, int g, int b)
+        {
+            Assume.That(HasGraphics, "a graphics device is required");
+            using var doc = new NativeDocument(200, 120);
+            using var renderer = new NativeDocumentRenderer();
+            doc.LoadHtml("<body><div id=parent>" + html + "</div></body>");
+            doc.SetCss("html,body{margin:0;width:100%;height:100%;background:red}" +
+                "#parent{position:absolute;inset:0;opacity:.5}" +
+                "#a,#b{position:absolute;left:40px;top:20px;width:80px;height:60px}" + css);
+            for (int frame = 0; frame < 2; frame++)
+            {
+                doc.Update(0);
+                Texture2D image = renderer.RenderToTexture(doc, 200, 120, Color.clear);
+                try
+                {
+                    Color32 pixel = PageTopDown(image, 80, 50);
+                    Assert.That(Near(pixel, new Color32((byte)r,(byte)g,(byte)b,255), 2), "Chrome group pixel: " + pixel);
+                    Assert.That(pixel.a, Is.EqualTo(255));
+                    string directory = System.Environment.GetEnvironmentVariable("WEVA_AUDIT_RENDER_OUT");
+                    if (!string.IsNullOrEmpty(directory))
+                    {
+                        Directory.CreateDirectory(directory);
+                        File.WriteAllBytes(Path.Combine(directory, "group-" + TestContext.CurrentContext.Test.ID + "-" + frame + ".png"), image.EncodeToPNG());
+                    }
+                }
+                finally { Object.DestroyImmediate(image); }
+            }
+        }
+
         [Test]
         public void Render_BlursTheBackdrop_AcrossAnEdge()
         {

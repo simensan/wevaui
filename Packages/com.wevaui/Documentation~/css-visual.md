@@ -50,8 +50,9 @@ including fractional border widths.
 
 ## Effects
 
-- `opacity` multiplies descendant paint alpha. It does not create an isolated
-  compositing group, so overlapping translucent children can differ from Chrome.
+- `opacity` creates an isolated transparent group below one and composites its
+  contents once. Overlapping children retain their individual paint alpha.
+  Zero-opacity subtrees emit no paint.
 - `box-shadow` with spread and `inset`. (Heavy multi-shadow boxes are among the
   most expensive painters.)
 - `transform`: `translate(x,y)`, `translateX/Y`, `scale(s)`, `scale(sx,sy)`,
@@ -67,11 +68,11 @@ including fractional border widths.
   SVG `url(#id)` filter references are not implemented.
 - `backdrop-filter`: blurs/adjusts the content behind the element. The backdrop
   copy is refreshed from the current color target before each composite so it
-  includes earlier-painted UI in the same frame. Effective element opacity and
-  filter `opacity()` scale the filtered copy's source-over contribution; zero
-  opacity emits no filter draw. Ancestor opacity does not establish an isolated
-  backdrop root, consistent with the group-opacity limitation above. Nested
-  filters inside translucent groups can therefore sample content Chrome excludes.
+  includes earlier-painted UI in the same frame. Filter `opacity()` scales the
+  sampled alpha; element opacity applies once to its completed group. A group's
+  own filter reads its parent backdrop, while descendant filters read the local
+  isolated surface. The Unity host supports these nested roots; consult the
+  Godot host guide for its renderer-specific dependency limits.
 - `clip-path`: `inset()`, `circle()`, `ellipse()`, and `polygon()` clip the
   element and its descendants through core geometry. `xywh()`, `path()`,
   `shape()`, and SVG references are not implemented. Polygon fill-rule keywords
