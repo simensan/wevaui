@@ -417,6 +417,9 @@ namespace Weva.Native
         /// <summary>Moves whenever elements come or go (a load, a reload, a mutation); surviving handles keep their values.</summary>
         public ulong StructureVersion => WevaNative.weva_document_structure_version(Handle);
 
+        /// <summary>Element topology and data-model metadata, for document-local model selection caches.</summary>
+        public ulong ModelStructureVersion => WevaNative.weva_document_model_structure_version(Handle);
+
         /// <summary>A text box's run as a string.</summary>
         public static string TextOf(in weva_box box)
         {

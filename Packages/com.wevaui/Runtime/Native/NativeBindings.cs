@@ -105,7 +105,7 @@ namespace Weva.Native
         private int ApplyModels()
         {
             int changed = 0;
-            ulong structure = _doc.StructureVersion;
+            ulong structure = _doc.ModelStructureVersion;
             if (structure != _modelStructure)
             {
                 _modelElements = _doc.QueryAll("[data-model]");
@@ -415,6 +415,8 @@ namespace Weva.Native
                 if (_doc.IsAlive) WevaNative.weva_document_set_binding_source(_doc.NativeHandle, null);
             }
             _doc = null;
+            _modelElements = Array.Empty<uint>();
+            _modelStructure = ulong.MaxValue;
             if (_self.IsAllocated) _self.Free();
         }
     }

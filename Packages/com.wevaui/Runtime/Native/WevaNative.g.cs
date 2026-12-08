@@ -357,7 +357,7 @@ namespace Weva.Native
         public const string Library = "weva_core";
 #endif
         public const int WEVA_ABI_VERSION_MAJOR = 0;
-        public const int WEVA_ABI_VERSION_MINOR = 47;
+        public const int WEVA_ABI_VERSION_MINOR = 48;
         public const uint WEVA_ELEMENT_NONE = 0xFFFFFFFFu;
         public const uint WEVA_BOX_NONE = 0xFFFFFFFFu;
 
@@ -607,6 +607,8 @@ namespace Weva.Native
         public static extern nuint weva_document_changed_elements(System.IntPtr doc, weva_element_change* @out, nuint capacity);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern ulong weva_document_structure_version(System.IntPtr doc);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        public static extern ulong weva_document_model_structure_version(System.IntPtr doc);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern nuint weva_document_font_faces(System.IntPtr doc, byte* buffer, nuint capacity);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

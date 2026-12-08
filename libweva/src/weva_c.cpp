@@ -2615,6 +2615,7 @@ struct weva_document {
     std::unordered_map<const Element*, weva_element_t> element_handles;
     std::vector<weva_element_t> query_order;
     uint64_t structure_version = 1, query_order_version = 0;
+    uint64_t model_attribute_version = 0;
 
     weva_element_t handle_of(const Element* e) const {
         const auto found = element_handles.find(e);
@@ -4324,6 +4325,7 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
             mutation.name == "command" || mutation.name == "commandfor") doc->default_inputs_dirty = true;
         if (mutation.kind == MutationKind::ChildAdded || mutation.kind == MutationKind::ChildRemoved)
             ++doc->structure_version;
+        if (mutation.name == "data-model") ++doc->model_attribute_version;
         if (doc->refreshing_bindings) note_binding_mutation(doc, mutation);
         if (mutation.kind != MutationKind::FormStateChanged || !mutation.target->is_element()) return;
         auto* e = static_cast<Element*>(mutation.target);
@@ -9361,6 +9363,10 @@ size_t weva_document_changed_elements(weva_document_t doc, weva_element_change* 
 
 uint64_t weva_document_structure_version(weva_document_t doc) {
     return doc ? doc->structure_version : 0;
+}
+
+uint64_t weva_document_model_structure_version(weva_document_t doc) {
+    return doc ? doc->structure_version + doc->model_attribute_version : 0;
 }
 
 size_t weva_document_html_diagnostics(weva_document_t doc, char* buffer, size_t capacity) {

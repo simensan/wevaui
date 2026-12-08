@@ -50,16 +50,29 @@ public:
     Ref(Ref&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
 
     Ref& operator=(const Ref& o) {
-        if (this != &o) { if (o.p_) o.p_->add_ref(); reset(); p_ = o.p_; }
+        // The source Ref may be a member of the object reset() destroys.
+        // Capture and retain it before releasing the old owner.
+        if (this != &o) {
+            T* next = o.p_;
+            if (next) next->add_ref();
+            reset();
+            p_ = next;
+        }
         return *this;
     }
     Ref& operator=(Ref&& o) noexcept {
-        if (this != &o) { reset(); p_ = o.p_; o.p_ = nullptr; }
+        if (this != &o) {
+            T* next = std::exchange(o.p_, nullptr);
+            reset();
+            p_ = next;
+        }
         return *this;
     }
     ~Ref() { reset(); }
 
-    void reset() { if (p_) { p_->release(); p_ = nullptr; } }
+    void reset() {
+        if (T* old = std::exchange(p_, nullptr)) old->release();
+    }
     T* get() const { return p_; }
     T* operator->() const { return p_; }
     T& operator*() const { return *p_; }

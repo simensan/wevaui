@@ -166,3 +166,7 @@ add_test(NAME weva_image_cache_memory COMMAND weva_image_cache_memory)
 add_executable(weva_parser_memory test_parser_memory.cpp)
 target_link_libraries(weva_parser_memory PRIVATE weva)
 add_test(NAME weva_parser_memory COMMAND weva_parser_memory)
+
+add_executable(weva_ownership_lifetimes test_ownership_lifetimes.cpp)
+target_link_libraries(weva_ownership_lifetimes PRIVATE weva)
+add_test(NAME weva_ownership_lifetimes COMMAND weva_ownership_lifetimes)

@@ -43,7 +43,7 @@ extern "C" {
 /* Bumped on any incompatible change. A host that sees a different major value
  * must refuse to load rather than guess. */
 #define WEVA_ABI_VERSION_MAJOR 0
-#define WEVA_ABI_VERSION_MINOR 47
+#define WEVA_ABI_VERSION_MINOR 48
 
 uint32_t weva_abi_version(void);
 
@@ -1423,6 +1423,11 @@ size_t weva_document_changed_elements(weva_document_t doc, weva_element_change* 
  * so a tool holding handles knows when to re-walk the tree. Handles that
  * survive a change keep their values. */
 uint64_t weva_document_structure_version(weva_document_t doc);
+
+/* Version for a cached [data-model] selection. Changes with element topology
+ * and data-model attribute mutations. Compare within one document only;
+ * discard cached handles when switching documents. Zero for a null document. */
+uint64_t weva_document_model_structure_version(weva_document_t doc);
 
 /* `@font-face` rules from compiled stylesheet branches, one per line as
  * "family<TAB>source<TAB>font-weight<TAB>font-style<TAB>sources" in source

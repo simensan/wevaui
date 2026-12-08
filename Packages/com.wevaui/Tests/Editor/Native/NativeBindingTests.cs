@@ -59,6 +59,37 @@ namespace Weva.Tests.EditorTests.Native
         private string Text(string selector) => _doc.ElementText(_doc.Query(selector));
         private string Value(string selector) => _doc.ElementValue(_doc.Query(selector));
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReinstallingBindings_UsesTheNewDocumentsModelHandles(bool disposeFirst)
+        {
+            using var first = new NativeDocument(100, 100);
+            using var second = new NativeDocument(100, 100);
+            first.LoadHtml("<body><input id=a data-model=Value><div></div></body>");
+            second.LoadHtml("<body><div></div><input id=b data-model=Value></body>");
+            Assert.That(first.StructureVersion, Is.EqualTo(second.StructureVersion));
+            using var bindings = new NativeBindings(new Dictionary<string, object> { ["Value"] = "current" });
+            bindings.Install(first);
+            Assert.That(first.ElementValue(first.Query("#a")), Is.EqualTo("current"));
+            if (disposeFirst) bindings.Dispose();
+            bindings.Install(second);
+            Assert.That(second.ElementValue(second.Query("#b")), Is.EqualTo("current"));
+        }
+
+        [Test]
+        public void AddingModelAttribute_ToExistingControl_RefreshesTheModelSelection()
+        {
+            using var doc = new NativeDocument(100, 100);
+            doc.LoadHtml("<input id=late>");
+            using var bindings = new NativeBindings(new Dictionary<string, object> { ["Value"] = "bound later" });
+            bindings.Install(doc);
+            ulong topology = doc.StructureVersion;
+            doc.SetElementAttribute(doc.Query("#late"), "data-model", "Value");
+            Assert.That(doc.StructureVersion, Is.EqualTo(topology));
+            bindings.Refresh();
+            Assert.That(doc.ElementValue(doc.Query("#late")), Is.EqualTo("bound later"));
+        }
+
         [Test]
         public void InstallingDisposedDocument_PreservesTheCurrentBinding()
         {

@@ -1,0 +1,359 @@
+{
+  "schema": 1,
+  "started": "2026-12-05",
+  "verified": "2026-12-08",
+  "base_revision": "c04065fd3be40fc779b4ff50ac4282f59cbaca7a",
+  "verdict": "Confirmed ownership, scoped subgrid and binding invalidation defects fixed; complete qualified gate passes",
+  "findings": [
+    {
+      "id": "ref-copy-member-source",
+      "baseline": "ASan heap-use-after-free",
+      "fix": "retain captured source before releasing owner"
+    },
+    {
+      "id": "ref-move-member-source",
+      "baseline": "ASan heap-use-after-free",
+      "fix": "detach source before releasing owner"
+    },
+    {
+      "id": "ref-reset-observation",
+      "baseline": "one destructor-state check fails",
+      "fix": "clear reference before destruction"
+    },
+    {
+      "id": "subgrid-document-contamination",
+      "baseline_geometry_failures": 2,
+      "fix": "replace persistent BoxId map with one-shot tree/box scoped handoff"
+    },
+    {
+      "id": "unity-model-cache-owner-and-attribute-inputs",
+      "baseline_unity_failures": 3,
+      "fix": "invalidate handles across install/dispose; core model selection version covers data-model metadata"
+    }
+  ],
+  "abi": {
+    "minor": 46,
+    "new_function": "weva_document_model_structure_version",
+    "null_returns": 0,
+    "generated_functions": 145,
+    "generated_structs": 15,
+    "generated_enums": 10,
+    "existing_structure_version_semantics_changed": false
+  },
+  "validation": {
+    "gcc_ctest_suites": 22,
+    "gcc_main_checks": 809530,
+    "clang_asan_ubsan_ctest_suites": 24,
+    "sanitizer_main_checks": 809524,
+    "sanitizer_small_stack_exclusion_checks": 6,
+    "ownership_checks_each": 49,
+    "msvc_ownership_pass": true,
+    "chrome_layout_captures": 341,
+    "chrome_layout_ceiling_px": 1.5,
+    "chrome_layout_failures": 0,
+    "chrome_behavior_pass": 69,
+    "chrome_behavior_known_ime_exception": 1,
+    "chrome_behavior_unexpected_failures": 0,
+    "godot_font_checks": 19833,
+    "godot_unicode_backend_install_export_scenes": "passed",
+    "unity_editor": "6000.4.1f1",
+    "unity_editmode_pass": 262,
+    "unity_inconclusive": 2,
+    "unity_failed": 0,
+    "unity_mono_development_player_pass": 7,
+    "unity_prior_rgba_matches": 16,
+    "native_load_decode_unload_pass": true,
+    "tooling_linux_pass": 90,
+    "environment": "qualified patched Linux Godot editor/templates, pinned Windows Chrome 152.0.7977.82 via WSL, private Xvfb/software rendering"
+  },
+  "subgrid_reference": {
+    "browser": "Chrome/152.0.7977.82",
+    "boxes": [
+      {
+        "id": "a",
+        "x": 0,
+        "y": 0,
+        "width": 300,
+        "height": 10
+      },
+      {
+        "id": "b",
+        "x": 0,
+        "y": 10,
+        "width": 300,
+        "height": 10
+      }
+    ]
+  },
+  "native_libraries": [
+    {
+      "path": "Packages/com.wevaui/Runtime/Native/Plugins/x86_64/weva_core.dll",
+      "sha256": "2dcf2b525c5191cead851d902603dcf1ef314af96ce9eaf10b50ae2c6f7141cb",
+      "bytes": 5233664,
+      "metadata": {
+        "schema": 1,
+        "host": "unity",
+        "library_sha256": "2dcf2b525c5191cead851d902603dcf1ef314af96ce9eaf10b50ae2c6f7141cb",
+        "source": {
+          "revision": null,
+          "dirty": null,
+          "sha256": "9f2cc97e778c94638777808008cca76381e7239e1656117c2fd2baf19102d0b4"
+        },
+        "abi": {
+          "major": 0,
+          "minor": 46
+        },
+        "configuration": "Release",
+        "compiler": {
+          "id": "MSVC",
+          "version": "19.44.35222.0"
+        },
+        "cmake_version": "4.3.2",
+        "sanitizers": false
+      }
+    },
+    {
+      "path": "hosts/godot/project/addons/weva/bin/weva_godot.dll",
+      "sha256": "02a6c360d8cb3fb36b01c8c66be28c40675c0564a47667f23fb1ffbf8f46d5dd",
+      "bytes": 5798912,
+      "metadata": {
+        "schema": 1,
+        "library_sha256": "02a6c360d8cb3fb36b01c8c66be28c40675c0564a47667f23fb1ffbf8f46d5dd",
+        "source": {
+          "revision": null,
+          "dirty": null,
+          "sha256": "7e7c2be49db1a504dd24bee3d6c1464d86516573275c698cb193c9d02b321db4"
+        },
+        "godot_cpp": {
+          "revision": null,
+          "dirty": null,
+          "sha256": "cc9b4989a94150690d6cd1b1795432056f35e1c29be3a6495b0e8581e7d9629d"
+        },
+        "configuration": "Release",
+        "compiler": {
+          "id": "MSVC",
+          "version": "19.44.35222.0"
+        },
+        "cmake_version": "4.3.2",
+        "godot_api": "4.7",
+        "precision": "single",
+        "custom_api": null,
+        "sanitizers": false
+      }
+    },
+    {
+      "path": "hosts/godot/project/addons/weva/bin/libweva_godot.so",
+      "sha256": "8569cdfdccab0ae4f6691f80e926ae66caa482e5b318c854d47c4f121f60fc8f",
+      "bytes": 11195984,
+      "metadata": {
+        "schema": 1,
+        "library_sha256": "8569cdfdccab0ae4f6691f80e926ae66caa482e5b318c854d47c4f121f60fc8f",
+        "source": {
+          "revision": "c04065fd3be40fc779b4ff50ac4282f59cbaca7a",
+          "dirty": true,
+          "sha256": "7e7c2be49db1a504dd24bee3d6c1464d86516573275c698cb193c9d02b321db4"
+        },
+        "godot_cpp": {
+          "revision": "26fb7ab5821e6a1096f62c22f7462d1d70caa332",
+          "dirty": true,
+          "sha256": "cc9b4989a94150690d6cd1b1795432056f35e1c29be3a6495b0e8581e7d9629d"
+        },
+        "configuration": "Release",
+        "compiler": {
+          "id": "GNU",
+          "version": "13.3.0"
+        },
+        "cmake_version": "3.28.3",
+        "godot_api": "4.7",
+        "precision": "single",
+        "custom_api": null,
+        "sanitizers": false
+      }
+    }
+  ],
+  "limits": [
+    "No timing or memory reduction claim",
+    "No external host SDK adoption or native pin update",
+    "No new physical IME/gamepad/touch acceptance",
+    "No hardware GPU soak, IL2CPP/release stripping or additional platform qualification"
+  ],
+  "source_files": [
+    {
+      "path": "libweva/include/weva/ref.h",
+      "sha256": "6bb8326c5d9d068ab8b786ad611f1a5c36ece7489b030954693a353258b34cef",
+      "bytes": 2646
+    },
+    {
+      "path": "libweva/include/weva_c.h",
+      "sha256": "7d827ed2137ee89f12d51c19c4b28d5d1df604f76baab2f0e352040ef12d4871",
+      "bytes": 89469
+    },
+    {
+      "path": "libweva/src/grid.cpp",
+      "sha256": "9735e964f8438d04017e305226c63745fd73be174aeacc0b6fbd58f1f3d21f8e",
+      "bytes": 101608
+    },
+    {
+      "path": "libweva/src/weva_c.cpp",
+      "sha256": "f964f82b0a6f8f816d20e235533af91cd7874d8a5d3211b1890540639fed5cd1",
+      "bytes": 471751
+    },
+    {
+      "path": "libweva/tests/CMakeLists.txt",
+      "sha256": "7a7a636d0205d257f9bb4c743307a7b09acd1a3d8187782f6fd1de683f578ef9",
+      "bytes": 6700
+    },
+    {
+      "path": "libweva/tests/test_ownership_lifetimes.cpp",
+      "sha256": "19a18e74983fad76e5b2d25d43dab9e3c26d06eb70baa21c2ee03f9a559dc33f",
+      "bytes": 5624
+    },
+    {
+      "path": "Packages/com.wevaui/Runtime/Native/NativeBindings.cs",
+      "sha256": "c49da4c25d01b50cef6e7c7b1afd8762adc7890166d389189c41c4ff71e03ca5",
+      "bytes": 17869
+    },
+    {
+      "path": "Packages/com.wevaui/Runtime/Native/NativeDocument.cs",
+      "sha256": "d88e1d39e06534ed6135cb1d36878861d382ae9655a051946d58080779b52079",
+      "bytes": 50942
+    },
+    {
+      "path": "Packages/com.wevaui/Runtime/Native/WevaNative.g.cs",
+      "sha256": "308e9a3c07c52688aa29200f0a5d4ecdc489d2f5dc58e164ae80d9347a1da29d",
+      "bytes": 37335
+    },
+    {
+      "path": "Packages/com.wevaui/Tests/Editor/Native/NativeBindingTests.cs",
+      "sha256": "b7dcd3ee711c3be2586b53ad8555d70285a105bd55f8d60a7a01d2ecfb73482c",
+      "bytes": 17582
+    }
+  ],
+  "evidence": [
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-copy.log",
+      "sha256": "692d2ca4fc0965909e72efdc375207c4979fa180adf6aa4dca29a0fbdf7c6f27",
+      "bytes": 4964
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-move.log",
+      "sha256": "e56a44b0227db0b574d0853b7f5ae0939f9a8bea8ebe7b5a30f9e9164085e168",
+      "bytes": 4949
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-reset.log",
+      "sha256": "2652d33ab356781df741b76fcaf0c9bc4192d4f09a38f0d6592576fa34481a1c",
+      "bytes": 148
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-grid.log",
+      "sha256": "8a543acfb6604691c70f17537962ac0c734225260b2a16fe486b3947b0ca43a9",
+      "bytes": 272
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline.sh",
+      "sha256": "b923583228afd3f3f8b22fe5d6ca63fb678ec7661abf18ec3de7f65265d3d11e",
+      "bytes": 343
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-unity.xml",
+      "sha256": "d0da196061012bde2306bb0dfc298c7c9c450cb411dbc53c721519aece64da32",
+      "bytes": 17546
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/baseline-unity-receipt.json",
+      "sha256": "4a1a6937c3051a7f54a05a97cf6904d04f7c87fbe0be073bdcd0ce8399478f2f",
+      "bytes": 993
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/candidate-build.log",
+      "sha256": "559c6d9e6775a98adb05a52ee6c88a44d91f91ce4eaee61fc8e389db3a58c3ad",
+      "bytes": 70951
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/candidate-build-fixed.log",
+      "sha256": "027b3383eb1b61dd999418d04039f15b64fbe33ef1912fd8ba9d0e930b7ac4f4",
+      "bytes": 230
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/candidate.log",
+      "sha256": "1f0464c9117964655db030aa135fe344bc865b0dea813944acca8234cbf678d5",
+      "bytes": 43
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/msvc-build.log",
+      "sha256": "439e30836c079c5c68210880b75a97129eb8339b9e6f740592f4899ec0a873d1",
+      "bytes": 2109
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/msvc.log",
+      "sha256": "563cb2301d5b4bf1a88f05145947ba938cf44ad44e0a3837c2c61f1d3f2415d8",
+      "bytes": 267
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/msvc-last-test.log",
+      "sha256": "cd37aceb412b3b0f644547d88171ea9054f333ccce8854f0ddfd561aa3845ab4",
+      "bytes": 949
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/gate/full-gate-verified.log",
+      "sha256": "b5878cbf698c9b49ef030da173187f9a906c62aefe25583ff924fbcc290bccf8",
+      "bytes": 16463
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/gate/full-gate-verified.exit",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "bytes": 2
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/gate/run-gate.sh",
+      "sha256": "26b3fc9f919ded2fb0ed5a7d3dde7b99929f13c5c879c891a2923a935481f2e6",
+      "bytes": 1724
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/gate/linux-gate-verified-logs/gcc-last-test.log",
+      "sha256": "39b220bc0b6936020c8531756fffa3298894a63e4a06410601894e1f878a22a8",
+      "bytes": 19530
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/gate/linux-gate-verified-logs/clang-last-test.log",
+      "sha256": "e42be3350162105be2d866770a3499c9fe1694807d4a55ffd8bbfe17326ed5fc",
+      "bytes": 21131
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/windows/unity-full.xml",
+      "sha256": "e5c52d3b21e22ae32180527494c9cf738c4688381e0df729ffd41c784f6ca86b",
+      "bytes": 231599
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/windows/unity-player/receipt.json",
+      "sha256": "5c83ff4241f8205dd6858156faacfbb71624584ff9efd55542dd2a6aa18007d8",
+      "bytes": 1450
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/windows/plugin-load.log",
+      "sha256": "06dbb3bc1648da764c70547f120e5d421c02739d90d84015c2b619d3cac778ac",
+      "bytes": 152
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/subgrid-reference.cjs",
+      "sha256": "41bdc0f09f14af8e09aab6db89c607e2f9c056bb425d2fb95920de96220480f1",
+      "bytes": 1312
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/subgrid-chrome.json",
+      "sha256": "b1d4d1afb8697d4332f5087a2e2ef10d6ab29e6c46c06489bdbaf0e197f6129b",
+      "bytes": 252
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/subgrid-chrome.png",
+      "sha256": "e4811dcba96134cc641be49671278020b23425489d7142f2f19f3e27801abe0d",
+      "bytes": 826
+    },
+    {
+      "path": ".utmp/deep-cleanup-20261205/artifact-checks.json",
+      "sha256": "00c5e9898f158893bf0471dc0bff746bcc4b2a5e86cfb7015fcbf27a106410da",
+      "bytes": 1253
+    }
+  ]
+}

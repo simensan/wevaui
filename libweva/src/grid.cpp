@@ -91,7 +91,36 @@ struct SubgridTracks {
     std::vector<double> columns, rows;
     double column_gap = 0, row_gap = 0;
 };
-thread_local std::map<BoxId, SubgridTracks> g_subgrid_tracks;
+// Parent tracks belong to one child-layout call, not to a reusable BoxId.
+// A non-grid item may ignore them; the scope still releases them on return.
+// The tree identity also isolates reentrant layouts of other documents.
+class SubgridHandoff {
+public:
+    SubgridHandoff() = default;
+    SubgridHandoff(const BoxTree* tree, BoxId box, SubgridTracks tracks)
+        : tree_(tree), box_(box), tracks_(std::move(tracks)), previous_(current_) {
+        current_ = this;
+    }
+    ~SubgridHandoff() { if (tree_) current_ = previous_; }
+    SubgridHandoff(const SubgridHandoff&) = delete;
+    SubgridHandoff& operator=(const SubgridHandoff&) = delete;
+    explicit operator bool() const { return tree_ != nullptr; }
+    static const SubgridTracks* take(const BoxTree* tree, BoxId box) {
+        if (!current_ || current_->tree_ != tree || current_->box_ != box || current_->consumed_)
+            return nullptr;
+        current_->consumed_ = true;
+        return &current_->tracks_;
+    }
+
+private:
+    const BoxTree* tree_ = nullptr;
+    BoxId box_ = kNoBox;
+    SubgridTracks tracks_;
+    SubgridHandoff* previous_ = nullptr;
+    bool consumed_ = false;
+    static thread_local SubgridHandoff* current_;
+};
+thread_local SubgridHandoff* SubgridHandoff::current_ = nullptr;
 
 // Defined further down, beside the other track-list parsing.
 std::string_view trim(std::string_view s);
@@ -1131,8 +1160,7 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
     bool columns_are_subgrid = false;
     bool rows_are_subgrid = false;
     {
-        const auto it = g_subgrid_tracks.find(container);
-        if (it != g_subgrid_tracks.end()) {
+        if (const auto* tracks = SubgridHandoff::take(tree, container)) {
             const Box& self = (*tree)[container];
             const auto adopt = [&](const std::vector<double>& sizes, double start_edge,
                                    double end_edge, std::vector<Track>* out) {
@@ -1145,16 +1173,16 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
                     last.min.value = last.max.value = std::max(0.0, last.max.value - end_edge);
                 }
             };
-            if (wants_subgrid(style, kId_grid_template_columns) && !it->second.columns.empty()) {
-                adopt(it->second.columns, self.padding_left + self.border_left,
+            if (wants_subgrid(style, kId_grid_template_columns) && !tracks->columns.empty()) {
+                adopt(tracks->columns, self.padding_left + self.border_left,
                       self.padding_right + self.border_right, &columns);
-                column_gap_used = it->second.column_gap;
+                column_gap_used = tracks->column_gap;
                 columns_are_subgrid = true;
             }
-            if (wants_subgrid(style, kId_grid_template_rows) && !it->second.rows.empty()) {
-                adopt(it->second.rows, self.padding_top + self.border_top,
+            if (wants_subgrid(style, kId_grid_template_rows) && !tracks->rows.empty()) {
+                adopt(tracks->rows, self.padding_top + self.border_top,
                       self.padding_bottom + self.border_bottom, &rows);
-                row_gap_used = it->second.row_gap;
+                row_gap_used = tracks->row_gap;
                 rows_are_subgrid = true;
             }
         }
@@ -1790,11 +1818,11 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     };
     // A subgrid child gets the parent tracks it spans handed over before every
     // layout of it, and is always re-laid so it sees them.
-    const auto hand_over = [&](const Placement& p, bool with_rows) {
+    const auto hand_over = [&](const Placement& p, bool with_rows) -> SubgridHandoff {
         const Box& b = (*tree)[p.box];
         const bool cols = wants_subgrid(b.style, kId_grid_template_columns);
         const bool rws = with_rows && wants_subgrid(b.style, kId_grid_template_rows);
-        if (!cols && !rws) return false;
+        if (!cols && !rws) return SubgridHandoff{};
         SubgridTracks st;
         st.column_gap = column_gap;
         st.row_gap = row_gap;
@@ -1808,8 +1836,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
                 st.rows.push_back(rows[i].size);
             }
         }
-        g_subgrid_tracks[p.box] = std::move(st);
-        return true;
+        return SubgridHandoff(tree, p.box, std::move(st));
     };
 
     const auto stretch_size = [&](const Box& item, double area, bool block_axis) {
@@ -1830,7 +1857,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
 
     const auto size_inline = [&](const Placement& p, bool initial_pass = false) {
         const double w = span_size(columns, p.column, p.column_span, column_gap);
-        const bool subgrid = hand_over(p, false);
+        const auto subgrid = hand_over(p, false);
         const Box& b = (*tree)[p.box];
         const std::string_view width_raw = get(b.style, kId_width);
         const bool auto_width = width_raw.empty() || iequals(width_raw, "auto");
@@ -2003,7 +2030,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         const bool auto_height = height_raw.empty() || iequals(height_raw, "auto");
         const std::string_view width_raw = get(before.style, kId_width);
         const bool auto_width = width_raw.empty() || iequals(width_raw, "auto");
-        const bool subgrid_rows = hand_over(p, true);
+        const auto subgrid_rows = hand_over(p, true);
         if (subgrid_rows && h > 0) {
             // The rows are known now; the child adopts them and is re-laid at
             // its area's height whatever its alignment.

@@ -1428,6 +1428,17 @@ bounded by bytes (32 MiB by default, 0 disables it), least recently used
 first, and guarded by a mutex. Tested in `test_background.cpp`
 (`test_shared_raster_cache`); neither host changes its default yet.
 
+ABI minor 48 adds `weva_document_model_structure_version`, a document-local
+version for cached `[data-model]` selections. It combines topology with model
+attribute mutations without changing `structure_version` semantics. Null returns
+zero. Unity discards cached model handles when adapters switch documents and
+uses this version for subsequent refreshes. Godot already enumerates current
+models. Subgrid parent-track handoff is one-shot and scoped to one child-layout
+call and tree identity, replacing the persistent BoxId map. Intrusive Ref copy
+and move assignment capture or detach a member source before releasing its
+owner; reset clears its pointer before destruction. See the
+[ownership cleanup receipt](verification/deep-cleanup-20261208.md).
+
 Unity callback imports retain typed managed function-pointer wrappers but cross P/Invoke as raw pointers: IL2CPP cannot marshal C# function-pointer parameters. The generator owns these wrappers; the C ABI and native callback tables are unchanged. See docs/verification/il2cpp-qualification-20261031.md.
 
 The internal FontMetrics interface provides combined font_extents and

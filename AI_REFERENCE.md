@@ -11,12 +11,12 @@ disagree, the code wins — tell the user.
 > - **Check if something is supported** → [`supported-css.md`](Packages/com.wevaui/Documentation~/supported-css.md) / [`supported-html.md`](Packages/com.wevaui/Documentation~/supported-html.md), and `Tools/oracle/known-gaps/` for what the Chrome gate excuses.
 
 
-Current readiness and verification: [integration audit](docs/verification/parser-memory-20261101.md).
+Current readiness and verification: [integration audit](docs/verification/deep-cleanup-20261208.md).
 
-Latest verified checkpoint: GCC 21 suites / 809,530 main checks; Clang
-ASan/UBSan 23 suites / 809,524 checks; 341 Chrome layouts within 1.5 px;
+Latest verified checkpoint: GCC 22 suites / 809,530 main checks; Clang
+ASan/UBSan 24 suites / 809,524 checks; 341 Chrome layouts within 1.5 px;
 69 Chrome behavior scripts pass plus one known IME exception. Tooling: 90 pass
-on Linux, 81 pass plus nine skips on Windows. Unity: 259 EditMode passes plus
+on Linux, 81 pass plus nine skips on Windows. Unity: 262 EditMode passes plus
 two inconclusive, Mono player 7/7. See the audit for scope and build identities.
 The [host-engine memory follow-up](docs/verification/host-engine-memory-20261101.md)
 records five-minute lifecycle controls for its identified SDK.
@@ -162,7 +162,7 @@ check.sh                          the gate
 - `Tools/run_unity_player_tests.py`: real Windows test players.
   `hosts/unity/goldens_from_unity.py`: fresh Unity/Chrome images for review;
   captures do not themselves prove pixel conformance.
-- [Latest validation and open debt](docs/verification/parser-memory-20261101.md);
+- [Latest validation and open debt](docs/verification/deep-cleanup-20261208.md);
   [historical checkpoints](docs/verification/agent-progress-history.md).
   Keep one latest gate summary here; archive earlier checkpoints.
 
@@ -172,11 +172,12 @@ check.sh                          the gate
 |---|---|
 | The ABI, what each entry point guarantees | `libweva/include/weva_c.h` |
 | How the core is put together, ABI minor history | `docs/ARCHITECTURE.md` |
+| Port or independently reimplement the engine | `docs/REIMPLEMENTATION_GUIDE.md` |
 | What the component exposes and promises | `Packages/com.wevaui/Documentation~/api-stability.md` |
 | How to author a page and a controller | `Packages/com.wevaui/Documentation~/AuthoringGuide.md` |
 | Which CSS works, and how it differs from Chrome | `Packages/com.wevaui/Documentation~/supported-css.md` |
 | Input decisions on both hosts, with tests | `docs/INPUT_PARITY.md` |
 | Readiness, requirements and limitations for users | `docs/PRODUCT_READINESS.md` |
 | User guides, engineering references and historical records | `docs/README.md` |
-| Verification counts, configuration and evidence | `docs/verification/parser-memory-20261101.md` |
+| Verification counts, configuration and evidence | `docs/verification/deep-cleanup-20261208.md` |
 | What changed for 1.0 and how to migrate | `Packages/com.wevaui/CHANGELOG.md` |

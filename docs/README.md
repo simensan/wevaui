@@ -23,11 +23,13 @@ game integration.
 
 - [Engineering contract](../AGENTS.md), [architecture](ARCHITECTURE.md) and
   [C++ conventions](CONVENTIONS.md).
+- [Architecture and C++ reimplementation guide](REIMPLEMENTATION_GUIDE.md):
+  the complete pipeline, host contracts, implementation order and verification.
 - Host build/reference guides: [Unity](../hosts/unity/README.md),
   [Godot](../hosts/godot/README.md).
 - [Chrome oracle](../Tools/oracle/README.md), [input parity](INPUT_PARITY.md),
   [sanitizers](SANITIZERS.md) and [release checks](RELEASE.md).
-- [Latest integration audit](verification/parser-memory-20261101.md),
+- [Latest integration audit](verification/deep-cleanup-20261208.md),
   [technical-debt audit](verification/tech-debt-20261101.md),
   [current host-engine memory controls](verification/host-engine-memory-20261101.md) and
   [performance measurements](RUNTIME_PERFORMANCE.md). Results apply to their
