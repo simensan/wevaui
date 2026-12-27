@@ -355,6 +355,20 @@ void test_keyword_widths_of_flex_items() {
                 {{"a", 0, 0, 40, 60}, {"b", 0, 0, 40, 60}});
 }
 
+// A column item that is not stretched is as tall as its contents are at the
+// width it gets, not at the width of the column.
+void test_height_of_fitted_column_items() {
+    const std::string column = "<div style='display:flex;flex-direction:column;width:200px;";
+    check_boxes("percentage column", column + "align-items:center'><div id=a><div id=b style='width:50%'>aaaa aaaa</div>"
+                "</div><div id=c style='align-self:stretch'>x</div></div>",
+                {{"a", 55, 0, 90, 40}, {"b", 55, 0, 45, 40}, {"c", 0, 40, 200, 20}});
+    check_boxes("aspect ratio", column + "align-items:flex-start'><div id=a style='aspect-ratio:1'>"
+                "<i style='width:30px;height:10px'></i></div></div>", {{"a", 0, 0, 30, 30}});
+    check_boxes("flexed", column + "align-items:flex-end;height:100px'><div id=a style='flex:1'><div id=b style='width:50%'>"
+                "aaaa aaaa</div></div><div id=c style='height:20px'></div></div>",
+                {{"a", 110, 0, 90, 80}, {"b", 110, 0, 45, 40}, {"c", 200, 80, 0, 20}});
+}
+
 // A relative box moves by percentages of its containing block's content box, and
 // not at all by a percentage of a height that its contents decide.
 void test_relative_percentage_offsets() {
