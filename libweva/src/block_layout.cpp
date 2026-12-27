@@ -1107,7 +1107,8 @@ double BlockLayout::layout_inline_content(BoxId id, double content_width,
     // Plain text cannot reparent atoms or inline fragments during a probe;
     // its detached line boxes remain intact in the arena. Floats add an
     // external position-dependent constraint, so use the ordinary walk there.
-    const bool reusable = enabled && entry.plain_text && !env.floats;
+    // In a vertical flow the lines are turned on their side afterwards.
+    const bool reusable = enabled && entry.plain_text && !env.floats && !in_orthogonal_flow_;
     if (reusable) for (const auto& result : entry.results) {
         if (!result.ready || !(result.input == input)) continue;
         bool intact = true;

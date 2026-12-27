@@ -3569,6 +3569,14 @@ void test_abi_incremental_out_of_flow_sizes() {
         }
 }
 
+// Vertical text beside something that changes, laid out twice at one size.
+void test_abi_incremental_vertical_grid_item() {
+    check_steps_match_fresh("vertical grid item",
+        "<div id=g><div></div><div></div>aaaa<div id=v>aa aaa aa<i id=t></i></div></div>",
+        "#g{display:grid}#v{writing-mode:vertical-rl;width:120px}i{display:block;height:5px}",
+        {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
+}
+
 // Badges, tooltips and relative boxes inside text that changes.
 void test_abi_incremental_positioned_boxes_in_text() {
     const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"

@@ -54,6 +54,7 @@
     X(test_abi_incremental_percentage_height) \
     X(test_abi_incremental_out_of_flow_sizes) \
     X(test_abi_incremental_positioned_boxes_in_text) \
+    X(test_abi_incremental_vertical_grid_item) \
     X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
