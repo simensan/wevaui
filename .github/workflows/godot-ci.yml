@@ -210,6 +210,8 @@ jobs:
           dotnet run --project hosts/unity/tests/bindings -c Release -- weva_core
           dotnet run --project hosts/unity/tests/bindings -c IosPlayer -- __Internal
           dotnet run --project hosts/unity/tests/bindings -c IosEditor -- weva_core
+      - name: Every cached property id is a registered property
+        run: python Tools/check_cached_ids.py
       - name: Third-party notices bundled with the plugin
         run: python hosts/unity/bundle_notices.py --check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

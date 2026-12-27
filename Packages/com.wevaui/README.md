@@ -4,8 +4,8 @@ Build game HUDs, menus and settings screens with HTML/CSS and C# controllers.
 Weva renders through URP and shares its native layout engine with the Godot
 host.
 
-**Development preview, package 1.0.0.** Windows x64 editor and render tests pass.
-A packaged player, consumer-project migration and other platforms still need
+**Development preview, package 2.0.0.** Windows x64 editor, render and Mono
+player tests pass. Consumer-project migration and other platforms still need
 verification. See the [migration notes](CHANGELOG.md#migrating-from-01x) before
 upgrading from 0.1.x.
 

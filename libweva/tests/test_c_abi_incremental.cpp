@@ -1469,18 +1469,22 @@ void test_abi_incremental_grid_animation() {
 void test_abi_incremental_corpus() {
     const char* corpus = std::getenv("WEVA_INCREMENTAL_CORPUS");
     if (!corpus) return;
-    // The corpus is generated (Tools/oracle/harvest.py), not tracked, so the
-    // path can be set and still not exist -- which is exactly what CI does.
-    // directory_iterator throws, and this build has exceptions off, so an
-    // absent corpus has to be checked rather than caught.
+    // A gate that names a folder means it to be read: a wrong path or an
+    // empty folder must not pass. directory_iterator throws, and this build
+    // has exceptions off, so an absent one is checked rather than caught.
     std::error_code corpus_ec;
-    if (!std::filesystem::is_directory(corpus, corpus_ec)) return;
+    const bool readable = std::filesystem::is_directory(corpus, corpus_ec);
+    if (!readable) std::printf("no corpus at %s\n", corpus);
+    CHECK(readable);
+    if (!readable) return;
+    int pages = 0;
     const auto read = [](const std::filesystem::path& p) {
         std::ifstream f(p, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     };
     for (const auto& entry : std::filesystem::directory_iterator(corpus)) {
         if (entry.path().extension() != ".html") continue;
+        ++pages;
         const std::string html = read(entry.path());
         auto css_path = entry.path();
         css_path.replace_extension(".css");
@@ -1577,6 +1581,7 @@ void test_abi_incremental_corpus() {
         std::printf("  incremental corpus: %s\n", entry.path().stem().string().c_str());
         weva_document_destroy(live); weva_document_destroy(full);
     }
+    CHECK(pages > 0);
 }
 
 

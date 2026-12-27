@@ -17,7 +17,7 @@ for tested configurations, remaining limits and performance evidence.
 **Unity:** in Package Manager, choose **Add package from disk** and select
 `Packages/com.wevaui/package.json` from this checkout. Follow the setup guide
 to enable the URP renderer feature and import the Phase One Demo.
-The package's version is 1.0.0; [0.1.x migration notes](Packages/com.wevaui/CHANGELOG.md#migrating-from-01x)
+The package's version is 2.0.0; [0.1.x migration notes](Packages/com.wevaui/CHANGELOG.md#migrating-from-01x)
 cover its breaking API changes.
 
 **Godot:** extract a packaged addon into your project's root and run
