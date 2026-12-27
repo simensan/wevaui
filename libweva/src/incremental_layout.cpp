@@ -620,7 +620,7 @@ bool IncrementalLayout::update_grid_edges(BoxTree* tree, BoxId id, const LayoutC
     }
     replaced_.push_back(id);
     for (BoxId p = id; p != kNoBox; p = (*tree)[p].parent) {
-        update_visual_overflow(tree, p);
+        update_visual_overflow(tree, p, ctx);
         refresh_grid(*tree, p, ctx);
     }
     return true;
@@ -1004,7 +1004,7 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
             // A retained grid has no children here; its own position is the
             // scratch one.
             position_descendants(&r.tree, r.from, ctx, &block);
-            compute_visual_overflow(&r.tree, r.from);
+            compute_visual_overflow(&r.tree, r.from, ctx);
             r.retained.reserve(eligible.size());
             const auto collect_retained = [&](const auto& self, BoxId b) -> void {
                 if (r.tree[b].retained_from != kNoBox) r.retained.push_back(r.tree[b].retained_from);
@@ -1063,7 +1063,7 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
         for (BoxId p = (*tree)[r.into].parent; p != kNoBox; p = (*tree)[p].parent) {
             sizes_[p] = 1;
             for (BoxId c : tree->children(p)) sizes_[p] += sizes_[c];
-            update_visual_overflow(tree, p);
+            update_visual_overflow(tree, p, ctx);
             height_independent_[p] = independent_height(*tree, p, ctx);
             for (BoxId c : tree->children(p)) height_independent_[p] = height_independent_[p] && height_independent_[c];
             refresh_grid(*tree, p, ctx);
@@ -1216,7 +1216,7 @@ bool IncrementalLayout::update_modal(BoxTree* tree, BoxId root, const Document& 
     block.layout_root(fresh, ctx.viewport_width_px, ctx.viewport_height_px);
     sample.lap(3);
     run_positioning(&scratch, fresh, ctx, &block);
-    compute_visual_overflow(&scratch, fresh);
+    compute_visual_overflow(&scratch, fresh, ctx);
     sample.lap(4);
     if (reuse.failed) return false;
     std::vector<BoxId> keep;

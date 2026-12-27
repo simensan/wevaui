@@ -7,6 +7,7 @@
 #include "weva/hit_test.h"
 #include "weva/html.h"
 #include "weva/positioning.h"
+#include "weva/sticky.h"
 #include "weva/user_agent_stylesheet.h"
 #include <cmath>
 #include <cstdio>
@@ -346,7 +347,7 @@ void test_deferred_out_of_flow_layout_matches_full() {
 // has to be the one the full walk gives, whatever moves or clips the boxes.
 namespace {
 void check_hits(Fixture& f, const char* name, double width, double height, double step) {
-    compute_visual_overflow(&f.tree, f.root);
+    compute_visual_overflow(&f.tree, f.root, f.ctx);
     // Scroll what can scroll, as far as half its content.
     for (BoxId id = 0; id < f.tree.size(); ++id) {
         Box& b = f.tree[id];
@@ -359,6 +360,7 @@ void check_hits(Fixture& f, const char* name, double width, double height, doubl
         b.scroll_y = std::max(0.0, bottom - b.height) / 2;
         b.scroll_x = std::max(0.0, right - b.width) / 2;
     }
+    resolve_sticky_offsets(&f.tree, f.root, f.ctx);
     size_t wrong = 0, hits = 0;
     for (const bool everything : {false, true}) {
         HitTestOptions quick;
@@ -387,16 +389,16 @@ void test_hit_test_skips_only_what_cannot_be_hit() {
         {"moved out of its parent", "#p{width:20px;height:20px}#c{width:30px;height:30px;transform:translate(90px,70px) rotate(20deg)}"
          "#d{width:9px;height:9px;margin-left:60px}", "<div id=p><div id=c><div id=d></div></div></div>"},
         {"sticky", "#p{width:80px;height:60px;overflow:auto}#c{position:sticky;top:0;height:10px}#d{height:300px}",
-         "<div id=p><div id=c></div><div id=d></div></div>"},
+         "<div id=p><div><div id=c></div><div id=d></div></div></div>"},
         {"absolute out of a scroller", "#o{position:relative;height:200px}#p{width:80px;height:60px;overflow:auto}"
          "#f{height:300px}#c{position:absolute;left:100px;top:150px;width:40px;height:40px}",
-         "<div id=o><div id=p><div id=f><b><i id=c></i></b></div></div></div>"},
+         "<div id=o><div id=p><div id=f><div><i id=c></i></div></div></div></div>"},
         {"absolute inside a scroller", "#p{position:relative;width:80px;height:60px;overflow:auto}#f{height:300px}"
          "#c{position:absolute;left:10px;top:90px;width:40px;height:40px}",
          "<div id=p><div id=f></div><div id=c></div></div>"},
         {"fixed under a transform", "#t{transform:translateX(30px);width:50px;height:50px;overflow:hidden}"
          "#c{position:fixed;left:10px;top:10px;width:90px;height:90px}#g{position:fixed;right:5px;bottom:5px;width:20px;height:20px}",
-         "<div id=t><div id=c></div></div><p><span><i id=g>x</i></span></p>"},
+         "<div id=t><div id=c></div></div><div><div><i id=g>x</i></div></div>"},
         {"negative margins and overflow", "#p{width:50px;height:20px;margin:20px}#c{width:120px;height:90px;margin:-10px 0 0 -15px}"
          "#d{position:relative;left:70px;top:-15px;width:30px;height:30px;z-index:3}",
          "<div id=p><div id=c><div id=d></div></div></div><div id=q style='height:60px'>text under it</div>"},

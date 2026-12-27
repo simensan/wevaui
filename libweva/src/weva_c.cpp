@@ -5365,7 +5365,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         layout_lap("positioning");
         // After positioning, because an absolutely positioned child is not
         // where layout first put it and the rect has to cover where it ended.
-        compute_visual_overflow(&doc->tree, doc->root);
+        compute_visual_overflow(&doc->tree, doc->root, doc->ctx);
         layout_lap("overflow");
         if (reflow_boxes) doc->incremental_layout.refresh_reflow_geometry(doc->tree, doc->root, doc->ctx);
         else doc->incremental_layout.index(doc->tree, doc->root, doc->ctx, pending == Invalidation::Boxes);
@@ -5403,7 +5403,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
             BlockLayout block(&doc->tree,doc->ctx,&doc->metrics_backend());
             block.layout_root(doc->root,doc->ctx.viewport_width_px,doc->ctx.viewport_height_px);
             run_positioning(&doc->tree,doc->root,doc->ctx,&block);
-            compute_visual_overflow(&doc->tree,doc->root);
+            compute_visual_overflow(&doc->tree,doc->root,doc->ctx);
             doc->incremental_layout.index(doc->tree,doc->root,doc->ctx,true);
             subtree_layout=false;
         }
@@ -5542,7 +5542,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         for (BoxId id : paint_changes) {
             // A shadow, outline or filter moved. Every box that changed is in
             // the list, and an unchanged rectangle ends the climb.
-            for (BoxId p = id; p != kNoBox && update_visual_overflow(&doc->tree, p);) p = doc->tree[p].parent;
+            for (BoxId p = id; p != kNoBox && update_visual_overflow(&doc->tree, p, doc->ctx);) p = doc->tree[p].parent;
         }
     }
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,

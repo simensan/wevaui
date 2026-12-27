@@ -303,6 +303,7 @@
     X(test_paint_decorations) \
     X(test_border_side_colors_and_bevels) \
     X(test_paint_color_resolution) \
+    X(test_paint_keeps_a_far_reaching_decoration) \
     X(test_paint_registered_font_families) \
     X(test_paint_makes_room_in_a_full_glyph_atlas) \
     X(test_paint_scaled_overflow_culling) \

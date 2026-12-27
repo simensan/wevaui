@@ -205,9 +205,9 @@ private:
 // Paint uses it to skip a subtree that cannot reach the current clip, which is
 // what keeps a long scrolled list cheap: the work is the number of boxes you
 // can SEE rather than the number that exist.
-void compute_visual_overflow(BoxTree* tree, BoxId root);
+void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx);
 // Re-union one box after its style or children changed, using the children's
 // caches. Returns whether anything a parent reads came out different.
-bool update_visual_overflow(BoxTree* tree, BoxId root);
+bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx);
 
 } // namespace weva

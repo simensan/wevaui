@@ -817,7 +817,7 @@ void test_paint_scaled_overflow_culling() {
         const auto paint_inputs = [&] {
             BlockLayout block(&f.tree, f.ctx, &f.metrics);
             run_positioning(&f.tree, f.root, f.ctx, &block);
-            compute_visual_overflow(&f.tree, f.root);
+            compute_visual_overflow(&f.tree, f.root, f.ctx);
             SoftwareRenderer backend(160, 160);
             PaintContext paint;
             paint.backend = &backend; paint.reuse = &capture;
@@ -858,7 +858,7 @@ void test_paint_scaled_overflow_culling() {
         CHECK(f.layout("<div id=panel><div id=child></div></div>", 160, 160));
         BlockLayout block(&f.tree, f.ctx, &f.metrics);
         run_positioning(&f.tree, f.root, f.ctx, &block);
-        compute_visual_overflow(&f.tree, f.root);
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
         SoftwareRenderer backend(160, 160);
         PaintContext paint;
         paint.backend = &backend;
@@ -866,6 +866,45 @@ void test_paint_scaled_overflow_culling() {
         const auto child = backend.pixel(107, 107);
         CHECK(child.g > .99f && child.r < .01f && child.a > .99f);
         CHECK(backend.pixel(125, 107).a == 0);
+    }
+}
+
+// A box outside its scroller still draws inside it when its shadow or outline
+// reaches that far, in whatever unit the reach is written.
+void test_paint_keeps_a_far_reaching_decoration() {
+    const struct { const char* name; const char* css; int x; } cases[] = {
+        {"shadow in em", "font-size:20px;box-shadow:2em 0 #f00", 20},
+        {"shadow in inherited em", "box-shadow:2em 0 #f00", 20},
+        {"shadow in rem", "box-shadow:2.5rem 0 #f00", 20},
+        {"shadow in calc", "box-shadow:calc(1em + 20px) 0 #f00", 20},
+        {"outline offset", "outline:4px solid #f00;outline-offset:24px", 16},
+        {"outline width in em", "outline:1.5em solid #f00", 10},
+        {"drop shadow in em", "filter:drop-shadow(2em 0 #f00)", 20},
+        {"shadow in px", "box-shadow:40px 0 #f00", 20},
+        {"near", "box-shadow:4px 0 #f00", -1},
+        {"undrawn outline", "outline-width:90px;outline-color:#f00", -1},
+    };
+    for (const auto& c : cases) {
+        Fixture f;
+        CHECK(f.css("body{margin:0}#s{position:relative;width:80px;height:60px;overflow:hidden;font-size:20px}"
+                    "#c{position:absolute;left:-30px;top:20px;width:20px;height:20px;background:#0f0}"));
+        CHECK(f.css(std::string("#c{") + c.css + "}"));
+        CHECK(f.layout("<div id=s><div id=c></div></div>", 160, 160));
+        BlockLayout block(&f.tree, f.ctx, &f.metrics);
+        run_positioning(&f.tree, f.root, f.ctx, &block);
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
+        SoftwareRenderer backend(160, 160);
+        PaintContext paint;
+        paint.backend = &backend;
+        paint_tree(f.tree, f.root, f.ctx, paint);
+        const bool reaches = c.x >= 0;
+        bool red = false;
+        for (int x = 0; x < 80; ++x) red |= backend.pixel(x, 30).r > .9f;
+        if (red != reaches || (reaches && backend.pixel(c.x, 30).r < .9f)) std::printf("%s\n", c.name);
+        CHECK(red == reaches);
+        if (reaches) CHECK(backend.pixel(c.x, 30).r > .9f);
+        const Box& box = f.tree[f.find("c")];
+        CHECK((box.vis_x1 <= box.width + 10) == !reaches);
     }
 }
 
