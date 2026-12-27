@@ -3612,6 +3612,22 @@ void test_abi_incremental_shrunk_max_content_item() {
         {{"#t", "style", "width:37px"}, {"#t", "style", "padding-left:12px"}, {"#t", "style", "width:90px"}, {"#t", "style", ""}});
 }
 
+// Text in a column of its own, inside a box that a flex column fits to it.
+void test_abi_incremental_fitted_column_item() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* height : {"", ";height:300px", ";height:40px"}) {
+        const std::string html = std::string("<div class=row><div style='flex-direction:column;flex:1") + height + "' class=row>"
+            "<p></p><div style='align-self:flex-end'><p></p><div><div style='display:grid;grid-template-columns:30% 1fr'>"
+            "<span id=t>aaaa aaaa aaaa aa aaaa</span></div></div></div></div><div style='flex:1'></div></div>" + rest;
+        check_steps_match_fresh("fitted column item", html.c_str(),
+            "body{margin:0;font:16px/20px monospace}.row{display:flex}",
+            {{"#t", "style", "padding-left:11px"}, {"#t", "style", "top:3px;left:2px"}, {"#t", "style", "width:37px"},
+             {"#t", "style", "padding-left:12px;top:4px"}, {"#t", "style", ""}, {"#t", nullptr, "aa aa"},
+             {"#t", nullptr, "aaaa aaaa aaaa aaaa aaaa aaaa"}});
+    }
+}
+
 // Vertical text beside something that changes, laid out twice at one size.
 void test_abi_incremental_vertical_grid_item() {
     check_steps_match_fresh("vertical grid item",
