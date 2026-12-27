@@ -1,7 +1,5 @@
-// Generated from Runtime/Css/Values/CssNamedColors.cs — do not hand-edit.
-// 168 entries, extracted mechanically rather than retyped: a
-// transcription slip in a colour table is invisible until someone notices
-// the wrong shade on screen.
+// The CSS named and system colours. The table was extracted mechanically from
+// the retired C# engine and is now the source itself: nothing regenerates it.
 static const NamedColor kNamedColors[] = {
     {"AccentColor", {0, 102, 204, 1.0f}},
     {"AccentColorText", {255, 255, 255, 1.0f}},
