@@ -50,7 +50,7 @@ The multi-point `linear(...)` function is not implemented, including in longhand
 | Values | Current interpolation |
 |---|---|
 | Numbers and percentages | Numeric interpolation |
-| Lengths and angles | Smooth when both endpoints use the same supported unit; mixed units switch discretely |
+| Lengths and angles | Smooth when both endpoints use the same supported unit, or one is a bare `0`; mixed units switch discretely |
 | Colors | Premultiplied sRGB interpolation, not OKLab |
 | Matching comma/space lists | Each item follows these rules; unsupported items switch discretely |
 | Function values such as `transform`, gradients, filters and `clip-path` | Discrete; no transform matrix decomposition or per-stop gradient interpolation |

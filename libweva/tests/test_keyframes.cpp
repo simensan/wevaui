@@ -397,6 +397,18 @@ void test_keyframes_match_chrome() {
          "margin-left", {{.5, "10"}}},
         {"#a{direction:rtl;animation:k 1s linear}@keyframes k{from{margin-inline-start:0px}to{margin-inline-start:20px}}",
          "margin-right", {{.5, "10"}}},
+        // A bare 0 is a length or a percentage where the other side is one,
+        // and a number of its own in the few properties that take both.
+        {"#a{animation:k 1s linear}@keyframes k{from{width:0}to{width:200px}}", "width", {{.25, "50"}, {.5, "100"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{width:200px}to{width:0}}", "width", {{.25, "150"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{width:0}to{width:50%}}", "width", {{.25, "12.5"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{gap:0}to{gap:8px}}", "column-gap", {{.25, "2"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{box-shadow:0 0 0 0 rgb(255,0,0)}to{box-shadow:0 0 8px 2px rgb(255,0,0)}}",
+         "box-shadow", {{.25, "0 0 2 .5 255 0 0"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{line-height:0}to{line-height:20px}}", "line-height",
+         {{.25, "0"}, {.5, "20"}}},
+        {"#a{animation:k 1s linear}@keyframes k{from{tab-size:0}to{tab-size:20px}}", "tab-size",
+         {{.25, "0"}, {.5, "20"}}},
     };
     for (const Case& test : cases) {
         Doc doc(test.css, "<div id=p><div id=a data-w=50>x</div></div>");

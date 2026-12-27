@@ -44,6 +44,12 @@ bool parse_time_seconds(std::string_view raw, double* out);
 //
 // Returns false when neither side parses at all, so a caller can leave the
 // declared value in place rather than write something worse than it.
-bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out);
+//
+// `zero_is_length`: a bare 0 mixes with a length or a percentage.
+bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out,
+                     bool zero_is_length = true);
+// The same for a given property. `line-height: 0` is a multiplier and does not
+// mix with `20px`.
+bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out);
 
 }   // namespace weva

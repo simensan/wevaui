@@ -801,7 +801,7 @@ struct RunningTransition {
         if (t < 0) { *finished = false; return from; }
         if (t >= duration) { *finished = true; return to; }
         std::string out;
-        if (!interpolate_css(from, to, easing(t / duration), &out)) { *finished = true; return to; }
+        if (!interpolate_property(property_id, from, to, easing(t / duration), &out)) { *finished = true; return to; }
         *finished = false;
         return out;
     }

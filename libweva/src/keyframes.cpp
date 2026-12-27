@@ -187,7 +187,7 @@ bool keyframe_value_at(const KeyframeAnimation& animation, int property_id, doub
     const double start = before ? before->offset : 0, end = after ? after->offset : 1;
     if (start >= end) { *out = std::string(from); return true; }
     const Easing& curve = before && before->easing ? *before->easing : easing;
-    return interpolate_css(from, to, curve((progress - start) / (end - start)), out);
+    return interpolate_property(property_id, from, to, curve((progress - start) / (end - start)), out);
 }
 
 }   // namespace weva
