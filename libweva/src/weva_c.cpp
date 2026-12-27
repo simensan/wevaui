@@ -4106,12 +4106,21 @@ static const FontMetrics* document_variant_metrics(void* user, const FontMetrics
     return it->second.get();
 }
 
+// The blurred text shadows in the cache are pictures of the old glyphs, and
+// their keys name a face only by its number.
+void release_glyph_pictures(weva_document* doc) {
+    doc->backend.defer_releases = true;
+    doc->textures.release_all(doc->render_backend());
+    doc->backend.defer_releases = false;
+}
+
 } // namespace
 
 void weva_document_set_font_backend(weva_document_t doc, const weva_font_backend* backend,
                                     uint64_t face) {
     if (!doc) return;
     doc->atlas.clear();
+    release_glyph_pictures(doc);
     doc->ctx.fonts.clear();
     doc->family_metrics.clear();
     doc->variant_metrics.clear();
@@ -4140,6 +4149,7 @@ weva_status weva_document_set_font_shaper(weva_document_t doc, weva_shape_glyphs
     if (!doc->host_font->set_shaper(shape)) return WEVA_OK;
     // The glyph metrics/bitmaps still belong to the same font table, but
     // changed positioning/advances invalidate every measured run and line.
+    release_glyph_pictures(doc);
     doc->variant_metrics.clear();
     doc->host_metrics = std::make_unique<FontInterfaceMetrics>(doc->host_font.get(), doc->face);
     for (auto& entry : doc->family_metrics) {

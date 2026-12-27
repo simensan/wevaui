@@ -97,6 +97,52 @@ struct Page {
     }
 };
 
+// Glyphs that are blocks filling the em, plain for most letters and #ff8040
+// texels for 'E'. `half` leaves the right half of a plain one empty.
+weva_font_backend block_font(int* half = nullptr) {
+    weva_font_backend font{};
+    font.face_metrics = [](void*, uint64_t, double px, double* ascent, double* descent, double* gap) -> int32_t {
+        *ascent = px;
+        *descent = *gap = 0;
+        return 1;
+    };
+    font.glyph_index = [](void*, uint64_t, uint32_t codepoint, uint32_t* glyph) -> int32_t {
+        *glyph = codepoint;
+        return 1;
+    };
+    font.glyph_metrics = [](void*, uint64_t, uint32_t, double px, double* advance, double* x, double* y,
+                            int32_t* w, int32_t* h) -> int32_t {
+        *advance = *y = px;
+        *x = 0;
+        *w = *h = static_cast<int32_t>(px);
+        return 1;
+    };
+    font.user_data = half;
+    font.rasterize = [](void* half, uint64_t, uint32_t glyph, double px, weva_glyph_bitmap* out) -> int32_t {
+        static std::vector<uint8_t> coverage, rgba;
+        const size_t n = static_cast<size_t>(px) * static_cast<size_t>(px);
+        coverage.assign(n, 255);
+        if (half)
+            for (size_t i = 0; i < n; ++i) coverage[i] = i % static_cast<size_t>(px) < px / 2 ? 255 : 0;
+        rgba.clear();
+        for (size_t i = 0; i < n; ++i) rgba.insert(rgba.end(), {0xff, 0x80, 0x40, 0xff});
+        out->width = out->height = static_cast<int32_t>(px);
+        out->alpha = coverage.data();
+        out->rgba = glyph == 'E' ? rgba.data() : nullptr;
+        return 1;
+    };
+    font.shape = [](void*, uint64_t, const char* utf8, size_t length, double px, uint32_t* glyphs,
+                    double* advances, uint32_t* clusters, size_t capacity) -> size_t {
+        for (size_t i = 0; i < length && i < capacity; ++i) {
+            glyphs[i] = static_cast<unsigned char>(utf8[i]);
+            advances[i] = px;
+            clusters[i] = static_cast<uint32_t>(i);
+        }
+        return length;
+    };
+    return font;
+}
+
 } // namespace
 
 // `to <corner>`: the 50% line runs through the two neighbouring corners.
@@ -156,44 +202,7 @@ void test_color_filters_on_every_paint_path() {
 // The colours of a colour glyph (an emoji) are filtered as well, and only for
 // the text under the filter.
 void test_color_filters_on_color_glyphs() {
-    weva_font_backend font{};
-    font.face_metrics = [](void*, uint64_t, double px, double* ascent, double* descent, double* gap) -> int32_t {
-        *ascent = px;
-        *descent = *gap = 0;
-        return 1;
-    };
-    font.glyph_index = [](void*, uint64_t, uint32_t codepoint, uint32_t* glyph) -> int32_t {
-        *glyph = codepoint;
-        return 1;
-    };
-    font.glyph_metrics = [](void*, uint64_t, uint32_t, double px, double* advance, double* x, double* y,
-                            int32_t* w, int32_t* h) -> int32_t {
-        *advance = *y = px;
-        *x = 0;
-        *w = *h = static_cast<int32_t>(px);
-        return 1;
-    };
-    // A block that fills the em: plain for 'a', #ff8040 texels for 'E'.
-    font.rasterize = [](void*, uint64_t, uint32_t glyph, double px, weva_glyph_bitmap* out) -> int32_t {
-        static std::vector<uint8_t> coverage, rgba;
-        const size_t n = static_cast<size_t>(px) * static_cast<size_t>(px);
-        coverage.assign(n, 255);
-        rgba.clear();
-        for (size_t i = 0; i < n; ++i) rgba.insert(rgba.end(), {0xff, 0x80, 0x40, 0xff});
-        out->width = out->height = static_cast<int32_t>(px);
-        out->alpha = coverage.data();
-        out->rgba = glyph == 'E' ? rgba.data() : nullptr;
-        return 1;
-    };
-    font.shape = [](void*, uint64_t, const char* utf8, size_t length, double px, uint32_t* glyphs,
-                    double* advances, uint32_t* clusters, size_t capacity) -> size_t {
-        for (size_t i = 0; i < length && i < capacity; ++i) {
-            glyphs[i] = static_cast<unsigned char>(utf8[i]);
-            advances[i] = px;
-            clusters[i] = static_cast<uint32_t>(i);
-        }
-        return length;
-    };
+    const weva_font_backend font = block_font();
     const Page p("<style>div{position:absolute;left:0;font:20px/20px x;color:#ff8040}</style>"
                  "<div style='top:0'>aE</div><div style='top:20px;filter:invert(1)'>aEaE</div>"
                  "<div style='top:40px;filter:grayscale(1)'>EaE</div>", 400, 300, &font);
@@ -333,4 +342,27 @@ void test_wide_backgrounds_stay_sharp() {
     CHECK(widest(stretched) == 1024);
     const Page huge("<div style='width:9000px;height:9000px;background:url(quad.png)'></div>", 1600, 20);
     CHECK(widest(huge) > 2048 && widest(huge) <= 4096);
+}
+
+// A new font or shaper draws the blurred shadows anew as well, whatever face
+// number it goes by.
+void test_text_shadows_follow_the_font() {
+    int half = 1;
+    const weva_font_backend full_font = block_font(), half_font = block_font(&half);
+    const std::string body = "<div style='font:20px/20px x;text-shadow:80px 0 2px #f00'>aa</div>";
+    Page p(body, 180, 20, &full_font);
+    CHECK(p.near(90, 10, 255, 0, 0) && p.near(110, 10, 255, 0, 0));
+    weva_document_set_font_backend(p.doc, &half_font, 1);
+    p.render();
+    CHECK(p.pixels == Page(body, 180, 20, &half_font).pixels);
+    // The shaper leaves a block's width between the two.
+    weva_document_set_font_backend(p.doc, &full_font, 1);
+    p.render();
+    CHECK(weva_document_set_font_shaper(p.doc, [](void*, uint64_t, const char*, size_t, double px, weva_shaped_glyph* out,
+                                                  size_t capacity) -> size_t {
+        for (uint32_t i = 0; i < 2 && i < capacity; ++i) out[i] = {'a', i, 2 * px, 0, 0, 0};
+        return 2;
+    }) == WEVA_OK);
+    p.render();
+    CHECK(p.near(90, 10, 255, 0, 0) && p.near(110, 10, 255, 255, 255) && p.near(130, 10, 255, 0, 0));
 }
