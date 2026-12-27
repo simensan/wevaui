@@ -3132,10 +3132,8 @@ bool WevaDocument::toggle_element_class(const godot::String& selector, const god
                                         bool on) {
     const uint32_t e = resolve(selector, false);
     if (e == WEVA_ELEMENT_NONE || name.is_empty()) return false;
-    char buffer[512];
-    const size_t n = weva_element_attribute(doc_, e, "class", buffer, sizeof(buffer));
-    if (n >= sizeof(buffer)) return false;
-    PackedStringArray tokens = String(buffer).split(" ", false);
+    // Markup may write the list over several lines.
+    const PackedStringArray tokens = attribute_of(e, "class").replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ", false);
     PackedStringArray kept;
     bool present = false;
     for (int i = 0; i < tokens.size(); ++i) {
