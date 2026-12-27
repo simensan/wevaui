@@ -844,7 +844,9 @@ struct StyleMap : StyleProvider {
     // Current/published keyboard-row versions. This visual input has no DOM
     // pseudo-class: focus remains on the select, including during Ctrl+arrows.
     std::map<const Element*, std::pair<uint64_t, uint64_t>> list_input_versions;
-    // ::before at index 0, ::after at 1 — only for hosts some rule targets.
+    // Keyed by element and the pseudo's index in walk()'s list — only for hosts
+    // some rule targets.
+    static constexpr int kPseudoCount = 6;
     std::map<std::pair<const Element*, int>, ComputedStyle*> pseudo_by_element;
 
     // ---- incremental state -------------------------------------------------
@@ -1356,15 +1358,13 @@ struct StyleMap : StyleProvider {
         animation_shown.erase(e);
         const auto current = by_element.find(e);
         if (current != by_element.end()) retired.insert(current->second);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kPseudoCount; ++i) {
             const auto pseudo = pseudo_by_element.find({e, i});
-            if (pseudo != pseudo_by_element.end()) retired.insert(pseudo->second);
+            if (pseudo == pseudo_by_element.end()) continue;
+            retired.insert(pseudo->second);
+            pseudo_by_element.erase(pseudo);
         }
         by_element.erase(e);
-        pseudo_by_element.erase({e, 0});
-        pseudo_by_element.erase({e, 1});
-        pseudo_by_element.erase({e, 2});
-        pseudo_by_element.erase({e, 3});
         transitions.erase(e);
         transition_hidden.erase(e);
         animation_clock.erase(e);
@@ -1707,9 +1707,9 @@ struct StyleMap : StyleProvider {
         // same way, cached the same way, and the box builder asks for it by
         // the same call. Without it here the UA sheet's `::backdrop` rule
         // matched nothing and a modal dialog had no dim behind it.
-        static constexpr std::string_view kPseudos[6] = {"before", "after", "backdrop", "marker",
-                                                         "placeholder", "selection"};
-        for (int i = 0; i < 6; ++i) {
+        static constexpr std::string_view kPseudos[kPseudoCount] = {"before", "after", "backdrop", "marker",
+                                                                    "placeholder", "selection"};
+        for (int i = 0; i < kPseudoCount; ++i) {
             // The universal UA ::backdrop rule otherwise materialises a full
             // style for every element, although only top-layer hosts use it.
             // Keep a previously used style dormant while closed; reopening
