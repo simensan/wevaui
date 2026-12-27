@@ -521,6 +521,8 @@
     X(test_hostile_var_without_output) \
     X(test_hostile_host_lists) \
     X(test_hostile_condition_nesting) \
+    X(test_hostile_stray_end_tags) \
+    X(test_hostile_formatting_reopening) \
     X(test_hostile_jpeg_scans) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
@@ -532,6 +534,7 @@
     X(test_hostile_nested_intrinsic_layout) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
+    X(test_html_end_tag_scope_matches_chrome) \
     X(test_opaque_gradient_raster_equivalence) \
     X(test_parallel_raster_is_byte_identical) \
     X(test_queued_rasters_match_inline) \

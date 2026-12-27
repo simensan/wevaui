@@ -147,6 +147,7 @@ prevented.
 | Input | Bound |
 |---|---|
 | HTML nesting | 512 open elements, Chrome's `kMaximumHTMLParserDOMTreeDepth`; deeper nodes attach to the current node's parent |
+| Open elements | 640 are kept open, and past them a start tag cancels one end tag; 32 formatting elements wait to be reopened; 1,000 diagnostics |
 | Components | 100,000 cloned nodes per document, 32 templates deep, and no expansion that could make the tree deeper than 512 |
 | Rendered nesting | Boxes are generated at most 64 elements deep (`BoxBuilder::kMaxBoxDepth`); a nested inline-block is two frames of paint recursion (1.7 KB each with GCC, 2.7 KB with Clang), and hosts may run on a 1 MB main thread |
 | Selector nesting | 64 levels of `:is`/`:not`/`:where`/`:has`/`of S` |

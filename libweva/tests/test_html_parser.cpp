@@ -235,6 +235,7 @@ void test_html_parser() {
 }
 
 namespace {
+std::string chrome_shape_of_children(const Node& n);
 std::string chrome_shape(const Node& n) {
     if (n.node_type() == NodeType::Text) return "\"" + std::string(static_cast<const TextNode&>(n).data()) + "\"";
     if (!n.is_element()) return "";
@@ -243,15 +244,26 @@ std::string chrome_shape(const Node& n) {
     for (size_t i = 0; i < e.attributes().size(); ++i)
         s += "[" + std::string(e.attributes().name_at(i)) + "=" + std::string(e.attributes().value_at(i)) + "]";
     s += "(";
-    bool first = true;
+    return s + chrome_shape_of_children(n) + ")";
+}
+// Text on both sides of an ignored tag is one node in Chrome and two here.
+std::string chrome_shape_of_children(const Node& n) {
+    std::string s;
+    bool after_text = false;
     for (const auto& c : n.children()) {
         const std::string w = chrome_shape(*c);
         if (w.empty()) continue;
-        if (!first) s += ",";
-        s += w;
-        first = false;
+        const bool text = c->node_type() == NodeType::Text;
+        if (text && after_text) {
+            s.pop_back();
+            s += w.substr(1);
+        } else {
+            if (!s.empty()) s += ",";
+            s += w;
+        }
+        after_text = text;
     }
-    return s + ")";
+    return s;
 }
 const Node* body_of(const Node& n) {
     if (n.is_element() && static_cast<const Element&>(n).tag_name() == "body") return &n;
@@ -260,11 +272,24 @@ const Node* body_of(const Node& n) {
 }
 } // namespace
 
+namespace {
+using ShapeCase = std::pair<const char*, const char*>;
+// What a lenient parse puts in the body, against what Chrome's DOMParser does.
+void check_body_shapes(const std::vector<ShapeCase>& cases) {
+    for (const auto& [html, expected] : cases) {
+        P p;
+        CHECK(p.run(html, false));
+        const Node* body = p.doc ? body_of(*p.doc) : nullptr;
+        CHECK_EQ(body ? chrome_shape_of_children(*body) : "", expected);
+    }
+}
+} // namespace
+
 // Formatting elements across a closed paragraph, and the "Noah's Ark" limit
 // of three identical entries. Expected trees are Chromium's, serialized the
 // same way (Playwright, headless Chromium 1194, document.body's children).
 void test_html_formatting_reconstruction_matches_chrome() {
-    const std::pair<const char*, const char*> cases[] = {
+    const std::vector<ShapeCase> cases = {
         {"<p><b><b><b><b>x</p>y",
          "p(b(b(b(b(\"x\"))))),b(b(b(\"y\")))"},
         {"<div><b class=a><b class=a><b class=a><b class=a>x</div>y",
@@ -282,19 +307,26 @@ void test_html_formatting_reconstruction_matches_chrome() {
         {"<a href=x><div>t</div></a>",
          "a[href=x](div(\"t\"))"},
     };
-    for (const auto& [html, expected] : cases) {
-        P p;
-        CHECK(p.run(html, false));
-        const Node* body = p.doc ? body_of(*p.doc) : nullptr;
-        std::string got;
-        if (body) {
-            for (const auto& c : body->children()) {
-                const std::string w = chrome_shape(*c);
-                if (w.empty()) continue;
-                if (!got.empty()) got += ",";
-                got += w;
-            }
-        }
-        CHECK_EQ(got, expected);
-    }
+    check_body_shapes(cases);
+}
+
+// An end tag closes what is open inside its element, up to a table cell, a
+// template or the like; one with no meaning of its own (</span>, </x>) is
+// ignored when a block is open inside it.
+void test_html_end_tag_scope_matches_chrome() {
+    check_body_shapes({
+        {"<span>a<div>b</span>c</div>d", "span(\"a\",div(\"bc\"),\"d\")"},
+        {"<x>a<div>b</x>c</div>d", "x(\"a\",div(\"bc\"),\"d\")"},
+        {"<x><li>a</x>b", "x(li(\"ab\"))"},
+        {"<span><x>a</span>b", "span(x(\"a\")),\"b\""},
+        {"<x><dialog>a</x>b", "x(dialog(\"a\")),\"b\""},
+        {"<div><section>a</div>b", "div(section(\"a\")),\"b\""},
+        {"<div><span>a</div>b", "div(span(\"a\")),\"b\""},
+        {"<div><button>a</div>b", "div(button(\"a\")),\"b\""},
+        {"<button><div>a</button>b", "button(div(\"a\")),\"b\""},
+        {"<dialog><div>a</dialog>b", "dialog(div(\"a\")),\"b\""},
+        {"<div><table><tbody><tr><td>a</div>b</table>c", "div(table(tbody(tr(td(\"ab\")))),\"c\")"},
+        {"<div><ul><li>a</div>b", "div(ul(li(\"a\"))),\"b\""},
+        {"<table><tbody><tr><td>a<div>b</table>c", "table(tbody(tr(td(\"a\",div(\"b\"))))),\"c\""},
+    });
 }

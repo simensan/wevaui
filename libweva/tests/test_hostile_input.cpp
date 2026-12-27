@@ -325,6 +325,47 @@ void test_hostile_jpeg_scans() {
     CHECK(decode_jpeg(fine.data(), fine.size()).valid());
 }
 
+// Each stray end tag looked through every open element, and left a diagnostic
+// of its own. The runs are bounded by the nearest block, by nothing at all, by a
+// button and by a list item that hide the one asked for, and by a start tag.
+void test_hostile_stray_end_tags() {
+    const char* cases[][3] = {{"", "<div>", "</x>"}, {"", "<div>", "</section>"}, {"<p><button>", "<i>", "</p>"},
+                              {"<li><div>", "<rt>", "</li>"}, {"<section>", "<i>", "<div></div>"}};
+    for (const auto& [before, open, stray] : cases) {
+        std::string html = before;
+        for (int i = 0; i < 40000; ++i) html += open;
+        for (int i = 0; i < 40000; ++i) html += stray;
+        SymbolTable symbols;
+        ParseOptions opts;
+        opts.strict = false;
+        std::vector<HtmlParseError> diagnostics;
+        opts.diagnostics = &diagnostics;
+        HtmlParseError err;
+        CHECK(static_cast<bool>(parse_html(html, &symbols, opts, &err)));
+        CHECK(diagnostics.size() <= 1000);
+    }
+}
+
+// Every block reopened each `<b>` left open before it: 2 * 10^8 elements here.
+void test_hostile_formatting_reopening() {
+    std::string html;
+    for (int i = 0; i < 20000; ++i) html += "<div><b id=" + std::to_string(i) + ">x</div>";
+    SymbolTable symbols;
+    ParseOptions opts;
+    opts.strict = false;
+    HtmlParseError err;
+    Ref<Document> doc = parse_html(html, &symbols, opts, &err);
+    CHECK(static_cast<bool>(doc));
+    std::vector<const Node*> stack{doc.get()};
+    size_t nodes = 0;
+    for (; !stack.empty(); ++nodes) {
+        const Node* n = stack.back();
+        stack.pop_back();
+        for (const auto& c : n->children()) stack.push_back(c.get());
+    }
+    CHECK(nodes < 20000 * 40);
+}
+
 // A DEFLATE stream of long back-references stops at the caller's limit.
 void test_hostile_inflate_limit() {
     Bits b;

@@ -278,6 +278,19 @@ private:
 // stack in the document's destructor alone.
 constexpr std::size_t kMaxTreeDepth = 512;
 
+// Past this many open elements the next one is not kept open, only counted, so
+// that its end tag does not close another. Finding what an end tag closes may
+// look at them all; without a limit a megabyte of markup was 10^10 looks.
+constexpr std::size_t kMaxOpenElements = 640;
+
+// Formatting elements waiting to be reopened; the oldest leaves first. Each
+// block reopens them all, so `<div><b id=1></div><div><b id=2></div>...` built
+// a tree that grew with the square of the markup.
+constexpr std::size_t kMaxFormattingElements = 32;
+
+// Parse errors kept for a host's diagnostics.
+constexpr std::size_t kMaxDiagnostics = 1000;
+
 // Where the next node goes. stack[0] is the document, which Chrome's count of
 // open elements does not include.
 Node* insertion_parent(const Stack& stack) {
@@ -320,16 +333,41 @@ void push_to_afl(std::vector<Element*>* afl, Element* element) {
         earliest = i;
     }
     if (matches >= 3) afl->erase(afl->begin() + static_cast<long>(earliest));
+    if (afl->size() >= kMaxFormattingElements) afl->erase(afl->begin());
     afl->push_back(element);
 }
 
-// The elements that bound "button scope" (§13.2.4.2), which is where a </p>
-// looks for its <p>. Phrasing and formatting elements in between do not stop
-// it: `<p>a<b>b</p>c` closes the paragraph and the <b> reopens around `c`.
-bool bounds_button_scope(std::string_view tag) {
-    return tag == "button" || tag == "applet" || tag == "caption" || tag == "html" ||
-           tag == "table" || tag == "td" || tag == "th" || tag == "marquee" ||
-           tag == "object" || tag == "template";
+// The elements no end tag looks past for its start tag (§13.2.4.2 "scope").
+bool bounds_scope(std::string_view tag) {
+    return tag == "applet" || tag == "caption" || tag == "html" || tag == "table" ||
+           tag == "td" || tag == "th" || tag == "marquee" || tag == "object" || tag == "template";
+}
+
+// The elements of §13.2.4.2's "special" category that can be open here, and
+// <dialog>, whose end tag is matched as theirs is.
+bool is_block(std::string_view tag) {
+    static const std::unordered_set<std::string_view> s = {
+        "address", "applet", "article", "aside", "blockquote", "body", "button", "caption",
+        "center", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset",
+        "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+        "header", "hgroup", "html", "iframe", "li", "main", "marquee", "menu", "nav", "noscript",
+        "object", "ol", "p", "pre", "script", "search", "section", "select", "style", "summary",
+        "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "ul"};
+    return s.count(tag) != 0;
+}
+
+// Whether a lenient `</name>` stops looking for its element at an open `tag`.
+//  * A </table> closes an open cell, and a </template> whatever is open.
+//  * A </p> stops at a button too, but at no phrasing or formatting element:
+//    `<p>a<b>b</p>c` closes the paragraph and the <b> reopens around `c`.
+//  * Another block or formatting end tag closes whatever is open inside it.
+//  * Any other (</span>, </x>) is ignored when a block is open inside it.
+bool bounds_end_tag(std::string_view name, std::string_view tag) {
+    if (name == "template") return false;
+    if (name == "table") return tag == "template";
+    if (bounds_scope(tag)) return true;
+    if (name == "p") return tag == "button";
+    return tag != "dialog" && is_block(tag) && !is_block(name) && !formatting_elements().count(name);
 }
 
 bool remove_from_afl(std::vector<Element*>* afl, std::string_view tag) {
@@ -355,6 +393,7 @@ void reconstruct_afl(Stack* stack, std::vector<Element*>* afl) {
     for (std::size_t i = 0; i < afl->size(); ++i) {
         Element* fe = (*afl)[i];
         if (is_on_stack(*stack, fe)) continue;
+        if (stack->size() >= kMaxOpenElements) return;
         Ref<Element> clone = make_ref<Element>(fe->tag_name());
         for (std::size_t a = 0; a < fe->attributes().size(); ++a) {
             clone->set_attribute(fe->attributes().name_at(a), fe->attributes().value_at(a));
@@ -428,8 +467,10 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
     // A recovery strict mode would have failed on, kept for a host's
     // diagnostics when it asked for them.
     auto note = [&](const std::string& msg, const HtmlToken& t) {
-        if (options.diagnostics) options.diagnostics->push_back(HtmlParseError{msg, t.line, t.column});
+        if (options.diagnostics && options.diagnostics->size() < kMaxDiagnostics)
+            options.diagnostics->push_back(HtmlParseError{msg, t.line, t.column});
     };
+    std::size_t open_past_limit = 0;
 
     for (const auto& t : tokens) {
         std::string_view name = symbols->text(t.name);
@@ -472,6 +513,7 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
                 insertion_parent(stack)->append_child(elem.get());
 
                 if (!html_elements::is_void(name) && !t.self_closing) {
+                    if (stack.size() >= kMaxOpenElements) { ++open_past_limit; break; }
                     stack.push_back(elem.get());
                     if (is_formatting) push_to_afl(&afl, elem.get());
                 }
@@ -487,6 +529,7 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
                     note("End tag for void element '" + std::string(name) + "' ignored", t);
                     break;
                 }
+                if (open_past_limit > 0) { --open_past_limit; break; }
                 // AAA-lite: an end tag matching an AFL entry that is no longer
                 // on the stack (a block insertion already popped it) is a tree
                 // no-op — just drop it so it isn't reopened later.
@@ -518,20 +561,17 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
                 // `<li><ul><span></span></li></ul>` mis-attributes the </li> to
                 // the outer <li> and trips a fatal error in the pop loop below.
                 bool optional_target = html_elements::is_optional_close(name);
-                const bool paragraph = name == "p" && !options.strict;
                 int match_depth = -1;
                 int idx = 0;
                 for (auto it = stack.rbegin(); it != stack.rend(); ++it, ++idx) {
                     if (!(*it)->is_element()) continue;
                     auto* el = static_cast<Element*>(*it);
                     if (el->tag_name() == name) { match_depth = idx; break; }
-                    if (paragraph) {
-                        if (bounds_button_scope(el->tag_name())) break;
-                        continue;
-                    }
-                    if (optional_target &&
-                        !html_elements::is_optional_close(el->tag_name())) {
-                        break;   // scope boundary: the end tag is stray
+                    // Past a scope boundary the end tag is stray.
+                    if (optional_target && (options.strict || name != "p")) {
+                        if (!html_elements::is_optional_close(el->tag_name())) break;
+                    } else if (!options.strict && bounds_end_tag(name, el->tag_name())) {
+                        break;
                     }
                 }
 
