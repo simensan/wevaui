@@ -535,6 +535,7 @@
     X(test_hostile_stray_end_tags) \
     X(test_hostile_formatting_reopening) \
     X(test_hostile_jpeg_scans) \
+    X(test_hostile_unreadable_values) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
     X(test_hostile_import_fanout) \

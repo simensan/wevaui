@@ -157,7 +157,7 @@ prevented.
 | `@import` | Depth 8, and 256 loads per document |
 | PNG inflate | Output stops at the header's scanline size |
 | JPEG | 64 megapixels, 100 scans, and at least a bit of file for every 8x8 block |
-| Host lengths | Binding values 64 MiB, assets 512 MiB |
+| Host lengths | Binding values 64 MiB, assets and image files 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,
 and a stretched grid item is not re-laid out at the height it already has

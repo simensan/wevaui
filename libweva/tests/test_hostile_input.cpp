@@ -6,6 +6,7 @@
 #include "weva/dom.h"
 #include "weva/html.h"
 #include "weva/image_decode.h"
+#include "weva/image_store.h"
 #include "weva/media.h"
 #include "weva/selector.h"
 #include "weva/variable_resolver.h"
@@ -497,6 +498,17 @@ void test_hostile_depth_fits_small_stack() {
         run_on_small_stack(&job);
         CHECK(job.finished);
     }
+}
+
+// Neither a directory, which opens as a file of 2^63 bytes on Linux, nor a
+// number past every integer is a value to read.
+void test_hostile_unreadable_values() {
+    ImageStore images;
+    CHECK(images.get("/") == nullptr);
+    weva_document_t d = load("p{z-index:3;z-index:attr(data-z integer,7)}", "<p data-z=1e300>x</p>");
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    CHECK(computed(d, "p", "z-index") == "7");
+    weva_document_destroy(d);
 }
 
 // What an element's own custom properties hold is bounded: names that double

@@ -5,6 +5,7 @@
 #include "weva/dom.h"
 
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 
 namespace weva {
@@ -233,7 +234,8 @@ bool format_attr(std::string_view raw, std::string_view type, std::string* out) 
     if (type == "integer") {
         double n = 0;
         if (!parse_number(t, &n)) return false;
-        if (n != static_cast<double>(static_cast<long long>(n))) return false;
+        // Past 2^53 a double holds nothing but integers, and soon not a long long.
+        if (!(std::fabs(n) < 9007199254740992.0) || n != std::trunc(n)) return false;
         *out = std::to_string(static_cast<long long>(n));
         return true;
     }
