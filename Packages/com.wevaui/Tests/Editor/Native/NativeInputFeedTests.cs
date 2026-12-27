@@ -184,6 +184,7 @@ namespace Weva.Tests.EditorTests.Native
                 host.AutoInput = false;
                 host.InlineHtml = "<input id=f value=abcdef>";
                 host.Reload();
+                go.SendMessage("Update");                           // a new component reloads in its first frame
                 NativeDocument document = host.Document;
                 document.SetFocus(document.Query("#f"));
                 document.Key(weva_key.WEVA_KEY_END, true); document.Key(weva_key.WEVA_KEY_END, false);

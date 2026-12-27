@@ -769,7 +769,8 @@ namespace Weva.Tests.EditorTests.Native
                 }
                 var faces = (System.Collections.IDictionary)typeof(UnityFontBackend).GetField("_faces",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(backend);
-                Assert.That(faces.Count, Is.EqualTo(3), "the default plus two accepted versions need three stable face records");
+                Assert.That(backend.FaceCount, Is.EqualTo(3), "the default plus two accepted versions need three stable face records");
+                Assert.That(faces.Count, Is.EqualTo(5), "and the family one entry over each version, however often they alternate");
                 backend.Dispose();
                 Assert.That(faces.Count, Is.Zero);
             }
