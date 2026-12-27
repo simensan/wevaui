@@ -94,8 +94,11 @@ bool has_token(std::string_view value, std::string_view token) {
     return false;
 }
 
+// None of the properties asked about here are inherited, and none of their
+// initial values count: an unset one needs no lookup.
 bool set_and_not_none(const ComputedStyle* s, int property) {
-    const std::string_view v = get(s, property);
+    if (!s->contains(property)) return false;
+    const std::string_view v = s->get(property);
     return !v.empty() && !iequals(v, "none");
 }
 
@@ -110,11 +113,14 @@ bool has_containing_block_property(const Box& b) {
     if (set_and_not_none(b.style, kId_scale)) return true;
     if (set_and_not_none(b.style, kId_filter)) return true;
     if (set_and_not_none(b.style, kId_perspective)) return true;
-    const std::string_view wc = get(b.style, kId_will_change);
-    if (has_token(wc, "transform") || has_token(wc, "filter") || has_token(wc, "perspective")) {
-        return true;
+    if (b.style->contains(kId_will_change)) {
+        const std::string_view wc = b.style->get(kId_will_change);
+        if (has_token(wc, "transform") || has_token(wc, "filter") || has_token(wc, "perspective")) {
+            return true;
+        }
     }
-    const std::string_view contain = get(b.style, kId_contain);
+    if (!b.style->contains(kId_contain)) return false;
+    const std::string_view contain = b.style->get(kId_contain);
     return has_token(contain, "layout") || has_token(contain, "paint") ||
            has_token(contain, "strict") || has_token(contain, "content");
 }
@@ -734,12 +740,9 @@ void update_visual_overflow(BoxTree* tree, BoxId root) {
         x1 = std::max(x1, cb.x + cb.vis_x1);
         y1 = std::max(y1, cb.y + cb.vis_y1);
     }
-    if (b.absolute_leaves || b.fixed_leaves) {
-        const ContainingBlockKinds kinds = containing_block_kinds(b);
-        if (kinds.absolute) b.absolute_leaves = false;
-        if (kinds.fixed) b.fixed_leaves = false;
-        if (clips && (b.absolute_leaves || b.fixed_leaves)) b.clip_escaped = true;
-    }
+    if (b.absolute_leaves && establishes_absolute_containing_block(b)) b.absolute_leaves = false;
+    if (b.fixed_leaves && establishes_fixed_containing_block(b)) b.fixed_leaves = false;
+    if (clips && (b.absolute_leaves || b.fixed_leaves)) b.clip_escaped = true;
     if (b.position == PositionType::Absolute) b.absolute_leaves = true;
     if (b.position == PositionType::Fixed) b.fixed_leaves = true;
     b.vis_x0 = x0 - slack;
@@ -819,9 +822,8 @@ bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root) {
     // Up to the containing blocks of the boxes that leave this subtree.
     bool absolute = b.absolute_leaves, fixed = b.fixed_leaves;
     for (BoxId p = b.parent; p != kNoBox && (absolute || fixed); p = tree[p].parent) {
-        const ContainingBlockKinds kinds = containing_block_kinds(tree[p]);
-        if (kinds.absolute) absolute = false;
-        if (kinds.fixed) fixed = false;
+        if (absolute && establishes_absolute_containing_block(tree[p])) absolute = false;
+        if (fixed && establishes_fixed_containing_block(tree[p])) fixed = false;
         if ((absolute || fixed) && clips_overflow(tree[p])) return true;
     }
     return false;
