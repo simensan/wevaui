@@ -105,14 +105,19 @@ public:
     SubgridHandoff(const SubgridHandoff&) = delete;
     SubgridHandoff& operator=(const SubgridHandoff&) = delete;
     explicit operator bool() const { return tree_ != nullptr; }
-    static const SubgridTracks* take(const BoxTree* tree, BoxId box) {
-        if (!current_ || current_->tree_ != tree || current_->box_ != box || current_->consumed_)
-            return nullptr;
-        current_->consumed_ = true;
-        return &current_->tracks_;
+    // Placing a grid with auto-repeated columns runs twice, for its own size and
+    // for its intrinsic one, and both see the tracks; `consume` ends that.
+    static const SubgridTracks* find(const BoxTree* tree, BoxId box) {
+        return holds(tree, box) ? &current_->tracks_ : nullptr;
+    }
+    static void consume(const BoxTree* tree, BoxId box) {
+        if (holds(tree, box)) current_->consumed_ = true;
     }
 
 private:
+    static bool holds(const BoxTree* tree, BoxId box) {
+        return current_ && current_->tree_ == tree && current_->box_ == box && !current_->consumed_;
+    }
     const BoxTree* tree_ = nullptr;
     BoxId box_ = kNoBox;
     SubgridTracks tracks_;
@@ -1160,7 +1165,7 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
     bool columns_are_subgrid = false;
     bool rows_are_subgrid = false;
     {
-        if (const auto* tracks = SubgridHandoff::take(tree, container)) {
+        if (const auto* tracks = SubgridHandoff::find(tree, container)) {
             const Box& self = (*tree)[container];
             const auto adopt = [&](const std::vector<double>& sizes, double start_edge,
                                    double end_edge, std::vector<Track>* out) {
@@ -1724,7 +1729,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         }
         extents = intrinsic_track_extents(intrinsic.columns, intrinsic.column_gap, intrinsic_contributions);
     }
-    g_subgrid_tracks.erase(container);
+    SubgridHandoff::consume(tree, container);
     (*tree)[container].grid_min_content = extents.first;
     (*tree)[container].grid_max_content = extents.second;
     // Retain immutable sizing inputs only when actual columns do not depend on
