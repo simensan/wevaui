@@ -1,5 +1,6 @@
 #include "check.h"
 #include "weva/at_import.h"
+#include "weva/cascade.h"
 #include "weva/components.h"
 #include "weva/css_rule.h"
 #include "weva/dom.h"
@@ -7,6 +8,7 @@
 #include "weva/image_decode.h"
 #include "weva/media.h"
 #include "weva/selector.h"
+#include "weva/variable_resolver.h"
 #include "weva_c.h"
 
 #include <algorithm>
@@ -495,4 +497,35 @@ void test_hostile_depth_fits_small_stack() {
         run_on_small_stack(&job);
         CHECK(job.finished);
     }
+}
+
+// What an element's own custom properties hold is bounded: names that double
+// the one before stay as written past the limit, and are substituted, or
+// refused, where they are used.
+void test_hostile_custom_property_memory() {
+    std::string css = "* { --a0: 0123456789";
+    for (int i = 1; i <= 40; ++i) {
+        const std::string before = std::to_string(i - 1);
+        css += "; --a" + std::to_string(i) + ": var(--a" + before + ") var(--a" + before + ")";
+    }
+    css += " }";
+    SymbolTable symbols;
+    HtmlParseError he;
+    ParseOptions o;
+    o.strict = false;
+    const auto doc = parse_html("<p id=t>x</p>", &symbols, o, &he);
+    Stylesheet sheet;
+    CssParseError ce;
+    CHECK(parse_stylesheet(css, false, &sheet, &ce));
+    CascadeEngine engine;
+    engine.add_stylesheet(&sheet, DeclarationOrigin::Author);
+    NullStateProvider state;
+    ComputedStyle style;
+    engine.compute(*doc->get_element_by_id("t"), state, nullptr, &style);
+    size_t held = 0;
+    for (const auto& [name, value] : style.custom_properties()) held += value.size();
+    CHECK(held < size_t{1} << 19);
+    CHECK_EQ(std::string(style.get("--a1")), "0123456789 0123456789");
+    std::string used;
+    CHECK(resolve_variables("var(--a14)", style, &used) && used.size() == (size_t{11} << 14) - 1);
 }

@@ -226,10 +226,8 @@ void test_custom_property_keywords() {
         CHECK_EQ(f.value_under("p", "c", "padding-top"), "7px");
     }
     {
-        // ---- `initial` on a TYPED custom property does not yield the
-        // descriptor's initial-value directly: it yields the empty string,
-        // which then fails the syntax check and lands on the descriptor's
-        // value. The reference takes the same two-step route.
+        // ---- `initial` on a registered custom property is the descriptor's
+        // initial-value.
         Fixture f;
         CHECK(f.html("<div id=p><div id=c></div></div>"));
         CHECK(f.css("@property --sz { syntax: '<length>'; initial-value: 2px; inherits: true; }"
@@ -237,12 +235,12 @@ void test_custom_property_keywords() {
         CHECK_EQ(f.value_under("p", "c", "--sz"), "2px");
     }
     {
-        // ---- under the universal syntax the empty string is valid, so
-        // `initial` really does clear it.
+        // ---- the universal syntax accepts anything, and `initial` is still
+        // the descriptor's value.
         Fixture f;
         CHECK(f.html("<div id=p><div id=c></div></div>"));
         CHECK(f.css("@property --s { syntax: '*'; initial-value: hi; inherits: true; }"
                     "#p { --s: yo } #c { --s: initial }"));
-        CHECK_EQ(f.value_under("p", "c", "--s"), "");
+        CHECK_EQ(f.value_under("p", "c", "--s"), "hi");
     }
 }

@@ -1697,40 +1697,38 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     // Borrow the cached/uncached list through application and keyword rollback.
     const auto& matches = collected;
     profile.lap(1);
-    // Custom properties first, in cascade order among themselves, so that a
-    // shorthand carrying var() can be expanded AT ITS CASCADE POSITION in the
-    // pass below. Expanding it after the cascade instead — the only option
-    // when the value cannot be read — let `.row { border-bottom: 1px solid
-    // var(--edge) }` overwrite a later `.row:last-child { border-bottom: none }`.
-    for (const MatchedDeclaration& m : matches) {
-        const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') {
-            out->set(name, m.declaration->value_text);
-        }
-    }
-    // Inline custom properties must be in place before the early shorthand
-    // substitution below: `.map { background: var(--bg, #d8e6ef) }` on an
-    // element with `style="--bg:#cfe0c6"` resolved against the sheet alone
-    // and took the fallback — level-select's discs and roads all grey. The
-    // attribute is parsed once here; step 2 applies the rest of it.
+    // Custom properties first, so that a shorthand carrying var() can be
+    // expanded AT ITS CASCADE POSITION in the pass below. Expanding it after
+    // the cascade instead — the only option when the value cannot be read —
+    // let `.row { border-bottom: 1px solid var(--edge) }` overwrite a later
+    // `.row:last-child { border-bottom: none }`. Those of the style attribute
+    // are part of it, between the sheets' normal and important ones; step 2
+    // applies the rest of the attribute, which is parsed once here.
     std::vector<Declaration> inline_scratch;
     const auto& inline_expanded = e.has_attribute("style")
         ? inline_declarations(e.get_attribute("style"), &inline_scratch) : inline_scratch;
-    if (e.has_attribute("style")) {
+    const auto is_custom = [](const std::string& name) {
+        return name.size() > 2 && name[0] == '-' && name[1] == '-';
+    };
+    for (const bool important : {false, true}) {
+        for (const MatchedDeclaration& m : matches) {
+            if (m.property_id != kCustomPropertyId) continue;
+            const Declaration& d = *m.declaration;
+            if (d.important == important && is_custom(d.property)) out->set(d.property, d.value_text);
+        }
         for (const Declaration& d : inline_expanded) {
-            if (d.property.size() > 2 && d.property[0] == '-' && d.property[1] == '-') {
-                out->set(d.property, d.value_text);
-            }
+            if (d.important == important && is_custom(d.property)) out->set(d.property, d.value_text);
         }
     }
     // Inherited custom properties live on the parent; the link is normally
     // attached only for the substitution step, so it is borrowed here for the
     // duration of this pass and released again.
     out->set_inherit_parent(parent);
+    resolve_custom_properties(e, out, parent);
     std::vector<ShorthandLonghand> early_longhands;
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') continue;
+        if (is_custom(name)) continue;
         const int id = m.property_id != kCustomPropertyId ? m.property_id : reg.id_of(name);
         const std::string& value = m.declaration->value_text;
         if (contains_substitution(value) && is_shorthand(name)) {
@@ -1787,6 +1785,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
             for (const Declaration& d : expanded) {
                 int id = reg.id_of(d.property);
                 const int idx = in_rule++;
+                if (is_custom(d.property)) continue;
                 // An inline normal declaration loses to an existing !important
                 // one; an inline !important beats a normal one.
                 if (id != kCustomPropertyId && out->is_important(id) && !d.important) continue;
@@ -1823,15 +1822,9 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     // parent link has to be in place first.
     apply_logical_properties(out, winner_keys_.data(), reg.count(), gen);
 
-    // Custom properties are resolved in their own pass first — CSS-wide
-    // keywords, `@property` syntax validation and initial-value seeding —
-    // matching the C#, so a `var()` reference below reads a settled value.
-    resolve_custom_properties(out, parent);
     profile.lap(3);
 
-    // attr() and env() run BEFORE var(), so a custom property whose value is
-    // `attr(data-x)` or `env(safe-area-inset-top)` is already substituted by
-    // the time a var() reference reads it.
+    // attr() and env() run BEFORE var(), as in a custom property's own value.
     {
         std::vector<std::pair<int, std::string>> rewrites;
         std::vector<int> env_drops;
@@ -1978,58 +1971,57 @@ void CascadeEngine::resolve_standard_keywords(ComputedStyle* out, const Computed
     if (line_inherited) out->mark_line_height_inherited();
 }
 
-void CascadeEngine::resolve_custom_properties(ComputedStyle* out,
+void CascadeEngine::resolve_custom_properties(const Element& e, ComputedStyle* out,
                                               const ComputedStyle* parent) const {
-    // Pass 1 — CSS-wide keywords and `@property` syntax validation on the
-    // custom properties authored on THIS element. Runs before substitution, so
-    // a `var()` reference elsewhere reads the resolved value.
-    //
-    // The names are snapshotted because the loop writes back into the same map.
-    std::vector<std::string> names;
-    names.reserve(out->custom_properties().size());
-    for (const auto& kv : out->custom_properties()) names.push_back(kv.first);
+    // Snapshotted because the loops below write back into the same map.
+    std::vector<std::string> plain, references;
+    for (const auto& kv : out->custom_properties())
+        (contains_substitution(kv.second) ? references : plain).push_back(kv.first);
 
-    for (const std::string& name : names) {
+    // CSS-wide keywords, and what `@property` says of the name.
+    const auto settle = [&](const std::string& name) {
         const std::string value(out->get(name));
+        const bool keyword = is_css_wide_keyword(trim_ws(value));
         std::string resolved;
-
-        // CSS Cascade L5 §7.3: `unset` is `inherit` for an inherited property
-        // and `initial` otherwise. Every custom property looks inherited to a
-        // keyword resolver, so only the registry can tell that a property
-        // declared `inherits: false` takes the `initial` branch — which is why
-        // this intercept sits ahead of the resolver rather than inside it.
-        if (property_registry_.is_non_inheriting(name) &&
-            is_css_wide_keyword(trim_ws(value)) && iequals_ascii(trim_ws(value), "unset")) {
-            resolved = *property_registry_.initial_value(name);
-        } else if (!resolve_css_wide_keyword_custom(name, value, parent, &resolved)) {
-            resolved = value;
-        }
-
-        // A value violating the declared syntax is invalid at computed-value
-        // time and falls back to the descriptor's initial value. Unregistered
-        // properties have no syntax to violate.
-        if (!property_registry_.validate_value(name, resolved)) {
-            if (const std::string* init = property_registry_.initial_value(name)) {
-                out->set(name, *init);
+        if (!resolve_css_wide_keyword_custom(name, value, parent, &resolved)) resolved = value;
+        if (const std::string* initial = property_registry_.initial_value(name)) {
+            // A value that breaks the syntax, as the empty one left by an
+            // invalid var() does, is `unset`. Only the registry can tell that
+            // `inherits: false` then takes the initial value.
+            const bool unset = keyword ? iequals_ascii(trim_ws(value), "unset")
+                                       : !property_registry_.validate_value(name, value);
+            if (unset) {
+                const bool inherits = !property_registry_.is_non_inheriting(name) && parent && parent->contains(name);
+                resolved = inherits ? std::string(parent->get(name)) : *initial;
+            } else if (keyword && resolved.empty()) {
+                resolved = *initial;
             }
-        } else if (resolved != value) {
-            out->set(name, resolved);
         }
-    }
+        if (resolved != value) out->set(name, resolved);
+    };
+    for (const std::string& name : plain) settle(name);
 
-    // Pass 2 — seed the initial value of every registered property this element
-    // does not declare. A non-inheriting one always takes it; an inheriting one
-    // only when no ancestor supplies it, which is the root case.
+    // Seed the initial value of every registered property this element does not
+    // declare. A non-inheriting one always takes it; an inheriting one only
+    // when no ancestor supplies it, which is the root case.
     //
-    // Seeding is also what makes `inherits: false` work at all here: this port
-    // reads inherited custom properties lazily through the parent chain, and a
-    // value stamped locally is what stops that walk.
-    if (property_registry_.count() == 0) return;
+    // Seeding is also what makes `inherits: false` work at all here: inherited
+    // custom properties are read lazily through the parent chain, and a value
+    // stamped locally is what stops that walk.
     for (const auto& kv : property_registry_.all()) {
         const PropertyDescriptor& d = kv.second;
         if (out->contains_own(d.name)) continue;
         if (!d.inherits || !out->contains(d.name)) out->set(d.name, d.initial_value);
     }
+
+    if (references.empty()) return;
+    for (const std::string& name : references) {
+        std::string value;
+        if (!resolve_env(resolve_attr(out->get(name), e), env_, &value)) value.clear();
+        out->set(name, value);
+    }
+    resolve_own_variables(out);
+    for (const std::string& name : references) settle(name);
 }
 
 bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view pseudo_name,
@@ -2093,11 +2085,8 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
     // reference --tokens declared on the originating element — or inherited
     // by it: `.slot { --icon: '⚔' } .slot-icon::before { content:
     // var(--icon) }` reads the token through the host's inherit chain.
-    for (const ComputedStyle* s = &host_style; s; s = s->inherit_parent()) {
-        for (const auto& kv : s->custom_properties()) {
-            if (!out->contains(kv.first)) out->set(kv.first, kv.second);
-        }
-    }
+    out->set_inherit_parent(&host_style);
+    resolve_custom_properties(host, out, &host_style);
     {
         std::vector<std::pair<int, std::string>> rewrites;
         std::vector<int> drops;
@@ -2154,7 +2143,6 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
         }
     }
     dropped_.clear();
-    out->set_inherit_parent(&host_style);
     // Use the same post-substitution keyword and rollback rules as elements.
     resolve_standard_keywords(out, &host_style, matches, gen);
     return true;

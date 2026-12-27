@@ -511,7 +511,7 @@ Logical sizes, insets, margins, padding, borders, and corner radii are remapped 
 
 | Syntax                    | Accepted values                                                             | Inh. | Notes |
 |---------------------------|-----------------------------------------------------------------------------|------|-------|
-| `--<name>: <value>;`      | any token sequence; resolved by `var()`                                     | yes  | inherited like a normal CSS custom property |
+| `--<name>: <value>;`      | any token sequence; resolved by `var()`                                     | yes  | `var()`, `env()` and `attr()` in it are substituted on the element that declares it; descendants inherit the result |
 
 ### Wide keywords on every property
 

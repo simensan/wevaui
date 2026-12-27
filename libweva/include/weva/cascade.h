@@ -339,9 +339,10 @@ private:
     std::string layer_prefix_;
     int layer_ordinal_for(std::string_view name);
     int compare_keyframe_layers(int left, int right) const;
-    // Resolves one element's custom properties: CSS-wide keywords, `@property`
-    // syntax validation, and initial-value seeding. Runs before substitution.
-    void resolve_custom_properties(ComputedStyle* out, const ComputedStyle* parent) const;
+    // Computes the custom properties `out` declares for `e`: CSS-wide keywords,
+    // attr(), env() and var() in them, `@property` syntax validation, and
+    // initial-value seeding. Runs before anything reads one.
+    void resolve_custom_properties(const Element& e, ComputedStyle* out, const ComputedStyle* parent) const;
     void resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                    const std::vector<MatchedDeclaration>& matches, uint64_t generation) const;
 

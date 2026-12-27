@@ -2,6 +2,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace weva {
@@ -13,6 +14,8 @@ constexpr int kMaxDepth = 32;
 constexpr std::size_t kMaxSubstitutionBytes = std::size_t{2} << 20;
 // All the text one value may substitute along the way, invalid parts included.
 constexpr std::size_t kMaxTotalBytes = 8 * kMaxSubstitutionBytes;
+// The same for the custom properties of one element, whose results are kept.
+constexpr std::size_t kMaxOwnBytes = std::size_t{256} << 10;
 
 bool starts_with_ci(std::string_view s, std::size_t at, std::string_view needle) {
     if (at + needle.size() > s.size()) return false;
@@ -103,15 +106,17 @@ struct Resolver {
     };
 
     const ComputedStyle& style;
+    const std::size_t max_bytes;
     std::map<std::string, Name> names;
     std::vector<Name*> open;
     std::size_t substituted = 0;
+    bool limited = false;   // something was too deep or too long
 
     // Returns false to mean "invalid at computed-value time" — the C# uses a
     // reference-equal sentinel string for this; a bool is clearer and cannot
     // leak to a caller as a real value.
     bool resolve(std::string_view value, int depth, std::string* out) {
-        if (depth > kMaxDepth) return false;
+        if (depth > kMaxDepth) { limited = true; return false; }
         // Fast path: nothing to substitute.
         if (!has_var(value)) { out->assign(value); return true; }
 
@@ -139,8 +144,10 @@ struct Resolver {
                 // Chrome's limit the value is invalid, as it is there.
                 substituted += replacement.size();
                 if (sb.size() + replacement.size() + (value.size() - end) > kMaxSubstitutionBytes ||
-                    substituted > kMaxTotalBytes)
+                    substituted > max_bytes) {
+                    limited = true;
                     return false;
+                }
                 sb += replacement;
                 i = end + 1;
                 continue;
@@ -199,8 +206,23 @@ struct Resolver {
 
 bool resolve_variables(std::string_view value, const ComputedStyle& style,
                        std::string* resolved) {
-    Resolver r{style, {}, {}};
+    Resolver r{style, kMaxTotalBytes, {}, {}};
     return r.resolve(value, 0, resolved);
+}
+
+void resolve_own_variables(ComputedStyle* style) {
+    // One resolver for all, reading the values as declared, so that names in a
+    // cycle are all invalid whichever comes first.
+    Resolver r{*style, kMaxOwnBytes, {}, {}};
+    std::vector<std::pair<std::string, std::string>> resolved;
+    for (const auto& [name, text] : style->custom_properties()) {
+        if (!has_var(text)) continue;
+        std::string value;
+        if (!r.resolve_name(name, 0, &value)) value.clear();
+        if (r.limited) break;
+        resolved.emplace_back(name, std::move(value));
+    }
+    for (const auto& [name, value] : resolved) style->set(name, value);
 }
 
 namespace {
