@@ -2929,11 +2929,6 @@ void note_binding_mutation(weva_document* doc, const DomMutation& mutation) {
     if ((e->tag_name() == "dialog" && (mutation.name == "open" || mutation.name == "data-modal")) ||
         mutation.name == "data-popover-open") note_box_input(doc, e);
     doc->dom_touched = true;
-    // Filtered nth-last-child ranks can affect preceding siblings too.
-    const bool local_style = mutation.name == "style" && !doc->styles.engine.has_style_attribute_selectors();
-    if (!local_style && doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
-        doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
-        e = static_cast<Element*>(e->parent());
     if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), e) == doc->touched.end())
         doc->touched.push_back(e);
 }
@@ -5153,8 +5148,13 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                 }
                 return false;
             };
+            const bool preceding_matter = siblings_matter && doc->styles.engine.has_preceding_sibling_selectors();
             std::vector<Element*> roots;
             for (Element* e : doc->touched) {
+                // The walk goes forward from a root; the parent holds the rest.
+                if (preceding_matter && e->parent() && e->parent()->is_element() &&
+                    doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
+                    e = static_cast<Element*>(e->parent());
                 if (std::any_of(roots.begin(), roots.end(), [&](const Element* root) { return covers(root, e); })) continue;
                 roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const Element* root) { return covers(e, root); }), roots.end());
                 roots.push_back(e);
@@ -9136,12 +9136,7 @@ weva_status weva_element_set_attribute(weva_document_t doc, weva_element_t eleme
     // function's. The selector match cache is keyed on element shape, so the
     // change lands on a different entry without being invalidated here.
     doc->dom_touched = true;
-    Element* scope = e;
-    // A filtered sibling rank can move in either direction after a src swap.
-    if (image_source_changed && doc->styles.engine.has_sibling_selectors() &&
-        e->parent() && e->parent()->is_element() && doc->styles.engine.sibling_subject_in_subtree(
-            static_cast<const Element&>(*e->parent()))) scope = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit) doc->touched.push_back(scope);
+    if (doc->touched.size() < kTouchedLimit) doc->touched.push_back(e);
     return WEVA_OK;
 }
 
@@ -9177,14 +9172,8 @@ weva_status weva_element_set_text(weva_document_t doc, weva_element_t element,
     if (std::find(inputs.begin(), inputs.end(), e) == inputs.end()) inputs.push_back(e);
     if (selector_inputs_equal) return WEVA_OK;
     doc->dom_touched = true;
-    Element* scope = e;
-    // :nth-last-child(... of :empty) can reach preceding siblings too.
-    // With sibling-dependent sheets, text restyles the containing family.
-    if (doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
-        doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
-        scope = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), scope) == doc->touched.end())
-        doc->touched.push_back(scope);
+    if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), e) == doc->touched.end())
+        doc->touched.push_back(e);
     return WEVA_OK;
 }
 

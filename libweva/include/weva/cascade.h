@@ -205,6 +205,9 @@ public:
     // can reach. A sibling combinator lets it reach the elements after it; a
     // :has() lets it reach its ancestors, and then anything they select.
     bool has_sibling_selectors() const { return cache_unsafe_sibling_composition_; }
+    // `:nth-last-child(n of S)`: whether S matches an element decides the rank
+    // of the siblings BEFORE it.
+    bool has_preceding_sibling_selectors() const { return counts_from_the_end_; }
     // Conservative subject keys: unrelated subtrees cannot receive a changed
     // sibling-rule match. Unkeyed/nested scope boundaries retain the full walk.
     bool sibling_subject_in_subtree(const Element& element) const;
@@ -421,6 +424,7 @@ private:
     std::set<std::string, std::less<>> ancestor_classes_;
     std::set<std::string, std::less<>> sibling_classes_;
     bool uses_empty_ = false;
+    bool counts_from_the_end_ = false;
     // True while every sibling-combinator selector is keyed by a class on the
     // compound just left of each `+`/`~`, with nothing positional, of-type or
     // sibling-combined inside its pseudo-classes. Then only an element with a

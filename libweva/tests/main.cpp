@@ -344,6 +344,7 @@
     X(test_abi_incremental_corpus) \
     X(test_abi_incremental_selector_reach) \
     X(test_abi_incremental_generated_attr) \
+    X(test_abi_incremental_rank_from_the_end) \
     X(test_abi_events) \
     X(test_abi_caret) \
     X(test_abi_binding_text) \

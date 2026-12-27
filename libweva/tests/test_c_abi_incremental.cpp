@@ -325,6 +325,71 @@ void test_abi_incremental_generated_attr() {
     weva_document_destroy(doc);
 }
 
+// `:nth-last-child(n of S)` counts from the end, so what a change to one
+// element moves is the match of a sibling BEFORE it.
+void test_abi_incremental_rank_from_the_end() {
+    const char* html = "<main>"
+        "<div class='slot filled' id=a data-on><b>1</b></div>"
+        "<div class='slot filled' id=b data-on><b>2</b></div>"
+        "<div class='slot filled' id=c data-on><b>3</b></div>"
+        "<input type=checkbox class=box checked><input type=checkbox class=box id=check checked>"
+        "</main><footer><i>x</i><i>y</i><img src=a.png><img src=b.png></footer>";
+    const std::string base = "html,body{margin:0}.slot{width:40px;height:20px}img + img{margin:1px}.box{display:block;margin:0;width:20px;height:20px}";
+    const char* const rules[] = {
+        ".slot:nth-last-child(1 of .filled){background:red}",
+        ".slot:nth-last-child(1 of .filled) b{color:red}",
+        ".slot:is(:nth-last-child(1 of .filled)){background:red}",
+        ".slot:not(:nth-last-child(1 of [data-on])){background:red}",
+        ".slot:nth-last-child(2 of :hover, .slot:not(:hover)){background:red}",
+        ".slot:nth-last-child(1 of .slot:not(:hover)){background:red}",
+        ".box:nth-last-child(1 of :checked){outline:3px solid red}",
+        "@scope (.slot:nth-last-child(1 of .filled)){b{color:red}}",
+    };
+    for (const char* rule : rules) {
+        const std::string css = base + rule;
+        const auto cfg = config();
+        const auto d = weva_document_create(&cfg);
+        weva_document_set_css(d, css.data(), css.size());
+        weva_document_load_html(d, html, std::strlen(html));
+        weva_document_update(d, 0);
+        const auto last = weva_document_query(d, "#c");
+        const Frame start = capture(d);
+        bool moved = false;
+        for (int step = 0; step < 6; ++step) {
+            switch (step) {
+                case 0: weva_element_set_attribute(d, last, "class", "slot"); break;
+                case 1: weva_element_set_attribute(d, last, "class", "slot filled"); break;
+                case 2: weva_element_set_attribute(d, last, "data-on", nullptr); break;
+                case 3: weva_document_set_pointer(d, 5, 50, 0); break;
+                case 4: weva_document_set_pointer(d, 5, 90, 1); break;
+                case 5: weva_document_set_pointer(d, 5, 90, 0); break;   // unchecks #check
+            }
+            weva_document_update(d, 0);
+            const Frame got = capture(d);
+            weva_document_set_css(d, css.data(), css.size());
+            weva_document_update(d, 0);
+            const Frame want = capture(d);
+            moved = moved || want != start;
+            CHECK(got == want);
+            if (got != want) std::printf("     %s, step %d: %s\n", rule, step, got.diff(want).c_str());
+        }
+        CHECK(moved);
+        // What nothing counts stays a one-element change. (An @scope takes
+        // every class change for one that may move its root.)
+        const auto restyled = [&](const char* selector, const char* attribute, const char* value) {
+            weva_stats before{}, after{};
+            weva_document_stats(d, &before);
+            weva_element_set_attribute(d, weva_document_query(d, selector), attribute, value);
+            weva_document_update(d, 0);
+            weva_document_stats(d, &after);
+            return after.cascade_elements - before.cascade_elements;
+        };
+        CHECK(*rule == '@' || restyled("i", "class", "other") == 1);
+        CHECK(restyled("img", "src", "c.png") == 1);
+        weva_document_destroy(d);
+    }
+}
+
 void test_abi_display_change_preserves_descendant_inputs() {
     std::string html = "<section id=panel><div id=child></div><div class=inner><div id=deep></div></div>";
     for (int i = 0; i < 250; ++i) html += "<div class=row></div>";

@@ -331,6 +331,7 @@ void CascadeEngine::clear() {
     sibling_classes_.clear();
     sibling_context_above_subject_ = false;
     uses_empty_ = false;
+    counts_from_the_end_ = false;
     selector_inputs_ = {};
     hover_reach_ = StateReach{};
     active_reach_ = StateReach{};
@@ -745,6 +746,17 @@ bool sibling_above_subject(const CompoundSequence& seq) {
     for (Combinator cb : seq.combinators) {
         if (cb == Combinator::AdjacentSibling || cb == Combinator::GeneralSibling) sibling = true;
         else if (sibling) return true;
+    }
+    return false;
+}
+
+bool counts_from_the_end(const CompoundSequence& seq) {
+    for (const auto& compound : seq.compounds) for (const auto& part : compound.parts) {
+        if (part->tag() != SimpleSelector::Tag::PseudoClass) continue;
+        const auto& pseudo = static_cast<const PseudoClassSelector&>(*part);
+        if (pseudo.kind == PseudoClassKind::NthLastChild && !pseudo.nth_of_filter.empty()) return true;
+        for (const auto& inner : pseudo.inner_list) if (counts_from_the_end(*inner)) return true;
+        for (const auto& inner : pseudo.nth_of_filter) if (counts_from_the_end(*inner)) return true;
     }
     return false;
 }
@@ -1224,6 +1236,7 @@ void CascadeEngine::compile_declarations(const Rule& rule,
         collect_ancestor_classes(cs.sequence, false, &ancestor_classes_, &class_change_unbounded_);
         collect_sibling_classes(cs.sequence, false, &sibling_classes_);
         uses_empty_ = uses_empty_ || sequence_uses_empty(cs.sequence);
+        counts_from_the_end_ = counts_from_the_end_ || counts_from_the_end(cs.sequence);
         // Classify BEFORE moving: the shape cache's soundness depends
         // on spotting sibling-composition and :has() selectors anywhere
         // in the sheet.
@@ -1349,6 +1362,8 @@ void CascadeEngine::compile_rules(const std::vector<RulePtr>& rules, Declaration
                     cache_unsafe_sibling_composition_ = cache_unsafe_sibling_composition_ || sibling;
                     if (sibling) sibling_subject_reach_.everything = true;
                     if (sibling) sibling_context_class_keyed_ = false;
+                    uses_empty_ = uses_empty_ || sequence_uses_empty(selector.sequence);
+                    counts_from_the_end_ = counts_from_the_end_ || counts_from_the_end(selector.sequence);
                     mutation_dependencies(selector.sequence, false, &has_hover_dependency_,
                                           &has_active_dependency_, &style_attribute_selectors_, &selector_inputs_);
                     if (sibling)
