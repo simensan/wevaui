@@ -517,6 +517,7 @@
     X(test_hostile_value_nesting) \
     X(test_hostile_var_expansion) \
     X(test_hostile_component_expansion) \
+    X(test_hostile_var_without_output) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
     X(test_hostile_import_fanout) \

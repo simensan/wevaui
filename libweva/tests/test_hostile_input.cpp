@@ -237,6 +237,24 @@ void test_hostile_component_expansion() {
     }
 }
 
+// Every result here is empty or invalid, so the byte limit above never
+// counts anything: 2^30 substitutions for one property.
+void test_hostile_var_without_output() {
+    std::string empty = ":root{--a0:var(--u,);";
+    std::string failing = ":root{";
+    for (int i = 1; i <= 30; ++i) {
+        const std::string n = std::to_string(i), below = std::to_string(i - 1);
+        empty += "--a" + n + ":var(--a" + below + ")var(--a" + below + ");";
+        failing += "--a" + n + ":var(--a" + below + ",var(--a" + below + "));";
+    }
+    for (std::string css : {empty, failing}) {
+        css += "}#a{color:var(--a30)}#b{color:var(--a30,red)}";
+        weva_document_t d = load(css, "<div id=a>x</div><div id=b>y</div>");
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        weva_document_destroy(d);
+    }
+}
+
 // A DEFLATE stream of long back-references stops at the caller's limit.
 void test_hostile_inflate_limit() {
     Bits b;

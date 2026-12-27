@@ -1,7 +1,8 @@
 #include "weva/variable_resolver.h"
 
-#include <set>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace weva {
 
@@ -10,6 +11,8 @@ namespace {
 constexpr int kMaxDepth = 32;
 // The longest substituted value, as Chrome's CSSVariableData::kMaxVariableBytes.
 constexpr std::size_t kMaxSubstitutionBytes = std::size_t{2} << 20;
+// All the text one value may substitute along the way, invalid parts included.
+constexpr std::size_t kMaxTotalBytes = 8 * kMaxSubstitutionBytes;
 
 bool starts_with_ci(std::string_view s, std::size_t at, std::string_view needle) {
     if (at + needle.size() > s.size()) return false;
@@ -80,10 +83,29 @@ void split_var_args(std::string_view inside, std::string* name, std::string* fal
     *has_fallback = false;
 }
 
+bool has_var(std::string_view s) {
+    for (std::size_t i = 0; i + 4 <= s.size(); ++i) {
+        if (starts_with_ci(s, i, "var(")) return true;
+    }
+    return false;
+}
+
 struct Resolver {
+    // A custom property whose own value holds a var(). Each is substituted once
+    // and remembered: with every one of thirty names using the one before it
+    // twice, substituting at each use is 2^30 times, and nothing stops that
+    // when the results are empty or invalid.
+    struct Name {
+        bool open = true;     // its value is being substituted now
+        bool cyclic = false;
+        bool valid = false;
+        std::string value;
+    };
+
     const ComputedStyle& style;
-    std::set<std::string> seen;           // names on the current resolution stack
-    std::set<std::string> cycle_members;  // names proven to be in a cycle
+    std::map<std::string, Name> names;
+    std::vector<Name*> open;
+    std::size_t substituted = 0;
 
     // Returns false to mean "invalid at computed-value time" — the C# uses a
     // reference-equal sentinel string for this; a bool is clearer and cannot
@@ -91,11 +113,7 @@ struct Resolver {
     bool resolve(std::string_view value, int depth, std::string* out) {
         if (depth > kMaxDepth) return false;
         // Fast path: nothing to substitute.
-        bool has_var = false;
-        for (std::size_t i = 0; i + 4 <= value.size(); ++i) {
-            if (starts_with_ci(value, i, "var(")) { has_var = true; break; }
-        }
-        if (!has_var) { out->assign(value); return true; }
+        if (!has_var(value)) { out->assign(value); return true; }
 
         std::string sb;
         sb.reserve(value.size());
@@ -119,7 +137,9 @@ struct Resolver {
                 // of `--a1: var(--a0) var(--a0)` ... `--a30` doubles the text,
                 // so thirty lines asked for a gigabyte per element. Past
                 // Chrome's limit the value is invalid, as it is there.
-                if (sb.size() + replacement.size() + (value.size() - end) > kMaxSubstitutionBytes)
+                substituted += replacement.size();
+                if (sb.size() + replacement.size() + (value.size() - end) > kMaxSubstitutionBytes ||
+                    substituted > kMaxTotalBytes)
                     return false;
                 sb += replacement;
                 i = end + 1;
@@ -132,61 +152,42 @@ struct Resolver {
         return true;
     }
 
+    // The substituted value of a custom property; false when it is unset or
+    // invalid, which a use's own fallback may then replace.
+    bool resolve_name(const std::string& name, int depth, std::string* out) {
+        const std::string_view text = style.get(name);
+        if (text.empty()) return false;
+        if (!has_var(text)) { out->assign(text); return true; }
+
+        const auto [entry, first] = names.try_emplace(name);
+        Name& n = entry->second;
+        if (first) {
+            open.push_back(&n);
+            n.valid = resolve(text, depth + 1, &n.value) && !n.cyclic;
+            open.pop_back();
+            n.open = false;
+        } else if (n.open) {
+            // §3.1: every name from the first use of this one to here is in
+            // the cycle, and invalid whatever its value's fallbacks say.
+            for (std::size_t i = open.size(); i-- > 0;) {
+                open[i]->cyclic = true;
+                if (open[i] == &n) break;
+            }
+        }
+        if (!n.valid) return false;
+        *out = n.value;
+        return true;
+    }
+
     bool resolve_var_call(std::string_view inside, int depth, std::string* out) {
         std::string raw_name, fallback;
         bool has_fallback = false;
         split_var_args(inside, &raw_name, &fallback, &has_fallback);
-        std::string name = trim(raw_name);
-        if (name.empty()) return false;
-
-        if (name.rfind("--", 0) != 0) {
-            // First argument is not a custom-property name. The var() is
-            // invalid; honour a fallback if present, otherwise propagate.
-            if (!has_fallback) return false;
-            std::string fb;
-            if (!resolve(fallback, depth + 1, &fb)) return false;
-            *out = trim(fb);
-            return true;
-        }
-
-        // §3.1: once a name is known to be in a cycle, every later reference to
-        // it is invalid regardless of that reference's own fallback — otherwise
-        // a fallback would "rescue" the cycle member through an open frame.
-        if (cycle_members.count(name)) return false;
-
-        if (seen.count(name)) {
-            // Closing a cycle: every name currently on the stack, plus this
-            // one, is a cycle member.
-            for (const auto& n : seen) cycle_members.insert(n);
-            cycle_members.insert(name);
-            return false;
-        }
-
-        // Mark seen for the WHOLE call — both the substitution recurse and the
-        // fallback recurse. If only the substitution branch marked it, a
-        // fallback that re-references the same name would walk to kMaxDepth
-        // instead of terminating immediately.
-        seen.insert(name);
-        struct Unmark {
-            std::set<std::string>& s;
-            const std::string& n;
-            ~Unmark() { s.erase(n); }
-        } unmark{seen, name};
-
-        std::string custom;
-        if (style.contains(name)) custom = std::string(style.get(name));
-        if (!custom.empty()) {
-            std::string substituted;
-            if (resolve(custom, depth + 1, &substituted)) {
-                *out = std::move(substituted);
-                return true;
-            }
-            // The stored value resolved to invalid. If we were just promoted to
-            // a cycle member, §3.1 forbids rescuing via our own fallback.
-            if (cycle_members.count(name)) return false;
-        }
-
-        if (!has_fallback) return false;
+        // A first argument that is not a custom-property name is invalid too;
+        // a fallback is honoured in either case.
+        const std::string name = trim(raw_name);
+        if (name.rfind("--", 0) == 0 && resolve_name(name, depth, out)) return true;
+        if (!has_fallback || name.empty()) return false;
         std::string fb;
         if (!resolve(fallback, depth + 1, &fb)) return false;
         *out = trim(fb);
