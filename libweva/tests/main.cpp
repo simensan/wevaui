@@ -92,6 +92,8 @@
     X(test_supports) \
     X(test_pseudo_elements) \
     X(test_match_cache) \
+    X(test_match_cache_keys) \
+    X(test_match_cache_is_bounded) \
     X(test_env) \
     X(test_attr) \
     X(test_env_attr_in_cascade) \

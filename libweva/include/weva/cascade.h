@@ -188,6 +188,7 @@ public:
     struct CacheStats { int64_t hits = 0; int64_t misses = 0; int64_t skipped = 0; };
     const CacheStats& cache_stats() const { return stats_; }
     void reset_cache_stats() { stats_ = CacheStats{}; }
+    size_t cached_match_lists() const { return shape_cache_.size(); }
     struct WorkProfile {
         std::array<double, 8> ms{};
         size_t elements = 0, pseudos = 0;
@@ -403,9 +404,13 @@ private:
     // compound just left of each `+`/`~`, with nothing positional, of-type or
     // sibling-combined inside its pseudo-classes. Then only an element with a
     // preceding sibling carrying one of `sibling_classes_` can be matched by
-    // any of them, and every other element may use the shape cache.
+    // any of them, and every other element may use the shape cache. With
+    // `sibling_context_above_subject_` (`.on ~ .panel .title`) the siblings of
+    // its ancestors count as well.
     bool sibling_context_class_keyed_ = true;
+    bool sibling_context_above_subject_ = false;
     bool preceding_sibling_may_match(const Element& e) const;
+    bool sibling_context_may_match(const Element& e) const;
     SelectorMatchInputs selector_inputs_;
     StateReach hover_reach_;                         // what :hover can match
     StateReach active_reach_;                        // what :active can match

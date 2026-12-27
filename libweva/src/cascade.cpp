@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <iterator>
 
 namespace weva {
 
@@ -339,6 +341,7 @@ void CascadeEngine::clear() {
     class_change_unbounded_ = false;
     ancestor_classes_.clear();
     sibling_classes_.clear();
+    sibling_context_above_subject_ = false;
     uses_empty_ = false;
     selector_inputs_ = {};
     hover_reach_ = StateReach{};
@@ -594,6 +597,10 @@ bool uses_validity(const CompoundSequence& seq) {
 // particular body:has(#launcher[open]) must not turn button hover elsewhere
 // into a document-wide restyle. Inline styles cannot change a selector match
 // unless an attribute selector explicitly reads the style attribute.
+//
+// `inputs` also gets the attributes a pseudo-class reads off the element while
+// matching. The ones read through ElementState or a form_*_selector_state are
+// not listed: those results are folded into the match-cache key themselves.
 void mutation_dependencies(const CompoundSequence& seq, bool inside_has,
                            bool* hover, bool* active, bool* style_attribute,
                            SelectorMatchInputs* inputs = nullptr) {
@@ -615,6 +622,25 @@ void mutation_dependencies(const CompoundSequence& seq, bool inside_has,
         const auto& pc = static_cast<const PseudoClassSelector&>(*part);
         if (inside_has && pc.kind == PseudoClassKind::Hover) *hover = true;
         if (inside_has && pc.kind == PseudoClassKind::Active) *active = true;
+        if (inputs) {
+            const auto reads = [&](std::initializer_list<const char*> names) {
+                for (const char* name : names) {
+                    inputs->attributes.insert(name);
+                    inputs->full_values.insert(name);
+                }
+            };
+            switch (pc.kind) {
+                case PseudoClassKind::Lang: reads({"lang"}); break;
+                case PseudoClassKind::Dir: reads({"dir"}); break;
+                case PseudoClassKind::Link:
+                case PseudoClassKind::AnyLink: inputs->attributes.insert("href"); break;
+                case PseudoClassKind::Required:
+                case PseudoClassKind::Optional: reads({"required", "type"}); break;
+                case PseudoClassKind::ReadOnly:
+                case PseudoClassKind::ReadWrite: reads({"contenteditable", "disabled", "readonly", "type"}); break;
+                default: break;
+            }
+        }
         const bool nested = inside_has || pc.kind == PseudoClassKind::Has;
         for (const auto& inner : pc.inner_list)
             mutation_dependencies(*inner, nested, hover, active, style_attribute, inputs);
@@ -724,6 +750,17 @@ bool sibling_class_keyed(const CompoundSequence& seq) {
     return true;
 }
 
+// A sibling combinator left of a descendant or child one: `.on ~ .panel .title`
+// reads the siblings of the subject's ancestors.
+bool sibling_above_subject(const CompoundSequence& seq) {
+    bool sibling = false;
+    for (Combinator cb : seq.combinators) {
+        if (cb == Combinator::AdjacentSibling || cb == Combinator::GeneralSibling) sibling = true;
+        else if (sibling) return true;
+    }
+    return false;
+}
+
 bool sequence_uses_empty(const CompoundSequence& seq) {
     for (const auto& compound : seq.compounds) {
         for (const auto& part : compound.parts) {
@@ -786,8 +823,21 @@ bool CascadeEngine::preceding_sibling_may_match(const Element& e) const {
     return false;
 }
 
+bool CascadeEngine::sibling_context_may_match(const Element& e) const {
+    for (const Element* at = &e; at; at = sibling_context_above_subject_ ? parent_el(*at) : nullptr)
+        if (preceding_sibling_may_match(*at)) return true;
+    return false;
+}
+
 bool CascadeEngine::attribute_change_observable(std::string_view name) const {
-    return match_attribute_observable(name);
+    // What ElementState and the form pseudo-classes are derived from.
+    static constexpr std::string_view kStateInputs[] = {
+        "checked", "command", "commandfor", "disabled", "form", "id", "max", "maxlength", "min",
+        "minlength", "multiple", "name", "open", "pattern", "placeholder", "popover", "readonly",
+        "required", "selected", "size", "step", "type", "value",
+    };
+    return match_attribute_observable(name) ||
+           std::find(std::begin(kStateInputs), std::end(kStateInputs), name) != std::end(kStateInputs);
 }
 
 bool CascadeEngine::class_change_is_local(std::string_view before, std::string_view after) const {
@@ -818,13 +868,7 @@ bool CascadeEngine::class_change_is_local(std::string_view before, std::string_v
 }
 
 bool CascadeEngine::match_attribute_observable(std::string_view name) const {
-    // These attributes have no implicit selector semantics. Include them only
-    // when a selector explicitly reads them; inline declarations are applied
-    // after the cached stylesheet match list. Other HTML attributes remain
-    // conservative inputs for form and language pseudo-classes.
-    if (name == "style" || name == "title" || name.substr(0, 5) == "data-" ||
-        name.substr(0, 3) == "on-") return selector_inputs_.attributes.count(name) != 0;
-    return true;
+    return selector_inputs_.attributes.count(name) != 0;
 }
 
 uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
@@ -839,7 +883,7 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
     // One `.layer.solo ~ div` rule otherwise took every div in a game HUD
     // out of the cache.
     if (cache_unsafe_sibling_composition_ && state_observable(sibling_subject_reach_, e) &&
-        (!sibling_context_class_keyed_ || preceding_sibling_may_match(e))) return 0;
+        (!sibling_context_class_keyed_ || sibling_context_may_match(e))) return 0;
     if (cache_unsafe_scope_) return 0;
     // A :has-dependent rule can affect only its rightmost subject. Elements
     // excluded by every such subject's mandatory keys still use the ordinary
@@ -856,12 +900,18 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
             return hash_str(element.id()) ^ (element.has_attribute("id") ? kFnvPrime : 0);
         return selector_inputs_.ids.count(element.id()) ? hash_str(element.id()) : 0;
     };
+    const bool reads_class_attribute = selector_inputs_.attributes.count("class") != 0;
+    const auto class_key = [&](const Element& element) -> uint64_t {
+        // `.a` reads a set of names, [class^=a] the text as it was written.
+        if (reads_class_attribute)
+            return hash_str(element.class_name()) ^ (element.has_attribute("class") ? kFnvPrime : 0);
+        return hash_class_tokens(element.class_name());
+    };
     const auto attribute_value_key = [&](std::string_view name, std::string_view value) {
-        // Metadata has no implicit HTML selector semantics. For exact-match
-        // selectors, every unmentioned value has the same (false) match
-        // result. Presence is still folded separately by the attribute name.
-        if ((name == "style" || name == "title" || name.substr(0, 5) == "data-" ||
-             name.substr(0, 3) == "on-") && !selector_inputs_.full_values.count(name)) {
+        // For exact-match selectors, every unmentioned value has the same
+        // (false) match result. Presence is still folded separately by the
+        // attribute name.
+        if (!selector_inputs_.full_values.count(name)) {
             const auto values = selector_inputs_.exact_values.find(name);
             if (values == selector_inputs_.exact_values.end() || !values->second.count(value))
                 return uint64_t{0};
@@ -877,10 +927,12 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
     }
     h ^= hash_str(e.tag_name()); h *= kFnvPrime;
     h ^= id_key(e);             h *= kFnvPrime;
-    h ^= hash_class_tokens(e.class_name()); h *= kFnvPrime;
+    h ^= class_key(e);          h *= kFnvPrime;
 
     // Attributes fold NAME AND VALUE: [data-state="open"] and
     // [data-state="closed"] must not share a key. class/id are folded above.
+    // Only those a selector reads: a bar's aria-valuenow changes every frame,
+    // and each value would leave a match list behind for the whole subtree.
     uint64_t attr_hash = 0;
     const AttributeMap& attrs = e.attributes();
     for (std::size_t i = 0; i < attrs.size(); ++i) {
@@ -918,10 +970,11 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
         if (shape_key_folds_validity_) { h ^= form_validity_selector_state(*a); h *= kFnvPrime; }
         if (shape_key_folds_range_) { h ^= form_range_selector_state(*a); h *= kFnvPrime; }
         if (shape_key_folds_default_) { h ^= static_cast<uint64_t>(form_is_default(*a)); h *= kFnvPrime; }
-        uint64_t anc = 0;
-        anc ^= hash_str(a->tag_name());
-        anc ^= id_key(*a) * 257ULL;
-        anc ^= hash_class_tokens(a->class_name());
+        // Multiplied apart like the element's own: <header class=header> and
+        // <footer class=footer> XOR to the same zero.
+        uint64_t anc = hash_str(a->tag_name()); anc *= kFnvPrime;
+        anc ^= id_key(*a);                      anc *= kFnvPrime;
+        anc ^= class_key(*a);                   anc *= kFnvPrime;
         anc ^= static_cast<uint64_t>(state.state_of(*a)) * 2654435761ULL;
         // An ancestor's OTHER attributes, for the same reason the element's own
         // are folded: `select[size] option` matches on the parent's attribute,
@@ -1196,6 +1249,7 @@ void CascadeEngine::compile_declarations(const Rule& rule,
             collect_keys(cs.sequence.compounds.back(), &index_subject_reach_);
         cache_unsafe_sibling_composition_ = cache_unsafe_sibling_composition_ || selector_sibling;
         if (selector_sibling && !sibling_class_keyed(cs.sequence)) sibling_context_class_keyed_ = false;
+        sibling_context_above_subject_ = sibling_context_above_subject_ || sibling_above_subject(cs.sequence);
         if (selector_sibling && !cs.sequence.compounds.empty())
             collect_keys(cs.sequence.compounds.back(), &sibling_subject_reach_);
         mutation_dependencies(cs.sequence, false, &has_hover_dependency_,
@@ -1607,6 +1661,11 @@ const std::vector<MatchedDeclaration>& CascadeEngine::collect_matches(
                          return compare_for_cascade(a, b) < 0;
                      });
     if (key == 0) return out;
+    // A selector can read an attribute a script writes a new number into every
+    // frame, so entries for shapes that no longer exist have to go sometime.
+    // Well above the shapes one page has; nothing holds a list across calls.
+    constexpr size_t kMaxCachedMatchLists = 8192;
+    if (shape_cache_.size() >= kMaxCachedMatchLists) shape_cache_.clear();
     // Moved in, not copied: the caller reads it through the map either way.
     return shape_cache_.emplace(key, std::move(out)).first->second;
 }

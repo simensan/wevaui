@@ -329,3 +329,107 @@ void test_match_cache() {
         CHECK(c.engine.cache_stats().hits == 1);   // shared despite the reordering
     }
 }
+
+// The key stands for everything a rule can read. Two elements with one key
+// and different matches show the wrong style, and nothing reports it.
+void test_match_cache_keys() {
+    // A sibling combinator can sit left of an ANCESTOR of the subject.
+    {
+        C c;
+        CHECK(c.html("<div><i id=t1 class='tab active'></i><div class=panel><b class=title id=a>A</b></div></div>"
+                     "<div><i id=t2 class=tab></i><div class=panel><b class=title id=b>B</b></div></div>"
+                     "<div><i></i><div class=panel><b class=title id=n>N</b></div></div>"));
+        CHECK(c.css("b { color: white } .tab.active ~ .panel .title { color: red }"));
+        CHECK_EQ(c.colour("a"), "red");
+        CHECK_EQ(c.colour("b"), "white");
+        c.id("t1")->set_attribute("class", "tab");
+        c.id("t2")->set_attribute("class", "tab active");
+        CHECK_EQ(c.colour("a"), "white");
+        CHECK_EQ(c.colour("b"), "red");
+        // No sibling anywhere up the tree carries one of the classes: cached.
+        CHECK_EQ(c.colour("n"), "white");
+        c.engine.reset_cache_stats();
+        CHECK_EQ(c.colour("n"), "white");
+        CHECK(c.engine.cache_stats().hits == 1);
+    }
+
+    // A tag spelled like the class must not cancel it out of the key.
+    {
+        C c;
+        CHECK(c.html("<header class=header><a id=h>x</a></header><footer class=footer><a id=f>x</a></footer>"
+                     "<nav class=menu><a id=n>x</a></nav><menu class=nav><a id=m>x</a></menu>"));
+        CHECK(c.css(".header a { color: red } .footer a { color: blue } .menu a { color: lime } .nav a { color: teal }"));
+        CHECK_EQ(c.colour("h"), "red");
+        CHECK_EQ(c.colour("f"), "blue");
+        CHECK_EQ(c.colour("n"), "lime");
+        CHECK_EQ(c.colour("m"), "teal");
+    }
+
+    // [class...] reads the attribute as written, on the element and above it.
+    {
+        C c;
+        CHECK(c.html("<p id=a class='icon-home big'><b id=a1>x</b></p><p id=b class='big icon-home'><b id=b1>x</b></p>"
+                     "<i id=none>x</i><i id=empty class=''>x</i>"));
+        CHECK(c.css("p,b,i { color: white } [class^='icon-'] { color: red } [class='big icon-home'] b { color: blue }"
+                    "i[class] { color: lime }"));
+        CHECK_EQ(c.colour("a"), "red");
+        CHECK_EQ(c.colour("b"), "white");
+        CHECK_EQ(c.colour("a1"), "white");
+        CHECK_EQ(c.colour("b1"), "blue");
+        CHECK_EQ(c.colour("none"), "white");
+        CHECK_EQ(c.colour("empty"), "lime");
+    }
+
+    // Pseudo-classes read attributes no selector names.
+    {
+        C c;
+        CHECK(c.html("<a id=a href=x>x</a><a id=b>x</a><p lang=en><b id=en>x</b></p><p lang=fr><b id=fr>x</b></p>"
+                     "<p dir=rtl><b id=rtl>x</b></p><p dir=ltr><b id=ltr>x</b></p>"
+                     "<input id=r required><input id=o><input id=ro readonly><input id=ck type=checkbox>"
+                     "<div id=ce contenteditable>x</div><div id=nce>x</div>"));
+        CHECK(c.css(":any-link { color: red } b:lang(en) { color: lime } b:dir(rtl) { color: teal }"
+                    "input:required { color: blue } input:read-only { color: gray } div:read-write { color: gold }"));
+        CHECK_EQ(c.colour("a"), "red");
+        CHECK(c.colour("b") != "red");
+        CHECK_EQ(c.colour("en"), "lime");
+        CHECK(c.colour("fr") != "lime");
+        CHECK_EQ(c.colour("rtl"), "teal");
+        CHECK(c.colour("ltr") != "teal");
+        CHECK_EQ(c.colour("r"), "blue");
+        CHECK(c.colour("o") != "blue" && c.colour("o") != "gray");
+        CHECK_EQ(c.colour("ro"), "gray");
+        CHECK_EQ(c.colour("ck"), "gray");
+        CHECK_EQ(c.colour("ce"), "gold");
+        CHECK(c.colour("nce") != "gold");
+    }
+}
+
+// A value a script writes every frame must not leave a match list behind for
+// each number it passes through.
+void test_match_cache_is_bounded() {
+    C c;
+    CHECK(c.html("<div id=bar class=bar aria-valuenow=0><b id=label>x</b></div>"));
+    CHECK(c.css(".bar { color: white } .bar b { color: red }"));
+    CHECK_EQ(c.colour("label"), "red");
+    c.engine.reset_cache_stats();
+    for (int i = 0; i < 10000; ++i) {
+        c.id("bar")->set_attribute("aria-valuenow", std::to_string(i) + ".25");
+        c.colour("bar");
+        c.colour("label");
+    }
+    // No selector reads the attribute, so its value changes no match.
+    CHECK(c.engine.cache_stats().misses <= 1);
+    CHECK(c.engine.cached_match_lists() < 8);
+
+    // Read by a selector, every value is its own entry; the cache is not.
+    CHECK(c.css("[aria-valuenow^='99'] b { color: blue }"));
+    for (int i = 0; i < 20000; ++i) {
+        c.id("bar")->set_attribute("aria-valuenow", std::to_string(i) + ".25");
+        c.colour("label");
+    }
+    CHECK(c.engine.cached_match_lists() <= 8192);
+    c.id("bar")->set_attribute("aria-valuenow", "99");
+    CHECK_EQ(c.colour("label"), "blue");
+    c.id("bar")->set_attribute("aria-valuenow", "10");
+    CHECK_EQ(c.colour("label"), "red");
+}

@@ -688,8 +688,8 @@ struct InteractionState : ElementStateProvider {
         // :placeholder-shown off this provider -- it has no other channel --
         // and its own comment said they were waiting for a forms layer. They
         // are facts about the DOM rather than about the pointer, but this is
-        // where the cascade asks for them, and the shape cache already folds
-        // every attribute into its key so caching stays sound.
+        // where the cascade asks for them, and the shape cache folds these
+        // bits into its key so caching stays sound.
         const std::string_view tag = e.tag_name();
         if (e.is_modal()) bits |= static_cast<uint32_t>(ElementState::Modal);
         if (e.is_popover_open()) bits |= static_cast<uint32_t>(ElementState::PopoverOpen);
