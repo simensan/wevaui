@@ -3529,3 +3529,47 @@ void test_abi_incremental_out_of_flow_sizes() {
                  {"#t", "style", "height:50%"}, {"#u", "style", ""}});
         }
 }
+
+// Vertical text beside something that changes, laid out twice at one size.
+void test_abi_incremental_vertical_grid_item() {
+    check_steps_match_fresh("vertical grid item",
+        "<div id=g><div></div><div></div>aaaa<div id=v>aa aaa aa<i id=t></i></div></div>",
+        "#g{display:grid}#v{writing-mode:vertical-rl;width:120px}i{display:block;height:5px}",
+        {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
+}
+
+// An edit behind an ellipsis changes nothing in sight of its own box, but the
+// room the text asks for.
+void test_abi_incremental_text_behind_an_ellipsis() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* cut : {"white-space:nowrap;text-overflow:ellipsis",
+                            "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1"}) {
+        const std::string css = std::string(".r{display:flex;width:300px}.r>div{min-width:0}.e{overflow:hidden;") +
+            cut + "}";
+        check_steps_match_fresh(cut, ("<div class=r><div><div class=e id=a>aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa</div></div>"
+            "<div><div class=e id=b>aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa</div></div></div>" + rest).c_str(), css.c_str(),
+            {{"#a", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa"},
+             {"#b", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa"}, {"#a", nullptr, "aa"},
+             {"#a", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa"}, {"#b", "style", "padding-left:9px"}});
+    }
+}
+
+// Badges, tooltips and relative boxes inside text that changes.
+void test_abi_incremental_positioned_boxes_in_text() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* badge : {"right:0;top:0;width:9px;height:9px", "left:50%;bottom:100%", "", "display:block",
+                              "display:block;width:50%", "position:fixed;right:3px", "position:relative;left:10%"})
+        for (const char* link : {"position:relative", "position:relative;top:4px;left:10%", "", "position:relative;padding:3px"}) {
+            const std::string html = std::string("<div id=w><p id=p>aa aaa <a id=l style='") + link +
+                "'>aaa <b id=t>aa</b><b id=b style='" + badge + "'>a</b> aa</a> a<u id=u>aa</u></p><p>aaa</p></div>" + rest;
+            check_steps_match_fresh(badge, html.c_str(),
+                "p{margin:0;background:#345}#w{width:150px;padding:9px;position:relative}#b{position:absolute;background:#123}"
+                "a{background:#567}",
+                {{"#t", nullptr, "aaaaa aaaa aaaa aaaaa aa aaaa aaaaa aa a"}, {"#u", "style", "position:relative;top:3px"},
+                 {"#b", nullptr, "aaa aa"}, {"#t", nullptr, "a"}, {"#w", "style", "width:110px"},
+                 {"#l", "style", "position:relative;left:6px"}, {"#p", "style", "text-align:center"},
+                 {"#b", "style", "position:static"}, {"#b", "style", badge}, {"#t", nullptr, ""}});
+        }
+}

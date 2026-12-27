@@ -108,6 +108,22 @@ struct InlineItem {
     double margin_edge = 0;     // start: margin-left; end: margin-right
     double decoration = 0;      // start: border-left + padding-left; end: the right pair
 
+    // An absolutely positioned or fixed box in the text (CSS 2.1 §9.6). It
+    // takes no room; the line only records its static position, which is a
+    // line of its own when its display was block-level before it was blockified.
+    BoxId out_of_flow_box = kNoBox;
+    bool on_own_line = false;
+
+    // The relatively positioned inline boxes around this item, itself included
+    // if it opens one: the sum of their offsets, where `width_share` is the
+    // percentages of the container's width, and the innermost of them, which
+    // an absolute box inside is placed against.
+    struct Relative {
+        double x = 0, y = 0, width_share = 0;
+        BoxId innermost = kNoBox;
+        bool moves() const { return x != 0 || y != 0 || width_share != 0; }
+    } relative;
+
     // A list marker under `list-style-position: outside`. flush_line lifts it
     // out of the inline flow: it keeps its place on the line and its width,
     // and stops advancing the pen for everything after it.
@@ -117,7 +133,8 @@ struct InlineItem {
     bool is_break() const { return break_box != kNoBox; }
     bool is_inline_start() const { return inline_box_start != kNoBox; }
     bool is_inline_end() const { return inline_box_end != kNoBox; }
-    bool is_marker() const { return is_inline_start() || is_inline_end(); }
+    bool is_out_of_flow() const { return out_of_flow_box != kNoBox; }
+    bool is_marker() const { return is_inline_start() || is_inline_end() || is_out_of_flow(); }
 };
 
 // Lays out `container`'s inline content into line boxes, replacing its children.

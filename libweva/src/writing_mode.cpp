@@ -54,6 +54,7 @@ const std::vector<SideFamily>& side_families() {
         family("border-", "-width"),
         family("border-", "-style"),
         family("border-", "-color"),
+        family("", ""),
     };
     return families;
 }

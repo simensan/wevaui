@@ -283,6 +283,10 @@ struct Box {
     // On a line box: the inline boxes' own horizontal margin, border and
     // padding placed on this line — on the line, in no run.
     double inline_decoration_width = 0;
+    // On the first line of text that an ellipsis or a line clamp may have cut:
+    // the intrinsic widths of the text in full; negative anywhere else.
+    double uncut_min_content = -1;
+    double uncut_max_content = -1;
     // On a grid container: the tracks' min- and max-content extents (with
     // gaps), recorded by layout_grid so the intrinsic-width walk can answer
     // for it; negative until the grid has been sized once.

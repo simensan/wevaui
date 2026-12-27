@@ -60,6 +60,7 @@ const int kId_pointer_events = CssPropertyRegistry::instance().id_of("pointer-ev
 const int kId_outline_width = CssPropertyRegistry::instance().id_of("outline-width");
 const int kId_outline_offset = CssPropertyRegistry::instance().id_of("outline-offset");
 const int kId_outline_style = CssPropertyRegistry::instance().id_of("outline-style");
+const int kId_position = CssPropertyRegistry::instance().id_of("position");
 const int kId_overflow_x = CssPropertyRegistry::instance().id_of("overflow-x");
 const int kId_overflow_y = CssPropertyRegistry::instance().id_of("overflow-y");
 const int kId_will_change = CssPropertyRegistry::instance().id_of("will-change");
@@ -397,14 +398,23 @@ void max_scroll(const BoxTree& tree, BoxId box, double* out_x, double* out_y) {
     if (out_y) *out_y = my;
 }
 
-bool establishes_absolute_containing_block(const Box& b) {
+// Inline layout applies the offsets of a relative inline box itself, so that
+// box does not carry its position.
+static bool is_positioned(const Box& b) {
     if (b.position != PositionType::Static) return true;
+    if (b.kind != BoxKind::Inline || !b.style) return false;
+    const std::string_view position = get(b.style, kId_position);
+    return !position.empty() && !iequals(position, "static");
+}
+
+bool establishes_absolute_containing_block(const Box& b) {
+    if (is_positioned(b)) return true;
     return has_containing_block_property(b);
 }
 
 ContainingBlockKinds containing_block_kinds(const Box& b) {
     const bool fixed = has_containing_block_property(b);
-    return {b.position != PositionType::Static || fixed, fixed};
+    return {is_positioned(b) || fixed, fixed};
 }
 
 ContainingBlock resolve_absolute_containing_block(const BoxTree& tree, BoxId box,

@@ -284,8 +284,10 @@ void test_writing_mode() {
         Fixture f;
         CHECK(f.css("#v{position:relative;writing-mode:vertical-rl;width:100px;height:100px}#a{position:absolute;top:5px;left:7px;width:10px;height:10px}"));
         CHECK(f.layout("<div id=v>text<div id=a></div></div>"));
-        CHECK(near(f.box("a").x, 7));
-        CHECK(near(f.box("a").y, 5));
+        double x = 0, y = 0;
+        absolute_position(f.tree, f.find("a"), &x, &y);
+        CHECK(near(x, 7));
+        CHECK(near(y, 5));
         CHECK(near(f.box("a").width, 10) && near(f.box("a").height, 10));
     }
     // An absolutely positioned vertical box fits its inline size against its
