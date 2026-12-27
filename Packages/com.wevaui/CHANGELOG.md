@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays visible until a transition to `hidden` ends.
 
 ### Fixed
+- A fading element that is only a shape and its glow no longer costs a surface the
+  size of the page.
 - `mix-blend-mode` works on an element with an `opacity`, and `background-blend-mode`
   takes `hue`, `saturation`, `color` and `luminosity`.
 - Letters that find no room in the glyph atlas are drawn by the font once, not

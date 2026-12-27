@@ -1234,11 +1234,14 @@ render target for groups and requests an intermediate URP target; its surface po
 is retained per nesting depth and released with the renderer. Godot host-specific
 constraints are documented in its guide.
 
-A group is a page-sized surface to a host, so one whose shapes do not overlap is
-published without its commands, its opacity multiplied into the draws' alpha.
-`fold_opacity_groups` reads described boxes and lists of quads: a dimmed icon, a
-label, a row of either. Other meshes, blend modes, backdrop filters and
-overlapping shapes keep the group. Callback backends always receive both calls.
+A group is a page-sized surface to a host, so one that would look the same
+without it is not published; its opacity goes into the draws' alpha. Paint
+leaves it out for a leaf with a background and one outer shadow at the most
+(`paints_apart`: the shadow ends at the border edge) and where a blend mode is
+in effect. `fold_opacity_groups` then reads described boxes and lists of quads,
+and drops the group where none of them overlap: a dimmed icon, a label, a row
+of either. Everything else keeps it. Callback backends receive both calls for
+every group that paint opens.
 
 Grid intrinsic measurement shares track materialization and auto-placement with
 ordinary layout. Auto-repeat is materialized against an indefinite inline basis

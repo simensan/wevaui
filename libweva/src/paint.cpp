@@ -3582,6 +3582,29 @@ std::optional<BoxPart> part_in_flow(const BoxTree& tree, BoxId child, BoxPart pa
     return table_part ? part : BoxPart::Whole;
 }
 
+// Whether nothing this box paints covers anything else it paints: a leaf with a
+// background and a glow at the most, since an outer shadow ends at the border
+// edge. Its opacity needs no surface of its own.
+bool paints_apart(const BoxTree& tree, const Box& b, const LayoutContext& ctx) {
+    if (b.first_child != kNoBox || b.kind != BoxKind::Block || b.display == DisplayKind::Table ||
+        b.border_top > 0 || b.border_right > 0 || b.border_bottom > 0 || b.border_left > 0 ||
+        clips_overflow(b)) return false;
+    // Pictures and form controls draw over their own background.
+    static constexpr std::string_view plain[] = {"div", "span", "i", "b", "em", "strong", "p", "a", "li", "section"};
+    if (b.element ? std::find(std::begin(plain), std::end(plain), b.element->tag_name()) == std::end(plain)
+                  : !b.list_marker_image.empty()) return false;
+    for (const PropertyName property : {WEVA_PROP("outline-style"), WEVA_PROP("border-image-source"),
+                                        WEVA_PROP("filter"), WEVA_PROP("backdrop-filter")}) {
+        const std::string_view value = get(b.style, property);
+        if (!value.empty() && value != "none") return false;
+    }
+    const std::string_view shadow = get(b.style, WEVA_PROP("box-shadow"));
+    if (shadow.empty() || shadow == "none") return true;
+    const ComputedStyle* parent = b.parent == kNoBox ? nullptr : tree[b.parent].style;
+    const auto shadows = parse_box_shadows(b.style, ctx, font_size_px(b.style, parent, ctx), LinearColor::black());
+    return shadows.size() == 1 && !shadows[0].inset;
+}
+
 // `apart`: the layers under this box are painted by a box around it. With
 // `layers`, nothing is painted: they are only collected.
 void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double origin_x,
@@ -3698,7 +3721,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     }
     // A group's surface starts out empty, so a draw in it has nothing of the
     // page to mix with. Where a mode is in effect each draw fades by itself.
-    const bool isolated = own_opacity < 1.0 && state.blend == BlendMode::Normal;
+    const bool isolated = own_opacity < 1.0 && state.blend == BlendMode::Normal && !paints_apart(tree, b, ctx);
     if (!isolated) state.opacity *= own_opacity;
     struct OpacityGroupScope {
         RenderInterface* backend;

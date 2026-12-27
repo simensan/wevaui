@@ -678,6 +678,22 @@ void test_opacity_groups_only_where_shapes_overlap() {
         CHECK(count(page).opacity == .5f);
         CHECK(page.near(20, 20, 191, 191, 191));
     }
+    {   // A glow ends where its box begins. The pixels are Chrome's.
+        const Page page("<style>div{position:absolute;top:30px;width:40px;height:40px;opacity:.5}</style>"
+                        "<div style='left:30px;background:#00f;border-radius:50%;box-shadow:0 0 12px 6px #f00'></div>"
+                        "<div style='left:130px;background:linear-gradient(#0a0,#0a0);border-radius:50%;box-shadow:0 0 12px 6px #f00'></div>"
+                        "<div style='left:230px;background:#00f8;box-shadow:10px 10px #f00'></div>", 320, 100);
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(50, 50, 128, 128, 255) && page.near(50, 30, 128, 128, 255, 6) && page.near(50, 25, 255, 188, 188, 6));
+        CHECK(page.near(150, 50, 128, 213, 128) && page.near(150, 74, 255, 188, 188, 6));
+        CHECK(page.near(250, 50, 187, 187, 255) && page.near(276, 50, 255, 128, 128) && page.near(250, 76, 255, 128, 128));
+    }
+    for (const char* over : {"border:4px solid red", "outline:4px solid red;outline-offset:-10px", "box-shadow:0 0 9px red,0 0 9px blue",
+                             "box-shadow:inset 0 0 9px red"}) {
+        const Page page(css + "<div style='opacity:.5;background:#000;" + over + "'></div>");
+        CHECK(count(page).groups == 1);
+    }
+    CHECK(count(Page("<input type=checkbox checked style='opacity:.5;background:#fff'>")).groups == 1);
     {   // What reads or mixes with the surface below keeps its group.
         Page page(css + "<div style='opacity:.5;left:0'><div style='background:#000;mix-blend-mode:multiply'></div></div>"
                         "<div style='opacity:.5;backdrop-filter:blur(2px);left:100px'></div>");
