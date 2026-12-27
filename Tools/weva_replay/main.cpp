@@ -134,6 +134,7 @@ int binding_count(void* user, const char* path) {
 struct Totals {
     double load = 0, refresh = 0, update = 0, input = 0, writes = 0;
     long loads = 0, updates = 0, refreshes = 0, hits = 0, binds = 0, direct = 0;
+    double per_frame() const { return update + refresh + input + writes; }
 };
 
 }  // namespace
@@ -169,6 +170,10 @@ int main(int argc, char** argv) {
     weva_document_set_binding_source(doc, &source);
 
     Totals total;
+    // What each update cost with the writes, refresh and input before it: an
+    // average hides the one frame in a hundred that a player sees.
+    std::vector<std::pair<double, long>> frames;
+    double counted = 0;
     long frame = 0;
     bool measuring = skip == 0;
     std::string line;
@@ -271,6 +276,9 @@ int main(int argc, char** argv) {
             if (measuring) {
                 total.update += ms_since(t0);
                 ++total.updates;
+                const double so_far = total.per_frame();
+                frames.emplace_back(so_far - counted, frame);
+                counted = so_far;
             }
             ++frame;
             if (!measuring && frame >= skip) measuring = true;
@@ -284,7 +292,17 @@ int main(int argc, char** argv) {
     std::printf("  per update: update %.4f ms  refresh %.4f ms  input %.4f ms  writes %.4f ms  "
                 "total %.4f ms\n",
                 total.update / n, total.refresh / n, total.input / n, total.writes / n,
-                (total.update + total.refresh + total.input + total.writes) / n);
+                total.per_frame() / n);
+    if (!frames.empty()) {
+        std::sort(frames.begin(), frames.end());
+        const auto at = [&](double part) { return frames[static_cast<size_t>(part * (frames.size() - 1))].first; };
+        std::printf("  one update: median %.4f ms  99%% %.4f ms  99.9%% %.4f ms  slowest", at(0.5), at(0.99), at(0.999));
+        for (size_t i = 0; i < std::min<size_t>(5, frames.size()); ++i) {
+            const auto& f = frames[frames.size() - 1 - i];
+            std::printf(" %.2f (#%ld)", f.first, f.second);
+        }
+        std::printf("\n");
+    }
     std::printf("  loads: %ld calls, %.4f ms total (source reads, CSS install and HTML load)\n",
                 total.loads, total.load);
     weva_document_destroy(doc);
