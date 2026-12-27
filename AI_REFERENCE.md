@@ -18,6 +18,8 @@ ASan/UBSan 24 suites / 809,524 checks; 341 Chrome layouts within 1.5 px;
 69 Chrome behavior scripts pass plus one known IME exception. Tooling: 90 pass
 on Linux, 81 pass plus nine skips on Windows. Unity: 262 EditMode passes plus
 two inconclusive, Mono player 7/7. See the audit for scope and build identities.
+A later [whole-tree audit](docs/verification/full-audit-20261227.md) lists newer
+fixes, behavior changes and open work; nothing in it ran inside Unity.
 The [host-engine memory follow-up](docs/verification/host-engine-memory-20261101.md)
 records five-minute lifecycle controls for its identified SDK.
 

@@ -30,6 +30,7 @@ game integration.
 - [Chrome oracle](../Tools/oracle/README.md), [input parity](INPUT_PARITY.md),
   [sanitizers](SANITIZERS.md) and [release checks](RELEASE.md).
 - [Latest integration audit](verification/deep-cleanup-20261208.md),
+  [whole-tree audit](verification/full-audit-20261227.md),
   [technical-debt audit](verification/tech-debt-20261101.md),
   [current host-engine memory controls](verification/host-engine-memory-20261101.md) and
   [performance measurements](RUNTIME_PERFORMANCE.md). Results apply to their

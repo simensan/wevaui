@@ -12,8 +12,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and lengths in different units animate smoothly, as in a browser. They used to
   switch halfway, so a page that relied on the switch now moves. `visibility`
   stays visible until a transition to `hidden` ends.
+- Overlapping elements follow stacking contexts, as in a browser. A positioned
+  child rises out of a plain wrapper, `z-index: -1` goes behind a wrapper that is
+  not a stacking context (`isolation: isolate` keeps it in front), and an element
+  with an opacity, transform or filter draws above later siblings that have none.
+- `var()` in a custom property is replaced on the element that declares it. With
+  `:root { --btn: var(--accent) }`, a different `--accent` further down no longer
+  changes `--btn` there; declare `--btn` there as well.
+- Percentage heights need a parent with a definite height, and `top` and `bottom`
+  in percent take the parent's height. Percentage and `calc()` minimums and
+  maximums work. Percentage paddings and gaps no longer widen a box that is sized
+  by its contents, such as a tooltip.
+- Absolute and fixed boxes are sized by their containing block, and one inside
+  text no longer breaks the line. Flex items stop at their `max-width`, shrink no
+  further than their contents, and auto margins centre them on both axes.
+- Selectors try every ancestor and sibling their combinators reach, nested
+  `@layer` blocks and important custom properties follow the cascade, and
+  pseudo-elements run through it like elements do.
+- `@keyframes` ease each interval by itself, and a transition may name a shorthand.
+- HTML with mistakes loads as a browser loads it, with a diagnostic, where it used
+  to be refused. A `<style>` applies for as long as it is in the document.
+- At most 640 open elements, 10,000 columns, 100 scans in a JPEG and 512 MiB in an
+  image file are accepted.
 
 ### Fixed
+- Pages with many nested flex, grid or table containers, huge grid line numbers or
+  dash counts load at once instead of hanging or running out of memory.
+- Images follow `min-width`, `max-width`, `min-height`, `max-height` and
+  `aspect-ratio` everywhere and keep their proportions, so `max-width: 100%`
+  shrinks one in a paragraph too. `margin: auto` centres them, and an image or a
+  form control with `display: inline` no longer disappears.
+- A box with an `aspect-ratio` grows when its contents are taller, and in a
+  stretched flex row it is as wide as the height of the row makes it.
+- `top` or `bottom` alone, in percent, moves a box inside a stretched one.
+- Cut labels with inline elements inside, and clamped text, end with an ellipsis.
+- A color filter applies once, to everything the element paints; gradients to a
+  corner take the right angle; images and hard gradient edges stay sharp on
+  elements wider than 1024 pixels; blurred text shadows use less memory.
+- What `clip-path` or a turned overflow box cuts away is neither drawn nor clicked.
+- Text with `background-clip: text` shows the background of the element that asks
+  for it, and `text-decoration: line-through` is drawn over the letters.
+- `repeat(auto-fill, ...)` leaves room for the tracks beside it, and baselines of
+  vertical text line up.
+- A list without `data-key` keeps its rows, and what was typed in them, when it
+  grows or shrinks.
 - A fading element that is only a shape and its glow no longer costs a surface the
   size of the page.
 - The `border-image` shorthand works, with URLs and gradients, and `border` resets
