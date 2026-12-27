@@ -533,6 +533,7 @@
     X(test_hostile_nested_intrinsic_layout) \
     X(test_hostile_paint_pattern_counts) \
     X(test_hostile_gradient_stops) \
+    X(test_hostile_text_shadow_textures) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
     X(test_opaque_gradient_raster_equivalence) \

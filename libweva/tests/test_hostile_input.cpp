@@ -310,6 +310,28 @@ void test_hostile_paint_pattern_counts() {
     CHECK(dotted.vertices > plain.vertices + 4 * 20);
 }
 
+// The blur of a text shadow set the size of its texture, 61 MB for a run with
+// a 1300px blur, and every line of every shadow has its own.
+void test_hostile_text_shadow_textures() {
+    const auto bytes = [](const std::string& shadow, const std::string& html) {
+        weva_document_t d = load("p{margin:0;font:16px/20px monospace;text-shadow:" + shadow + "}", html);
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        size_t count = 0, total = 0;
+        const weva_texture* textures = weva_document_textures(d, &count);
+        for (size_t i = 0; i < count; ++i) total += static_cast<size_t>(textures[i].width) * textures[i].height * 4;
+        weva_document_destroy(d);
+        return total;
+    };
+    std::string lines;
+    for (int i = 0; i < 20; ++i) lines += "<p>line " + std::to_string(i) + "</p>";
+    const size_t plain = bytes("none", lines);
+    for (const char* blur : {"200px", "600px", "1300px", "1e9px"}) {
+        CHECK(bytes(std::string("0 0 ") + blur + " red", lines) < plain + (size_t{8} << 20));
+    }
+    // An ordinary glow still has a texel per pixel, 24px of blur around it.
+    CHECK(bytes("0 0 16px red", "<p>glow</p>") > plain + 75 * 60 * 4);
+}
+
 // Every sample of a gradient searched its stops one by one, which took ten
 // seconds here and minutes on a box the size of a page.
 void test_hostile_gradient_stops() {

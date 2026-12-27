@@ -3160,14 +3160,12 @@ std::vector<BackgroundLayer> layers_of(const Box& b, const PaintContext& paint) 
 // So the run is composited into its own buffer from the glyph atlas, blurred
 // with the same blur_rgba() that `filter: blur()` uses, and drawn as ONE
 // textured quad. Better and cheaper: one draw instead of twenty-five.
-//
-// Returns false when the run has no ink to blur, and the caller falls back.
-bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_y,
+void paint_blurred_text_shadow(std::string_view text, double x, double baseline_y,
                                double font_size, double letter_spacing, const FaceHandle& face,
                                const TextShadow& sh, const PaintContext& paint, double opacity,
                                const Transform2D* xf, const ClipNode* clip,
                                const ColorFilter* filter) {
-    if (!paint.font || !paint.atlas || !paint.backend || text.empty()) return false;
+    if (!paint.font || !paint.atlas || !paint.backend || text.empty()) return;
 
     // The blurred image depends on the run and the shadow, not on where the
     // run sits, so a glow that has not changed is blurred once. Neon-style
@@ -3185,7 +3183,6 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
 
     std::vector<ShapedGlyph> glyphs;
     paint.font->shape(face, text, font_size, &glyphs);
-    if (glyphs.empty()) return false;
 
     // Where the run's ink actually is, so the buffer is the run's size rather
     // than the page's.
@@ -3206,81 +3203,88 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
         }
         pen += g.x_advance + letter_spacing;
     }
-    if (placed.empty()) return false;
+    if (placed.empty()) return;
 
     const double sigma = sh.blur * 0.5;
-    const int pad = std::max(1, static_cast<int>(std::ceil(sigma * 3.0)));
-    const int w = static_cast<int>(std::ceil(hi_x - lo_x)) + 2 * pad;
-    const int h = static_cast<int>(std::ceil(hi_y - lo_y)) + 2 * pad;
-    // A run wider than the atlas is not worth a buffer this size; the caller's
-    // fallback is wrong but bounded, which is better than a huge allocation.
-    if (w <= 0 || h <= 0 || static_cast<long long>(w) * h > 16LL * 1024 * 1024) return false;
+    const double ink_w = hi_x - lo_x, ink_h = hi_y - lo_y;
+    // The most a blur this wide can leave of the ink. Below half a level the
+    // shadow has spread until nothing of it shows.
+    const double peak = std::min(1.0, ink_w * ink_h / (2 * 3.14159265358979323846 * sigma * sigma));
+    if (peak * 255 < 0.5) return;
+    // One texel per pixel, until neighbours would differ by less than a level:
+    // the steepest slope of a Gaussian is 0.6 of its peak per sigma. The page
+    // chooses the blur, so its texture must not grow with it. The longest
+    // side is the atlas's own limit.
+    const double scale = std::min({1.0, std::max(8.0, 0.6 * 255 * peak) / sigma,
+                                   2048 / (std::max(ink_w, ink_h) + 6 * sigma)});
+    const int pad = std::max(1, static_cast<int>(std::ceil(sigma * scale * 3.0)));
+    const int w = static_cast<int>(std::ceil(ink_w * scale)) + 2 * pad;
+    const int h = static_cast<int>(std::ceil(ink_h * scale)) + 2 * pad;
 
-    TextureHandle cached;
-    if (!key.empty()) cached = paint.texture_cache->get(key);
-    if (cached) {
-        const Rect area(x + sh.x + lo_x - pad, baseline_y + sh.y + lo_y - pad, w, h);
+    const auto draw = [&](TextureHandle tex) {
+        const Rect area(x + sh.x + lo_x - pad / scale, baseline_y + sh.y + lo_y - pad / scale, w / scale,
+                        h / scale);
         Mesh mesh;
         tessellate_rect(area, LinearColor::white(), &mesh, false);
         for (Vertex& v : mesh.vertices) {
             v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                            static_cast<float>((v.position.y - area.y) / area.height)};
         }
-        draw_mesh(std::move(mesh), paint.backend, cached, opacity, xf, clip, nullptr);
-        return true;
-    }
+        draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
+    };
+    TextureHandle cached;
+    if (!key.empty()) cached = paint.texture_cache->get(key);
+    if (cached) return draw(cached);
 
-    std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4, 0);
+    // Coverage first: on a coarser grid several atlas texels share one here.
+    std::vector<float> coverage(static_cast<size_t>(w) * h, 0.0f);
     const std::vector<uint8_t>& atlas = paint.atlas->pixels();
     const int aw = paint.atlas->width();
     const LinearColor col = filter ? filter_color(sh.color, *filter) : sh.color;
     // Texels are sRGB; the resolved colour is linear.
     const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(linear_to_srgb_f(v) * 255.0f)); };
-    // Straight alpha, which is what blur_rgba expects; the shadow's colour is
-    // flat and only its coverage varies.
-    const uint8_t cr = byte(col.r), cg = byte(col.g), cb = byte(col.b);
     for (const Placed& p : placed) {
+        const long px = std::lround(p.gx - lo_x), py = std::lround(p.gy - lo_y);
         for (int gy = 0; gy < p.slot->height; ++gy) {
-            const int dy = static_cast<int>(std::lround(p.gy - lo_y)) + pad + gy;
+            const int dy = static_cast<int>((py + gy) * scale) + pad;
             if (dy < 0 || dy >= h) continue;
             for (int gx = 0; gx < p.slot->width; ++gx) {
-                const int dx = static_cast<int>(std::lround(p.gx - lo_x)) + pad + gx;
+                const int dx = static_cast<int>((px + gx) * scale) + pad;
                 if (dx < 0 || dx >= w) continue;
                 const size_t src = (static_cast<size_t>(p.slot->y + gy) * aw + p.slot->x + gx) * 4;
                 if (src + 3 >= atlas.size()) continue;
-                const uint8_t cov = atlas[src + 3];
-                if (cov == 0) continue;
-                uint8_t* d = rgba.data() + (static_cast<size_t>(dy) * w + dx) * 4;
+                const float cov = atlas[src + 3];
+                float& d = coverage[static_cast<size_t>(dy) * w + dx];
                 // Overlapping glyphs keep the strongest coverage rather than
                 // summing, or a kerned pair darkens where it overlaps.
-                const uint8_t a = static_cast<uint8_t>(cov * col.a);
-                if (a <= d[3]) continue;
-                d[0] = cr;
-                d[1] = cg;
-                d[2] = cb;
-                d[3] = a;
+                d = scale < 1 ? d + cov * static_cast<float>(scale * scale) : std::max(d, cov);
             }
         }
+    }
+    // Straight alpha, which is what blur_rgba expects; the shadow's colour is
+    // flat and only its coverage varies.
+    const uint8_t cr = byte(col.r), cg = byte(col.g), cb = byte(col.b);
+    std::vector<uint8_t> rgba(coverage.size() * 4, 0);
+    for (size_t i = 0; i < coverage.size(); ++i) {
+        const uint8_t a = static_cast<uint8_t>(std::min(255.0f, coverage[i]) * col.a);
+        if (a == 0) continue;
+        uint8_t* d = rgba.data() + i * 4;
+        d[0] = cr;
+        d[1] = cg;
+        d[2] = cb;
+        d[3] = a;
     }
     // The stamping above reads the atlas, which later text may grow, so only
     // the blur waits for the pass's other rasters.
     // Not shared: the glyphs come from this document's atlas and fonts.
     const TextureHandle tex = make_texture(paint, w, h, "text", blur_cost(w, h, 1), std::string(),
-                                           [rgba = std::move(rgba), w, h, sigma](std::vector<uint8_t>* out) mutable {
+                                           [rgba = std::move(rgba), w, h, sigma = sigma * scale](std::vector<uint8_t>* out) mutable {
         blur_flat_rgba(&rgba, w, h, sigma);
         *out = std::move(rgba);
     });
     if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
     else if (paint.owned_textures) paint.owned_textures->push_back(tex);
-    const Rect area(x + sh.x + lo_x - pad, baseline_y + sh.y + lo_y - pad, w, h);
-    Mesh mesh;
-    tessellate_rect(area, LinearColor::white(), &mesh, false);
-    for (Vertex& v : mesh.vertices) {
-        v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
-                       static_cast<float>((v.position.y - area.y) / area.height)};
-    }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
-    return true;
+    draw(tex);
 }
 
 // How wide `text` is when laid out the way `run` was. Used for both ends of a
@@ -4141,7 +4145,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
                 continue;
             }
-            // The stack of copies, as the horizontal fallback below draws it.
+            // A 5x5 Gaussian kernel of glyph copies: each copy's alpha is its
+            // share of the remaining coverage, so the centre sums to the
+            // shadow's own alpha rather than saturating.
             const double sigma = sh.blur * 0.5;
             double weights[5][5];
             double total = 0;
@@ -4185,10 +4191,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const LinearColor text_color = resolve_color(b.style, "color");
         const FaceHandle run_face = face_for_run(b, ctx, paint);
         // text-shadow first, under the glyphs: the offset run in the shadow
-        // colour. A blur is a 5x5 Gaussian kernel of glyph copies, sigma =
-        // blur / 2, weights normalised so the stack's coverage approaches
-        // the shadow's alpha at the centre — no blur pass exists in the
-        // canvas, and text is cheap to draw 25 times.
+        // colour, blurred with sigma = blur / 2.
         for (const TextShadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
             if (sh.blur <= 0) {
                 Mesh shadow;
@@ -4197,37 +4200,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
                 continue;
             }
-            if (paint_blurred_text_shadow(b.text, x, baseline, b.font_size, spacing, run_face, sh,
-                                          paint, state.opacity, xf, state.clip.get(),
-                                          state.filter.get())) {
-                continue;
-            }
-            // Fallback for a run with no ink to blur, or one too large to
-            // buffer: the old stack of copies, which is a poor blur but never
-            // nothing.
-            const double sigma = sh.blur * 0.5;
-            double weights[5][5];
-            double total = 0;
-            for (int i = -2; i <= 2; ++i) {
-                for (int j = -2; j <= 2; ++j) {
-                    weights[i + 2][j + 2] = std::exp(-(i * i + j * j) / 2.0);
-                    total += weights[i + 2][j + 2];
-                }
-            }
-            for (int i = -2; i <= 2; ++i) {
-                for (int j = -2; j <= 2; ++j) {
-                    LinearColor c = sh.color;
-                    // Source-over of the stack: each copy's alpha is its share
-                    // of the remaining coverage, so the centre sums to the
-                    // shadow's own alpha rather than saturating.
-                    c.a = static_cast<float>(sh.color.a * weights[i + 2][j + 2] / total * 1.6);
-                    if (c.a > 1) c.a = 1;
-                    Mesh shadow;
-                    build_text_geometry(b.text, x + sh.x + i * sigma, baseline + sh.y + j * sigma,
-                                        b.font_size, c, paint, &shadow, spacing, &run_face, xf);
-                    draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
-                }
-            }
+            paint_blurred_text_shadow(b.text, x, baseline, b.font_size, spacing, run_face, sh, paint,
+                                      state.opacity, xf, state.clip.get(), state.filter.get());
         }
         Mesh text;
         std::vector<uint32_t> color_quads;
