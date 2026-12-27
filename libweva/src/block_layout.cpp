@@ -194,7 +194,7 @@ double bounded_height(const Box& box, const BoxModelMemo::HeightEntry& heights, 
 // border is 383.33 tall under content-box and 384 under border-box.
 std::optional<double> height_from_style(const Box& box, const BoxModelMemo::HeightEntry& heights) {
     const double frame = vertical_frame(box);
-    if (heights.height.kind == LengthKind::Length)
+    if (heights.height.kind == LengthKind::Length && !box.height_ignored)
         return bounded_height(box, heights, heights.height.pixels + (heights.border_box ? 0 : frame));
     if (!heights.has_ratio || heights.ratio <= 0 || box.width <= 0) return std::nullopt;
     if (heights.border_box) return bounded_height(box, heights, box.width / heights.ratio);
@@ -275,7 +275,7 @@ void stamp_definite_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, do
     Box& box = (*tree)[id];
     BoxModelMemo::HeightEntry uncached;
     const auto& heights = resolved_heights(tree, id, ctx, font_size, &uncached);
-    box.definite_height = heights.height.kind == LengthKind::Length;
+    box.definite_height = heights.height.kind == LengthKind::Length && !box.height_ignored;
     if (box.definite_height) box.height = *height_from_style(box, heights);
 }
 
@@ -1562,6 +1562,18 @@ void BlockLayout::relayout_at_size(BoxId id, double width, double height, bool d
     (*tree_)[id].definite_height = definite;
     relayout_content_at(id, width, fs, parent_style);
     (*tree_)[id].height = height;
+}
+
+double BlockLayout::measure_auto_height(BoxId id) {
+    const double width = (*tree_)[id].width;
+    (*tree_)[id].height_ignored = true;
+    (*tree_)[id].cross_size_imposed = (*tree_)[id].definite_height = false;
+    relayout_at(id, width);
+    const double height = (*tree_)[id].height;
+    (*tree_)[id].height_ignored = false;
+    (*tree_)[id].cross_size_imposed = true;   // so that the authored height is taken up again
+    relayout_at(id, width);
+    return height;
 }
 
 void BlockLayout::relayout_content_at(BoxId id, double width, double font_size,

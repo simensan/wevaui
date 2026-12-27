@@ -308,6 +308,31 @@ void test_column_items_that_fit_their_content() {
                 {{"a", 0, 0, 130, 20}, {"b", 60, 20, 80, 40}});
 }
 
+// The automatic minimum of a flex item: its contents, capped by a size and a
+// maximum of its own.
+void test_automatic_minimum_of_flex_items() {
+    check_boxes("max-width", "<div style='display:flex;width:400px'><div id=a style='flex:1;max-width:100px;"
+                "white-space:nowrap'>aaaa bbbb cccc dddd</div><div id=b style='flex:1'>x</div></div>",
+                {{"a", 0, 0, 100, 20}, {"b", 100, 0, 300, 20}});
+    const std::string column = "<div style='display:flex;flex-direction:column;height:100px;width:200px'>";
+    check_boxes("set heights", column + "<div id=a style='height:80px'><i style='height:70px'></i></div>"
+                "<div id=b style='height:80px'><i style='height:70px'></i></div></div>",
+                {{"a", 0, 0, 200, 70}, {"b", 0, 70, 200, 70}});
+    check_boxes("contents taller than the height", column + "<div id=a style='height:60px'><i style='height:90px'></i>"
+                "</div><div id=b style='height:60px;overflow:hidden'><i style='height:90px'></i></div>"
+                "<div id=c style='height:60px;min-height:0'><i style='height:90px'></i></div></div>",
+                {{"a", 0, 0, 200, 60}, {"b", 0, 60, 200, 20}, {"c", 0, 80, 200, 20}});
+    // A percentage of the height that is being decided is no content.
+    check_boxes("percentage inside", column + "<div id=a style='height:80px'><div id=b style='height:50%'></div></div>"
+                "<div id=c style='height:80px;display:flex;flex-direction:column'><i style='height:60px;flex:none'></i>"
+                "<div style='flex:1'></div></div></div>", {{"a", 0, 0, 200, 40}, {"b", 0, 0, 200, 20}, {"c", 0, 40, 200, 60}});
+    check_boxes("kept height", "<div style='display:flex;flex-direction:column;max-height:100px;width:200px'>"
+                "<div id=a style='height:60px'><div id=b style='height:50%'></div><i style='height:70px'></i></div>"
+                "<div id=c style='height:80px'></div></div>", {{"a", 0, 0, 200, 60}, {"b", 0, 0, 200, 30}, {"c", 0, 60, 200, 40}});
+    check_boxes("a basis below the height", column + "<div id=a style='flex:0 0 0px;height:50px'><i style='height:30px'></i>"
+                "</div></div>", {{"a", 0, 0, 200, 30}});
+}
+
 // An inline box has a fragment on every line that a box inside it reaches.
 void test_nested_inline_boxes_over_lines() {
     check_boxes("three lines", "<div style='width:60px'>aa <a id=a>bbbb <b id=b>cccc dddd eeee</b></a> <b id=c>f</b></div>",

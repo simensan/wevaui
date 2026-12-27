@@ -115,6 +115,9 @@ struct Item {
     bool auto_margin_end = false;
     bool auto_cross_margin = false;
     std::string_view align;   // the used align-self
+    // An automatic minimum that is still to be measured: the contents of a
+    // column item with a height of its own, which caps it.
+    bool measure_minimum = false;
     bool deferred_layout = false;
 };
 
@@ -317,6 +320,15 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         iequals(get(style, kId_flex_wrap), "nowrap") &&
         resolve_length(style, kId_width, ctx, font_size, std::nullopt).kind == LengthKind::Length;
     const std::string_view align_items = get(style, kId_align_items);
+    // Not until something would shrink such an item below its height, because
+    // it takes a layout of its own.
+    const auto measure_minimum = [&](Item& it) {
+        it.measure_minimum = false;
+        const double content = block->measure_auto_height(it.box);
+        (*tree)[it.box].parent_layout_input.content_height = content;
+        it.min_main = std::min(content, (*tree)[it.box].height);
+        if (it.max_main >= 0) it.min_main = std::min(it.min_main, it.max_main);
+    };
     for (Item& it : items) {
         // Laid out once at the container's inner width so its natural sizes and
         // box model are resolved; the main size is corrected below.
@@ -447,6 +459,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
                    : b.padding_left + b.padding_right + b.border_left + b.border_right;
         it.main_frame = main_frame;
         const double minmax_frame = is_border_box(is) ? 0 : main_frame;
+        bool automatic_minimum = false;
         const double min_i = row_intrinsic(get(is, kId_min_width));
         if (min_i >= 0) {
             it.min_main = std::max(it.min_main, min_i);
@@ -469,10 +482,12 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             const bool scroll_container =
                 (!oy.empty() && !iequals(oy, "visible") && !iequals(oy, "clip")) ||
                 (!ox.empty() && !iequals(ox, "visible") && !iequals(ox, "clip"));
-            // Only an AUTO height is its content: an explicit `height: 80px` on
-            // an empty item has a content size of zero and shrinks freely.
-            const bool auto_main = size_raw.empty() || iequals(size_raw, "auto");
-            if (!scroll_container && auto_main) it.min_main = std::max(it.min_main, b.height);
+            // An explicit `height: 80px` caps that; on an empty item the
+            // minimum is zero.
+            automatic_minimum = !scroll_container;
+            if (automatic_minimum && !b.definite_height) it.min_main = std::max(it.min_main, b.height);
+            it.measure_minimum = automatic_minimum && b.definite_height &&
+                                 (b.first_child != kNoBox || b.retained_from != kNoBox);
         } else if (!column && (min_r.kind == LengthKind::Auto || get(is, kId_min_width).empty())) {
             // The row counterpart: a row item's automatic minimum is its
             // min-content WIDTH — the widest word, atom or fixed-width child
@@ -484,7 +499,8 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             const bool scroll_container =
                 (!oy.empty() && !iequals(oy, "visible") && !iequals(oy, "clip")) ||
                 (!ox.empty() && !iequals(ox, "visible") && !iequals(ox, "clip"));
-            if (!scroll_container) {
+            automatic_minimum = !scroll_container;
+            if (automatic_minimum) {
                 const double frame =
                     b.padding_left + b.padding_right + b.border_left + b.border_right;
                 double minimum=b.parent_layout_input.min_content + frame;
@@ -507,7 +523,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         } else if (max_r.kind == LengthKind::Length) {
             it.max_main = std::max(0.0, max_r.pixels) + minmax_frame;
         }
-
+        if (automatic_minimum && it.max_main >= 0) it.min_main = std::min(it.min_main, it.max_main);
 
         it.base = std::max(main_frame, base);
         it.hypothetical = it.base;
@@ -524,6 +540,10 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             resolve_length(is, kId_width, ctx, b.font_size, main_basis).kind == LengthKind::Length &&
             b.parent_layout_input.available_width >= 0 &&
             b.parent_layout_input.width == it.base && it.min_main <= it.base && it.max_main < 0;
+        if (it.measure_minimum && it.base < b.height) {
+            measure_minimum(it);
+            it.main = it.hypothetical = std::max(it.hypothetical, it.min_main);
+        }
     }
 
     // ---- Flex lines (§9.3) --------------------------------------------------
@@ -583,6 +603,10 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         }
         if (!definite_main || std::fabs(available_main - line_used) <= 1e-9) return;
         const bool growing = available_main > line_used;
+        if (!growing) {
+            for (size_t i = ln.begin; i < ln.end; ++i)
+                if (items[i].measure_minimum && items[i].shrink > 0) measure_minimum(items[i]);
+        }
         // An item that cannot flex in the needed direction is frozen up front.
         for (size_t i = ln.begin; i < ln.end; ++i) {
             Item& it = items[i];

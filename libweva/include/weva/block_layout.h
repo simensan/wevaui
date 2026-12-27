@@ -232,6 +232,9 @@ public:
     // may resolve against it: not for an item of an auto-height column.
     void relayout_at_size(BoxId id, double width, double height, bool definite = true);
 
+    // The height the box would have if its own were auto. Costs two layouts.
+    double measure_auto_height(BoxId id);
+
     // CSS 2.1 §10.3.5. Used by floats, inline-block atoms and grid items that
     // are not stretched, all of which hug their content rather than filling
     // their containing block. Returns the box's font size. An out-of-flow box

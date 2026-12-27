@@ -315,7 +315,7 @@ public:
         const Box& cached = source_[b.retained_from];
         const bool ordinary_subtree = cached.display != DisplayKind::Grid;
         const ComputedStyle* parent_style = b.parent == kNoBox ? nullptr : (*tree)[b.parent].style;
-        if (b.width == cached.width && !b.cross_size_imposed &&
+        if (b.width == cached.width && !b.cross_size_imposed && !b.height_ignored &&
             !cached.cross_size_imposed &&
             font_size_px(b.style, parent_style, ctx_) == font_sizes_[b.retained_from] &&
             (!ordinary_subtree ||

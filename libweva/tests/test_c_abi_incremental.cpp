@@ -3593,6 +3593,22 @@ void test_abi_incremental_vertical_grid_item() {
         {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
 }
 
+// Contents that decide how far a column item with a height of its own shrinks.
+void test_abi_incremental_automatic_minimum() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* item : {"height:80px", "height:80px;max-height:60px", "height:50%", "height:80px;overflow:hidden",
+                             "height:60px;flex:0 1 10px"}) {
+        const std::string html = std::string("<div id=w><div id=a style='") + item + "'><p id=t style='height:80px'>a</p>"
+            "<p style='height:20%'></p></div><div id=b style='" + item + "'><p id=u style='height:30px'>a</p></div></div>" + rest;
+        check_steps_match_fresh(item, html.c_str(),
+            "p{margin:0;background:#345}#w{display:flex;flex-direction:column;width:200px;height:110px}#a,#b{background:#123}",
+            {{"#t", "style", "height:50px"}, {"#u", "style", "height:75px"}, {"#t", "style", "height:10px"},
+             {"#t", "style", "height:95px"}, {"#u", nullptr, "aaaa aaaa aaaa aaaa aaaa"}, {"#w", "style", "height:300px"},
+             {"#t", "style", "height:60px"}, {"#w", "style", ""}});
+    }
+}
+
 // Auto margins around something whose size changes, or whose container's does.
 void test_abi_incremental_auto_margins() {
     const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
