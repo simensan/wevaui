@@ -59,7 +59,7 @@ void test_variables() {
     res("var(--ink) var(--missing)", s, &ok);
     CHECK(!ok);
 
-    // ---- an empty custom property is treated as unset, so the fallback wins
+    // ---- empty text stands for an unset property (an empty value is a space)
     CHECK(res("var(--empty, fallback)", s, &ok) == "fallback" && ok);
 
     // ---- a malformed first argument is invalid; fallback still honoured
