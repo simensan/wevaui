@@ -228,13 +228,16 @@ int expand_repeat(Element& tmpl, const BindingResolver& resolver, BindingTemplat
     // every time a number next to it changed.
     std::vector<std::string> keys;
     keys.reserve(static_cast<size_t>(n));
-    bool explicit_keys = !key_field.empty();
+    // Without a key field a row is its position: a list that grows or shrinks
+    // keeps the rows before the change. A field only some items carry
+    // identifies nothing.
+    bool identified = true;
     for (int i = 0; i < n; ++i) {
         const std::string item = list + "." + std::to_string(i);
         std::string key;
         if (key_field.empty() || !resolver.resolve(item + "." + key_field, &key)) {
             key = std::to_string(i);
-            explicit_keys = false;
+            identified = key_field.empty();
         }
         keys.push_back(key);
     }
@@ -301,7 +304,7 @@ int expand_repeat(Element& tmpl, const BindingResolver& resolver, BindingTemplat
         return made;
     };
     bool reconciled = false;
-    if (!same && previous && explicit_keys && previous->size() == rows.size()) {
+    if (!same && previous && identified && previous->size() == rows.size()) {
         std::map<std::string, Element*> keyed;
         std::map<std::string, bool> incoming;
         bool unique = true;
@@ -334,14 +337,16 @@ int expand_repeat(Element& tmpl, const BindingResolver& resolver, BindingTemplat
             }
             // The nodes may already follow the template. Walking forward and
             // using the next sibling avoids detach/reinsert for unchanged rows.
-            Node* after = &tmpl;
+            const Node* after = &tmpl;
+            size_t at = 0;
             for (Element* row : rows) {
-                Node* next = nullptr;
                 const auto& children = parent->children();
-                for (size_t j = 0; j + 1 < children.size(); ++j)
-                    if (children[j].get() == after) { next = children[j + 1].get(); break; }
+                if (at >= children.size() || children[at].get() != after)
+                    for (at = 0; at < children.size() && children[at].get() != after;) ++at;
+                Node* next = at + 1 < children.size() ? children[at + 1].get() : nullptr;
                 if (next != row) { parent->insert_before(row, next); ++changed; }
                 after = row;
+                ++at;
             }
             *previous = keys;
             reconciled = true;

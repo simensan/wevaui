@@ -838,3 +838,47 @@ void test_abi_binding_value_changes_during_read() {
         }
     }
 }
+
+// A list without data-key grows and shrinks at its end. The rows before the
+// change are the same elements, with their focus and what was typed in them.
+void test_abi_unkeyed_list_keeps_its_rows() {
+    Doc doc("", "<div id=list><p>head</p><template data-each='Items as it'>"
+                "<div class=row><input value='{{it.Name}}'></div></template></div>");
+    const auto fill = [&](int n, int from) {
+        doc.data.lists["Items"] = n;
+        for (int i = 0; i < n; ++i) doc.data.values["Items." + std::to_string(i) + ".Name"] = "n" + std::to_string(from + i);
+        doc.refresh();
+        weva_document_update(doc.d, 0);
+    };
+    const auto rows = [&] {
+        std::vector<weva_element_t> found(16);
+        found.resize(weva_document_query_all(doc.d, "#list > .row > input", found.data(), found.size()));
+        return found;
+    };
+    const auto value = [&](weva_element_t e) {
+        char text[32] = {};
+        weva_element_value(doc.d, e, text, sizeof text);
+        return std::string(text);
+    };
+    fill(3, 0);
+    const auto three = rows();
+    CHECK(three.size() == 3);
+    weva_document_set_focus(doc.d, three[1]);
+    weva_document_text_input(doc.d, "typed");
+    fill(4, 0);
+    const auto four = rows();
+    CHECK(four.size() == 4 && std::equal(three.begin(), three.end(), four.begin()));
+    CHECK(weva_document_focus(doc.d) == three[1]);
+    CHECK(value(three[1]).find("typed") != std::string::npos);
+    CHECK(value(four[3]) == "n3");
+    // Shrinking drops the last ones; the values follow the data by position.
+    fill(2, 5);
+    const auto two = rows();
+    CHECK(two.size() == 2 && two[0] == three[0] && two[1] == three[1]);
+    CHECK(value(two[0]) == "n5");
+    CHECK(weva_document_focus(doc.d) == three[1]);
+    fill(0, 0);
+    CHECK(rows().empty());
+    fill(2, 0);
+    CHECK(rows().size() == 2 && value(rows()[1]) == "n1");
+}

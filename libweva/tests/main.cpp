@@ -449,6 +449,7 @@
     X(test_abi_text_decoration_styles) \
     X(test_abi_text_decoration_shorthand_paints) \
     X(test_abi_row_identity) \
+    X(test_abi_unkeyed_list_keeps_its_rows) \
     X(test_binding_prepared_rows) \
     X(test_abi_selection_replaces) \
     X(test_abi_selection_is_drawn) \

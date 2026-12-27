@@ -132,8 +132,9 @@ public sealed class ShopController : IBindingVersion {
 
 `data-each="<items> as <alias>"` reads any `IList` (a `List<T>`, an array)
 and clones the template body once per item. `data-key` gives each clone a
-stable identity so reorders refill existing rows instead of rebuilding the
-container. Inside the template, `{{ stage.Name }}` resolves against the item,
+stable identity so reorders move existing rows instead of refilling them.
+Without it a row is its position: a list that grows or shrinks keeps the rows
+before the change, and the values shift through them. Inside the template, `{{ stage.Name }}` resolves against the item,
 parent controller bindings still resolve normally, and `$index` is the
 zero-based item index. A handler on a row can ask which row it sits in:
 `doc.Query("#" + id).RowIndex` / `.RowKey` (§6).
