@@ -18,6 +18,10 @@
 // so UIBatchedRendererFeature asks URP for an intermediate texture on any
 // frame with a backdrop draw (the same test checks that it got one).
 // Offscreen (an explicit _WevaNativeFlip) nothing is inverted.
+//
+// _WevaNativeViewport is the document's size, as in NativeMesh;
+// _WevaNativeTarget is the bound target's, (width, height, 1/width, 1/height).
+// Under a render scale they differ, and SV_POSITION counts target pixels.
 Shader "Hidden/Weva/NativeBackdrop" {
     Properties {
         _WevaBackdropSigma ("Sigma", Float) = 0
@@ -42,6 +46,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
             TEXTURE2D(_WevaBackdropCopy);
             SAMPLER(sampler_WevaBackdropCopy);
             float4 _WevaNativeViewport;
+            float4 _WevaNativeTarget;
             int _WevaNativeFlip;
             int _WevaNativeGamma;
             float _WevaBackdropSigma;
@@ -67,7 +72,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
             }
 
             float4 frag(Varyings IN) : SV_Target {
-                float2 uv = IN.positionCS.xy * _WevaNativeViewport.zw;
+                float2 uv = IN.positionCS.xy * _WevaNativeTarget.zw;
                 if (_WevaNativeFlip == 0 && _ProjectionParams.x > 0) uv.y = 1.0 - uv.y;
                 float4 sampled;
                 float sigma = _WevaBackdropSigma;
@@ -116,7 +121,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
 
             TEXTURE2D(_WevaBackdropSource);
             SAMPLER(sampler_WevaBackdropSource);
-            float4 _WevaNativeViewport;
+            float4 _WevaNativeTarget;
 
             struct CopyVaryings {
                 float4 positionCS : SV_POSITION;
@@ -130,7 +135,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
             }
 
             float4 fragCopy(CopyVaryings IN) : SV_Target {
-                return SAMPLE_TEXTURE2D(_WevaBackdropSource, sampler_WevaBackdropSource, IN.positionCS.xy * _WevaNativeViewport.zw);
+                return SAMPLE_TEXTURE2D(_WevaBackdropSource, sampler_WevaBackdropSource, IN.positionCS.xy * _WevaNativeTarget.zw);
             }
             ENDHLSL
         }
@@ -144,7 +149,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             TEXTURE2D(_WevaBackdropSource);
             SAMPLER(sampler_WevaBackdropSource);
-            float4 _WevaNativeViewport;
+            float4 _WevaNativeTarget;
             float _WevaGroupOpacity;
             struct GroupVaryings { float4 positionCS : SV_POSITION; };
             GroupVaryings vertGroup(uint id : SV_VertexID) {
@@ -154,7 +159,7 @@ Shader "Hidden/Weva/NativeBackdrop" {
             }
             float4 fragGroup(GroupVaryings IN) : SV_Target {
                 return SAMPLE_TEXTURE2D(_WevaBackdropSource, sampler_WevaBackdropSource,
-                    IN.positionCS.xy * _WevaNativeViewport.zw) * _WevaGroupOpacity;
+                    IN.positionCS.xy * _WevaNativeTarget.zw) * _WevaGroupOpacity;
             }
             ENDHLSL
         }

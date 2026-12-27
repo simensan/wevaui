@@ -13,6 +13,7 @@ using System.Collections;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.TestTools;
 using Weva.Rendering;
 using Weva.Rendering.URP;
@@ -27,6 +28,7 @@ namespace Weva.Tests.Rendering {
         Camera cam;
         RenderTexture rt;
         Texture2D tex;
+        float projectRenderScale;
 
         [SetUp]
         public void SetUp() {
@@ -46,10 +48,12 @@ namespace Weva.Tests.Rendering {
             cam.backgroundColor = Color.black;
             rt = new RenderTexture(Width, Height, 24);
             tex = new Texture2D(Width, Height, TextureFormat.RGB24, false);
+            if (UrpFeatureStatus.UrpActive) projectRenderScale = UniversalRenderPipeline.asset.renderScale;
         }
 
         [TearDown]
         public void TearDown() {
+            if (UrpFeatureStatus.UrpActive) UniversalRenderPipeline.asset.renderScale = projectRenderScale;
             Object.Destroy(tex);
             Object.Destroy(rt);
             Object.Destroy(camGo);
@@ -243,10 +247,12 @@ namespace Weva.Tests.Rendering {
             yield return null;
         }
 
+        // URP draws into a target of renderScale times the camera's pixels.
         [UnityTest]
-        public IEnumerator Pass_IsolatesOpacityGroups_AndTheirBackdropRoots()
+        public IEnumerator Pass_IsolatesOpacityGroups_AndTheirBackdropRoots([Values(1f, 0.5f, 1.5f)] float renderScale)
         {
             Assume.That(UrpFeatureStatus.UrpActive, "the project renders with URP");
+            UniversalRenderPipeline.asset.renderScale = renderScale;
             var doc = NewDocument("doc-opacity-group",
                 "<body><div id=group><div id=a></div><div id=b></div><div id=glass></div></div></body>",
                 "html,body{margin:0;background:red}#group{position:absolute;inset:0;opacity:.5}" +
