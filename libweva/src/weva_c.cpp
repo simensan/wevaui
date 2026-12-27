@@ -3477,6 +3477,21 @@ weva_status weva_document_set_font_glyph_preparer(weva_document_t doc,
     return WEVA_OK;
 }
 
+uint64_t weva_document_glyph_texture(weva_document_t doc) {
+    return doc ? doc->atlas.uploaded().id : 0;
+}
+
+weva_status weva_document_set_font_subpixel_positions(weva_document_t doc, int enabled) {
+    if (!doc || !doc->host_font) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_font->positions_subpixel() == (enabled != 0)) return WEVA_OK;
+    doc->host_font->set_positions_subpixel(enabled != 0);
+    // Advances are the same, but every glyph is placed again.
+    doc->atlas.clear();
+    release_glyph_pictures(doc);
+    doc->pending = Invalidation::Boxes;
+    return WEVA_OK;
+}
+
 weva_status weva_document_register_font_family(weva_document_t doc, const char* family,
                                                uint64_t face) {
     if (!doc || !family || (face && !doc->host_font)) return WEVA_ERR_INVALID_ARGUMENT;

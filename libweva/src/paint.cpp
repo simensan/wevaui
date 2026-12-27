@@ -2710,6 +2710,58 @@ double text_raster_scale(const Transform2D* xf) {
     return scale;
 }
 
+// Above this a quarter of a pixel is lost beside the gaps between letters, and
+// four bitmaps of each glyph would crowd the atlas.
+constexpr double kSubpixelTextMax = 48;
+
+// How far into its line a run begins.
+double line_offset_of(const BoxTree& tree, const Box& run) {
+    return run.parent != kNoBox && tree[run.parent].kind == BoxKind::Line && !run.vertical_text ? run.x : 0;
+}
+
+// Walks a run's glyphs along the raster grid, in raster pixels from the start
+// of their line. The line itself starts on a whole pixel wherever it is drawn,
+// so the bitmaps it needs follow from its layout alone: the prepass, which does
+// not know where anything lands, asks for the same ones as paint, and text that
+// moves keeps them. A word is a run, so counting from the run instead would
+// leave the gaps between words uneven.
+//
+// The prepass and paint both walk with this. Adding the same numbers in another
+// order can put a glyph on the other side of a quarter, and a bitmap that the
+// prepass did not request is missing from the frame.
+class GlyphPen {
+public:
+    GlyphPen(FontInterface* font, double font_size, double scale, double start, double spacing)
+        : px_(font_size * scale), subpixel_(subpixel(font, px_)),
+          // The atlas rounds sizes to 1/64 pixel. So does this, for the same
+          // reason: the two compute the scale separately.
+          scale_(font_size > 0 ? std::round(px_ * 64) / 64 / font_size : scale), at_(start), spacing_(spacing) {}
+    static bool subpixel(const FontInterface* font, double px) {
+        return font->positions_subpixel() && px <= kSubpixelTextMax;
+    }
+    bool subpixel() const { return subpixel_; }
+    double px() const { return px_; }
+    // Returns the id of the bitmap and moves on. `origin` is where the glyph's
+    // bearing counts from: whole raster pixels with subpixel glyphs, and the
+    // page's own pixels without.
+    uint32_t next(const ShapedGlyph& g, double* origin = nullptr) {
+        double from = at_ + g.x_offset;
+        at_ += g.x_advance + spacing_;
+        uint32_t glyph = g.glyph;
+        if (subpixel_) {
+            const double quarters = std::clamp(std::floor(from * scale_ * 4 + 0.5), -1e9, 1e9);
+            from = std::floor(quarters / 4);
+            glyph = subpixel_glyph(glyph, static_cast<uint32_t>(std::max(0.0, quarters - from * 4)));
+        }
+        if (origin) *origin = from;
+        return glyph;
+    }
+private:
+    double px_;
+    bool subpixel_;
+    double scale_, at_, spacing_;
+};
+
 // Keep atlas insertion ordered and on its owner. Only an optional host cache
 // preparer sees batches, and only of the misses this prepass actually requests.
 class GlyphPreparation {
@@ -2788,12 +2840,18 @@ bool prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
         const FaceHandle face = face_for_run(b, ctx, paint);
         glyphs.clear();
         paint.font->shape(face, b.text, b.font_size, &glyphs);
+        const double spacing = paint.font->positions_subpixel()
+            ? letter_spacing_of(b.style, ctx, b.font_size) + b.justify_letter_spacing : 0;
+        GlyphPen pen(paint.font, b.font_size, b.vertical_text ? 1 : scale, line_offset_of(tree, b), spacing);
+        // Blurred shadows composite a separate logical-size coverage mask,
+        // counted from the run so that a repeated word can share it.
+        GlyphPen logical(paint.font, b.font_size, 1, 0, spacing);
+        const bool shadow = !b.vertical_text && (scale != 1 || logical.subpixel()) && b.style &&
+                            b.style->get(WEVA_PROP("text-shadow")) != "none" &&
+                            !b.style->get(WEVA_PROP("text-shadow")).empty();
         for (const ShapedGlyph& g : glyphs) {
-            pending.get(face, g.glyph, b.font_size * (b.vertical_text ? 1 : scale));
-            // Blurred shadows composite a separate logical-size coverage mask.
-            if (!b.vertical_text && scale != 1 && b.style && b.style->get(WEVA_PROP("text-shadow")) != "none" &&
-                !b.style->get(WEVA_PROP("text-shadow")).empty())
-                pending.get(face, g.glyph, b.font_size);
+            pending.get(face, pen.next(g), pen.px());
+            if (shadow) pending.get(face, logical.next(g), logical.px());
         }
     }
     // Control overlays draw text no box carries; their glyphs go into the
@@ -2806,7 +2864,8 @@ bool prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
         const FaceHandle face = face_for_run(b, ctx, paint);
         glyphs.clear();
         paint.font->shape(face, t.text, fs, &glyphs);
-        for (const ShapedGlyph& g : glyphs) pending.get(face, g.glyph, fs * scale);
+        GlyphPen pen(paint.font, fs, scale, 0, letter_spacing_of(b.style, ctx, fs));
+        for (const ShapedGlyph& g : glyphs) pending.get(face, pen.next(g), pen.px());
     }
     Extent shown;
     if (decorated && b.style && !around.transformed && clips_children(b.style)) {
@@ -2875,7 +2934,8 @@ void prepare_popup_glyphs(const BoxTree& tree, const LayoutContext& ctx,
             const auto text = popup_text_style(*option, b, fs, ctx, paint);
             const auto label = group ? std::string(option->get_attribute("label")) : option_label(*option);
             paint.font->shape(text.face, label, text.size, &glyphs);
-            for (const ShapedGlyph& g : glyphs) pending.get(text.face, g.glyph, text.size);
+            GlyphPen pen(paint.font, text.size, 1, 0, letter_spacing_of(text.style, ctx, text.size));
+            for (const ShapedGlyph& g : glyphs) pending.get(text.face, pen.next(g), pen.px());
         }
         return;
     }
@@ -3244,11 +3304,13 @@ void paint_blurred_text_shadow(std::string_view text, double x, double baseline_
     struct Placed { const GlyphSlot* slot; double gx, gy; };
     std::vector<Placed> placed;
     double lo_x = 1e300, lo_y = 1e300, hi_x = -1e300, hi_y = -1e300;
-    double pen = 0;
+    GlyphPen pen(paint.font, font_size, 1, 0, letter_spacing);
     for (const ShapedGlyph& g : glyphs) {
-        const GlyphSlot* slot = paint.atlas->get(paint.font, face, g.glyph, font_size);
+        double origin;
+        const uint32_t glyph = pen.next(g, &origin);
+        const GlyphSlot* slot = paint.atlas->get(paint.font, face, glyph, font_size);
         if (slot && slot->width > 0 && slot->height > 0) {
-            const double gx = pen + g.x_offset + slot->bearing_x;
+            const double gx = origin + slot->bearing_x;
             const double gy = -g.y_offset - slot->bearing_y;
             placed.push_back({slot, gx, gy});
             lo_x = std::min(lo_x, gx);
@@ -3256,7 +3318,6 @@ void paint_blurred_text_shadow(std::string_view text, double x, double baseline_
             hi_x = std::max(hi_x, gx + slot->width);
             hi_y = std::max(hi_y, gy + slot->height);
         }
-        pen += g.x_advance + letter_spacing;
     }
     if (placed.empty()) return;
 
@@ -4142,7 +4203,7 @@ WEVA_OUT_OF_LINE bool paint_own_box(const BoxTree& tree, BoxId id, const LayoutC
             if (sh.blur <= 0) {
                 Mesh shadow;
                 build_text_geometry(b.text, x + sh.x, baseline + sh.y, b.font_size, sh.color, paint,
-                                    &shadow, spacing, &run_face, xf);
+                                    &shadow, spacing, &run_face, xf, nullptr, line_offset_of(tree, b));
                 draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
                 continue;
             }
@@ -4152,7 +4213,7 @@ WEVA_OUT_OF_LINE bool paint_own_box(const BoxTree& tree, BoxId id, const LayoutC
         Mesh text;
         std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, x, baseline, b.font_size, text_color, paint, &text, spacing,
-                            &run_face, xf, &color_quads);
+                            &run_face, xf, &color_quads, line_offset_of(tree, b));
         // `background-clip: text`: the glyphs show the background of the
         // element that asks for it, which may be any ancestor. An inline one
         // is a fragment beside the run on its line, not a box around it.
@@ -4702,25 +4763,37 @@ void paint_box_decorations(const BoxTree& tree, BoxId id, const LayoutContext& c
 void build_text_geometry(std::string_view text, double x, double baseline_y, double font_size,
                          const LinearColor& color, const PaintContext& paint, Mesh* out,
                          double letter_spacing, const FaceHandle* face_override,
-                         const Transform2D* transform, std::vector<uint32_t>* color_quads) {
+                         const Transform2D* transform, std::vector<uint32_t>* color_quads,
+                         double line_offset) {
     ProfileScope prof(&g_paint_profile.text);
     if (!paint.font || !paint.atlas || text.empty()) return;
     const FaceHandle face = face_override ? *face_override : paint.face;
     std::vector<ShapedGlyph> glyphs;
     paint.font->shape(face, text, font_size, &glyphs);
     const double scale = text_raster_scale(transform);
+    // Counted from the start of the line, or without subpixel glyphs the run.
+    const bool subpixel = GlyphPen::subpixel(paint.font, font_size * scale);
+    GlyphPen pen(paint.font, font_size, scale, subpixel ? line_offset : 0, letter_spacing);
+    const bool aligned = !transform || (std::abs(transform->b) < 1e-6 && std::abs(transform->c) < 1e-6 &&
+                                        std::abs(transform->a) > 1e-6 && std::abs(transform->d) > 1e-6);
+    const auto snap = [](double v, double by, double shift) { return (std::round(v * by + shift) - shift) / by; };
+    double line_x = x - line_offset, line_y = baseline_y;
+    if (subpixel && aligned) {
+        line_x = transform ? snap(line_x, transform->a, transform->tx) : std::round(line_x);
+        line_y = transform ? snap(line_y, transform->d, transform->ty) : std::round(line_y);
+    }
 
-    double pen = x;
     // Atlas entries live in stable map nodes; get() never erases them. A
     // bounded stack batch resolves each slot once, then reserves exactly the
     // geometry that has ink. Long whitespace runs do not reserve empty quads.
     constexpr size_t batch_size = 64;
     std::array<const GlyphSlot*, batch_size> slots;
+    std::array<double, batch_size> origins;
     for (size_t start = 0; start < glyphs.size(); start += batch_size) {
         const size_t count = std::min(batch_size, glyphs.size() - start);
         size_t visible = 0;
         for (size_t i = 0; i < count; ++i) {
-            slots[i] = paint.atlas->get(paint.font, face, glyphs[start + i].glyph, font_size * scale);
+            slots[i] = paint.atlas->get(paint.font, face, pen.next(glyphs[start + i], &origins[i]), pen.px());
             if (slots[i]) ++visible;
         }
         out->reserve_append(visible * 4, visible * 6);
@@ -4728,8 +4801,8 @@ void build_text_geometry(std::string_view text, double x, double baseline_y, dou
             const ShapedGlyph& g = glyphs[start + index];
             const GlyphSlot* slot = slots[index];
             // A glyph with no bitmap — a space, or one the face does not have —
-            // still advances the pen. Skipping the advance would close the gaps
-            // between words.
+            // has still advanced the pen. Skipping the advance would close the
+            // gaps between words.
             if (slot) {
                 // SNAPPED to whole pixels. The atlas holds one bitmap per glyph,
                 // rasterised on the pixel grid, and the quad spans exactly its
@@ -4739,21 +4812,28 @@ void build_text_geometry(std::string_view text, double x, double baseline_y, dou
                 // do) then drops some columns and doubles others: stems come out
                 // 1px here and 2px there inside one word, and diagonals break up.
                 //
-                // Placing it at a fraction would only be right with a bitmap per
-                // subpixel phase, which is what a browser rasterises and this atlas
-                // does not. The pen keeps its full precision, so spacing is still
-                // accumulated exactly; only the bitmap is snapped.
-                double gx = pen + g.x_offset + slot->bearing_x / scale;
+                // Placing it at a fraction is only right with a bitmap for that
+                // fraction, as a browser rasterises. A font that has them is
+                // placed by GlyphPen: the line starts on a whole pixel and every
+                // glyph is whole pixels from there. Otherwise only the bitmap is
+                // snapped, up to half a pixel away from where the pen is.
+                //
                 // bearing_y measures UP from the baseline, so the quad's top edge
                 // is above it.
-                double gy = baseline_y - g.y_offset - slot->bearing_y / scale;
-                if (transform && std::abs(transform->b) < 1e-6 && std::abs(transform->c) < 1e-6 &&
-                    std::abs(transform->a) > 1e-6 && std::abs(transform->d) > 1e-6) {
-                    gx = (std::round(gx * transform->a + transform->tx) - transform->tx) / transform->a;
-                    gy = (std::round(gy * transform->d + transform->ty) - transform->ty) / transform->d;
-                } else if (!transform) {
-                    gx = std::round(gx);
-                    gy = std::round(gy);
+                double gx, gy;
+                if (subpixel) {
+                    gx = line_x + (origins[index] + slot->bearing_x) / scale;
+                    gy = line_y - (std::round(g.y_offset * scale) + slot->bearing_y) / scale;
+                } else {
+                    gx = x + origins[index] + slot->bearing_x / scale;
+                    gy = baseline_y - g.y_offset - slot->bearing_y / scale;
+                    if (transform && aligned) {
+                        gx = snap(gx, transform->a, transform->tx);
+                        gy = snap(gy, transform->d, transform->ty);
+                    } else if (!transform) {
+                        gx = std::round(gx);
+                        gy = std::round(gy);
+                    }
                 }
                 const uint32_t base = static_cast<uint32_t>(out->vertices.size());
                 // A colour glyph carries its own colours in the atlas; only the
@@ -4775,7 +4855,6 @@ void build_text_geometry(std::string_view text, double x, double baseline_y, dou
                 out->vertices.push_back(v(gx, gy + slot->height / scale, slot->u0, slot->v1));
                 for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) out->indices.push_back(base + i);
             }
-            pen += g.x_advance + letter_spacing;
         }
     }
 }

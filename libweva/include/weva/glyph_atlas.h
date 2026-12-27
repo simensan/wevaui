@@ -62,6 +62,8 @@ public:
     // the texture. Uploading once per frame rather than per glyph is the point
     // of packing at all.
     TextureHandle texture(RenderInterface* backend);
+    // What the last such call returned.
+    TextureHandle uploaded() const { return texture_; }
 
     // Font identities belong to a backend. Replacing it invalidates every
     // slot even if the new backend reuses face/glyph IDs. The old uploaded

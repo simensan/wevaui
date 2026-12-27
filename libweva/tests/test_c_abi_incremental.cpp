@@ -1201,6 +1201,205 @@ void test_abi_batched_glyph_preparation() {
     for (const auto doc : docs) weva_document_destroy(doc);
 }
 
+// A font whose bitmaps say which quarter of a pixel they were drawn for, so
+// the published triangles and texture together give where every glyph is.
+struct QuarterFont {
+    static constexpr double kAdvance = 7.3;   // at 14px; the space has it too
+    std::vector<uint8_t> bitmap;
+    uint32_t quarters_seen = 0;
+
+    weva_font_backend table() {
+        weva_font_backend t{};
+        t.user_data = this;
+        t.face_metrics = [](void*, uint64_t, double px, double* ascent, double* descent, double* gap) -> int32_t {
+            *ascent = px * 0.75; *descent = px * 0.25; *gap = 0;
+            return 1;
+        };
+        t.glyph_index = [](void*, uint64_t, uint32_t codepoint, uint32_t* glyph) -> int32_t {
+            *glyph = codepoint;
+            return 1;
+        };
+        t.glyph_metrics = [](void*, uint64_t, uint32_t glyph, double px, double* advance, double* bearing_x,
+                             double* bearing_y, int32_t* width, int32_t* height) -> int32_t {
+            *advance = kAdvance * px / 14; *bearing_x = 1; *bearing_y = 5;
+            *width = WEVA_GLYPH_ID(glyph) == ' ' ? 0 : 4; *height = WEVA_GLYPH_ID(glyph) == ' ' ? 0 : 5;
+            return 1;
+        };
+        t.rasterize = [](void* user, uint64_t, uint32_t glyph, double, weva_glyph_bitmap* out) -> int32_t {
+            auto& s = *static_cast<QuarterFont*>(user);
+            s.quarters_seen |= 1u << WEVA_GLYPH_QUARTERS(glyph);
+            if (WEVA_GLYPH_ID(glyph) == ' ') { *out = {}; return 1; }
+            s.bitmap.assign(20, static_cast<uint8_t>(50 + 50 * WEVA_GLYPH_QUARTERS(glyph)));
+            *out = {s.bitmap.data(), 4, 5, nullptr};
+            return 1;
+        };
+        t.shape = [](void*, uint64_t, const char* text, size_t length, double px, uint32_t* glyphs,
+                     double* advances, uint32_t* clusters, size_t capacity) -> size_t {
+            for (size_t i = 0; i < length && i < capacity; ++i) {
+                glyphs[i] = static_cast<unsigned char>(text[i]);
+                advances[i] = kAdvance * px / 14;
+                clusters[i] = static_cast<uint32_t>(i);
+            }
+            return length;
+        };
+        return t;
+    }
+
+    // Calls visit(first vertex, coverage of its bitmap) for each triangle of
+    // text, two to a glyph and more where a clip cuts it. A glyph that was not
+    // in the texture when the frame was published has no coverage.
+    template <typename Visit> static void each_triangle(weva_document_t doc, Visit visit) {
+        const uint64_t id = weva_document_glyph_texture(doc);
+        size_t draws = 0, textures = 0;
+        const weva_draw* d = weva_document_draws(doc, &draws);
+        const weva_texture* t = weva_document_textures(doc, &textures);
+        const weva_texture* atlas = nullptr;
+        for (size_t i = 0; i < textures; ++i) if (id && t[i].id == id) atlas = &t[i];
+        for (size_t i = 0; i < draws; ++i) {
+            if (!id || d[i].texture_id != id) continue;
+            CHECK(atlas);
+            for (size_t v = 0; atlas && v + 2 < d[i].index_count; v += 3) {
+                const weva_vertex& a = d[i].vertices[d[i].indices[v]];
+                const weva_vertex& b = d[i].vertices[d[i].indices[v + 1]];
+                const weva_vertex& c = d[i].vertices[d[i].indices[v + 2]];
+                if (std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) < 0.01f) continue;
+                const int tx = static_cast<int>((a.u + b.u + c.u) / 3 * atlas->width);
+                const int ty = static_cast<int>((a.v + b.v + c.v) / 3 * atlas->height);
+                visit(a, atlas->rgba[(ty * atlas->width + tx) * 4 + 3]);
+            }
+        }
+    }
+};
+
+void test_abi_subpixel_glyph_positions() {
+    constexpr double kAdvance = QuarterFont::kAdvance;
+    QuarterFont state;
+    const weva_font_backend table = state.table();
+    const auto cfg = config(400, 300);
+    const auto doc = weva_document_create(&cfg);
+    CHECK(weva_document_set_font_subpixel_positions(nullptr, 1) == WEVA_ERR_INVALID_ARGUMENT);
+    CHECK(weva_document_set_font_subpixel_positions(doc, 1) == WEVA_ERR_INVALID_ARGUMENT);
+    CHECK(weva_document_glyph_texture(doc) == 0);
+    weva_document_set_font_backend(doc, &table, 1);
+
+    // Glyph origins by row, across the page.
+    const char* step_name = "";
+    struct Glyph { double x; int quarters; };
+    const auto glyphs = [&] {
+        std::map<int, std::vector<Glyph>> rows;
+        QuarterFont::each_triangle(doc, [&](const weva_vertex& a, int ink) {
+            if (ink < 50 || ink % 50) std::printf("  %s: ink %d at %.2f,%.2f\n", step_name, ink, a.x, a.y);
+            CHECK(ink >= 50 && ink % 50 == 0);
+            CHECK(std::abs(a.x - std::round(a.x)) < 1e-3);
+            CHECK(std::abs(a.y - std::round(a.y)) < 1e-3);
+            rows[static_cast<int>(std::lround(a.y))].push_back({a.x - 1.0 + (ink / 50 - 1) * 0.25, ink / 50 - 1});
+        });
+        CHECK(!rows.empty());
+        for (auto& row : rows) {
+            auto& r = row.second;
+            std::sort(r.begin(), r.end(), [](const Glyph& l, const Glyph& r) { return l.x < r.x; });
+            // Both triangles of a glyph start at the same corner.
+            r.erase(std::unique(r.begin(), r.end(), [](const Glyph& l, const Glyph& r) { return l.x == r.x; }), r.end());
+        }
+        return rows;
+    };
+    // Every glyph a whole number of steps after the first, to an eighth.
+    const auto even = [&](const std::vector<Glyph>& row, double step) {
+        for (const Glyph& g : row) {
+            const double from = g.x - row.front().x, steps = std::round(from / step);
+            if (std::abs(from - steps * step) > 0.2501)
+                std::printf("  %s: glyph at %.3f is %.3f from its place\n", step_name, g.x, from - steps * step);
+            CHECK(std::abs(from - steps * step) <= 0.2501);   // the first is rounded too
+        }
+    };
+    const auto load = [&](const char* html) {
+        CHECK(weva_document_load_html(doc, html, std::strlen(html)) == WEVA_OK);
+        CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    };
+    const auto set = [&](const char* selector, const char* style) {
+        step_name = style;
+        CHECK(weva_element_set_attribute(doc, weva_document_query(doc, selector), "style", style) == WEVA_OK);
+        CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    };
+    const char* css = "body{margin:0;font-size:14px;line-height:20px}p{margin:0;padding-left:10.3px}#box{width:300px}";
+    CHECK(weva_document_set_css(doc, css, std::strlen(css)) == WEVA_OK);
+
+    // Without the option, whole pixels and plain ids.
+    load("<p>abc defg hi jkl</p>");
+    CHECK(state.quarters_seen == 1);
+    CHECK(weva_document_set_font_subpixel_positions(doc, 1) == WEVA_OK);
+    CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    CHECK(state.quarters_seen == 15);
+    auto rows = glyphs();
+    CHECK(rows.size() == 1);
+    if (!rows.empty()) {
+        // The line starts on the pixel nearest 10.3, and every glyph is within
+        // an eighth of its place from there, words included.
+        const auto& row = rows.begin()->second;
+        const int at[] = {0, 1, 2, 4, 5, 6, 7, 9, 10, 12, 13, 14};
+        CHECK(row.size() == 12);
+        for (size_t i = 0; i < row.size() && i < 12; ++i) CHECK(std::abs(row[i].x - (10 + at[i] * kAdvance)) <= 0.1251);
+    }
+    // Moving a line needs no new glyphs, wherever it goes.
+    state.quarters_seen = 0;
+    for (const char* style : {"margin-left:.4px", "margin-left:3.9px", "position:relative;left:7.6px", "transform:translate(5.3px,2.8px)"}) {
+        set("p", style);
+        for (const auto& row : glyphs()) even(row.second, kAdvance);
+    }
+    CHECK(state.quarters_seen == 0);
+
+    // Updates that put the same text elsewhere in its line.
+    load("<div id=box><p id=a>one <span id=s>two</span> three</p><p id=b>four <b>five</b> six</p>"
+         "<input id=i value='field text'></div>");
+    for (const char* style : {"text-align:center", "text-align:center;width:211.7px", "text-align:right;width:180.3px",
+                              "letter-spacing:.37px", "letter-spacing:.37px;text-align:center",
+                              "text-shadow:1px 1px 0 red", "text-shadow:1px 1px 3px red", "text-shadow:1px 1px 3px red;letter-spacing:1.1px",
+                              "text-align:justify;width:101.9px", "text-indent:3.3px", ""}) {
+        set("#a", style);
+        const double step = kAdvance + (std::strstr(style, ".37px") ? 0.37 : std::strstr(style, "1.1px") ? 1.1 : 0);
+        const auto now = glyphs();
+        if (!std::strstr(style, "justify") && !std::strstr(style, "0 red") && !now.empty()) even(now.begin()->second, step);
+        set("#b", style);
+        glyphs();
+        set("#i", style);
+        glyphs();
+    }
+    for (const char* style : {"position:relative;left:.4px", "position:relative;left:2.6px", "padding-left:1.7px", "margin-left:.6px", ""}) {
+        set("#s", style);
+        glyphs();
+    }
+    for (const char* text : {"a", "longer words here", "b c d e f"}) {
+        CHECK(weva_element_set_text(doc, weva_document_query(doc, "#s"), text) == WEVA_OK);
+        CHECK(weva_document_update(doc, 0) == WEVA_OK);
+        for (const auto& row : glyphs()) if (row.first < 40) even(row.second, kAdvance);
+    }
+    // Under a scale the grid is the screen's, not the page's.
+    load("<div id=box><p>scaled text runs</p></div>");
+    for (const char* style : {"transform-origin:0 0;transform:scale(1.25)", "transform-origin:0 0;transform:translate(3.3px,1.6px) scale(.8)",
+                              "transform-origin:0 0;transform:scale(2);text-shadow:0 0 2px red"}) {
+        set("#box", style);
+        const double scale = std::strstr(style, "1.25") ? 1.25 : std::strstr(style, ".8") ? 0.8 : 2;
+        for (const auto& row : glyphs()) even(row.second, kAdvance * scale);
+    }
+    // Large text has one bitmap a glyph.
+    state.quarters_seen = 0;
+    load("<p style='font-size:64px;line-height:70px'>Big text</p>");
+    CHECK(state.quarters_seen == 1);
+    glyphs();
+    // Off again, and a new font clears it.
+    load("<p>abc defg hi jkl</p>");
+    state.quarters_seen = 0;
+    CHECK(weva_document_set_font_subpixel_positions(doc, 0) == WEVA_OK);
+    CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    CHECK(state.quarters_seen == 1);
+    CHECK(weva_document_set_font_subpixel_positions(doc, 1) == WEVA_OK);
+    weva_document_set_font_backend(doc, &table, 1);
+    state.quarters_seen = 0;
+    CHECK(weva_document_update(doc, 0) == WEVA_OK);
+    CHECK(state.quarters_seen == 1);
+    weva_document_destroy(doc);
+}
+
 void test_abi_incremental_flex_intrinsics() {
     const char* weighted_html = "<header>Before</header><main><div id=weighted></div>"
                                 "<div></div></main><footer>After</footer>";
@@ -1605,6 +1804,11 @@ void test_abi_incremental_corpus() {
     if (!readable) std::printf("no corpus at %s\n", corpus);
     CHECK(readable);
     if (!readable) return;
+    // WEVA_INCREMENTAL_SUBPIXEL=1 draws the pages with a font that takes glyphs
+    // at quarter pixels, and also checks that no frame misses one.
+    const bool quarters = std::getenv("WEVA_INCREMENTAL_SUBPIXEL") != nullptr;
+    QuarterFont font;
+    const weva_font_backend table = font.table();
     int pages = 0;
     const auto read = [](const std::filesystem::path& p) {
         std::ifstream f(p, std::ios::binary);
@@ -1620,6 +1824,10 @@ void test_abi_incremental_corpus() {
         const weva_config cfg = config(1280, 720);
         weva_document_t live = weva_document_create(&cfg), full = weva_document_create(&cfg);
         for (weva_document_t doc : {live, full}) {
+            if (quarters) {
+                weva_document_set_font_backend(doc, &table, 1);
+                CHECK(weva_document_set_font_subpixel_positions(doc, 1) == WEVA_OK);
+            }
             if (!css.empty()) CHECK(weva_document_add_css(doc, css.data(), css.size()) == WEVA_OK);
             CHECK(weva_document_load_html(doc, html.data(), html.size()) == WEVA_OK);
             CHECK(weva_document_update(doc, 0) == WEVA_OK);
@@ -1657,6 +1865,11 @@ void test_abi_incremental_corpus() {
             CHECK(weva_document_update(live, dt) == WEVA_OK);
             CHECK(weva_document_update(full, dt) == WEVA_OK);
             const Frame a = capture(live), b = capture(full);
+            size_t missing = 0;
+            if (quarters) QuarterFont::each_triangle(live, [&](const weva_vertex&, int ink) { missing += ink < 50; });
+            if (missing) std::printf("  corpus %s step %zu (%s): %zu triangles of text have no glyph\n",
+                                     entry.path().stem().string().c_str(), step, style, missing);
+            CHECK(missing == 0);
             if (a != b) {
                 // Which element the step edited, so a failure names it.
                 char tag[64] = {}, cls[256] = {}, id[128] = {};

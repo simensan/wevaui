@@ -64,9 +64,18 @@ struct GlyphRasterRequest {
     double px = 0;
 };
 
+// A glyph id for a backend that positions_subpixel(): the glyph drawn that many
+// quarters of a pixel to the right of the pixel grid. See weva_c.h.
+constexpr uint32_t subpixel_glyph(uint32_t glyph, uint32_t quarters) {
+    return glyph | quarters << 30;   // WEVA_GLYPH_QUARTERS_SHIFT
+}
+
 class FontInterface {
 public:
     virtual ~FontInterface() = default;
+    // Whether glyph_metrics, rasterize and prepare_glyphs take ids made by
+    // subpixel_glyph(). Text of such a backend keeps its spacing.
+    virtual bool positions_subpixel() const { return false; }
     // Optional cache preparation. Requests come from the actual paint prepass,
     // not layout guesses; ordinary rasterize/metrics still supply every result.
     virtual bool prepares_glyphs() const { return false; }

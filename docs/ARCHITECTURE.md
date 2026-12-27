@@ -399,6 +399,19 @@ the hook and atlas identities. A hook may decline all or part of a batch with
 callbacks complete valid paint. Core code never calls host font APIs concurrently.
 Unity and Godot retain the serial default; the optional hook changes no font
 table layout or existing callback contract.
+
+ABI minor 49 adds optional `weva_document_set_font_subpixel_positions`. A quad
+must start on a whole pixel, so a font with one bitmap per glyph has each glyph
+moved by up to half a pixel, which makes the gaps in small text uneven. A host
+that opts in rasterizes a glyph moved right by zero to three quarters of a pixel;
+the core passes the quarters in the two highest bits of the glyph ID. Only text
+of up to 48 screen pixels asks for them. A line starts on a whole pixel and its
+glyphs are placed from there. The quarters therefore follow from layout and not
+from where the line lands: the glyph prepass, which knows no positions, requests
+the bitmaps that paint uses, and moving text requests none. The rare glyph
+offsets up and down stay whole pixels, and so does the baseline.
+`weva_document_glyph_texture` names the texture of the glyphs, so a host can
+correct coverage for the colour of text alone. Unity and Godot do not opt in yet.
 Numeric element handles advance monotonically across subtree changes and full
 loads. A sparse ordered table stores 256 pointer slots per page; pages with no
 live elements are released. Retired IDs therefore need no lifetime-sized

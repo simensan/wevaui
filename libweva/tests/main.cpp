@@ -426,6 +426,7 @@
     X(test_abi_decoration_updates) \
     X(test_abi_incremental_glyph_preparation) \
     X(test_abi_batched_glyph_preparation) \
+    X(test_abi_subpixel_glyph_positions) \
     X(test_abi_incremental_flex_intrinsics) \
     X(test_abi_incremental_item_box_edges) \
     X(test_abi_incremental_grid_animation) \

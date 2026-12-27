@@ -55,7 +55,7 @@ extern "C" {
 /* Bumped on any incompatible change. A host that sees a different major value
  * must refuse to load rather than guess. */
 #define WEVA_ABI_VERSION_MAJOR 0
-#define WEVA_ABI_VERSION_MINOR 48
+#define WEVA_ABI_VERSION_MINOR 49
 
 uint32_t weva_abi_version(void);
 
@@ -339,6 +339,22 @@ typedef weva_status (*weva_prepare_glyphs_fn)(void* user_data,
 weva_status weva_document_set_font_glyph_preparer(weva_document_t doc,
                                                  weva_prepare_glyphs_fn prepare);
 
+/* Optional quarter-pixel glyph positions, ABI minor 49. Without them every
+ * glyph is moved to the nearest whole pixel, which makes the gaps in small
+ * text uneven. Nonzero says that the installed font table can rasterize a glyph
+ * between pixels: glyph_metrics, rasterize and the glyph preparer then receive
+ * glyph IDs whose two highest bits (WEVA_GLYPH_QUARTERS) say how many quarters
+ * of a pixel, 0 to 3, the outline is moved to the right before it is
+ * rasterized. The bearing, size and pixels are those of the moved glyph; the
+ * advance does not change. The host's own glyph IDs must leave those bits
+ * clear. The core asks only for small sizes, and starts each line of text on a
+ * whole pixel, so moving text needs no new glyphs. Do not combine this with
+ * hinting that moves outlines sideways. A new font backend clears it. */
+#define WEVA_GLYPH_QUARTERS_SHIFT 30
+#define WEVA_GLYPH_QUARTERS(glyph) ((uint32_t)(glyph) >> WEVA_GLYPH_QUARTERS_SHIFT)
+#define WEVA_GLYPH_ID(glyph) ((uint32_t)(glyph) & 0x3fffffffu)
+weva_status weva_document_set_font_subpixel_positions(weva_document_t doc, int enabled);
+
 /* Whether a host font backend's half-leading is rounded down to whole
  * pixels, as real font layout does (the default, 1). A synthetic face that
  * exists to be compared with the oracle's arithmetic (the Unity host's
@@ -483,6 +499,11 @@ const weva_draw* weva_document_draws(weva_document_t doc, size_t* out_count);
  * weva_draw struct and its array stride are unchanged. */
 const uint64_t* weva_document_draw_versions(weva_document_t doc, size_t* out_count);
 const weva_texture* weva_document_textures(weva_document_t doc, size_t* out_count);
+/* The texture that holds the glyphs, or zero; ABI minor 49. A draw that names
+ * it is text: white texels whose alpha is a letter's coverage (a colour glyph
+ * brings its own colours). A host that corrects coverage for the text's colour,
+ * as browsers do, applies that to these draws alone. */
+uint64_t weva_document_glyph_texture(weva_document_t doc);
 
 /* Returns WEVA_ELEMENT_NONE when nothing matches. */
 weva_element_t weva_document_query(weva_document_t doc, const char* selector);

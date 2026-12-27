@@ -108,6 +108,9 @@ public:
     void set_rounds_leading(bool rounds) { rounds_leading_ = rounds; }
     bool rounds_leading_ = true;
 
+    bool positions_subpixel() const override { return positions_subpixel_; }
+    void set_positions_subpixel(bool enabled) { positions_subpixel_ = enabled; }
+
     void set_glyph_preparer(weva_prepare_glyphs_fn prepare) { prepare_glyphs_ = prepare; }
     bool prepares_glyphs() const override { return prepare_glyphs_ != nullptr; }
     void prepare_glyphs(const GlyphRasterRequest* requests, size_t count) override {
@@ -124,6 +127,7 @@ public:
         }
     }
     weva_status preparation_status = WEVA_OK;
+    bool positions_subpixel_ = false;
 
     void profile_lap(const char* stage) {
         if (!profile_enabled_) return;

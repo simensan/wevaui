@@ -357,7 +357,7 @@ namespace Weva.Native
         public const string Library = "weva_core";
 #endif
         public const int WEVA_ABI_VERSION_MAJOR = 0;
-        public const int WEVA_ABI_VERSION_MINOR = 48;
+        public const int WEVA_ABI_VERSION_MINOR = 49;
         public const uint WEVA_ELEMENT_NONE = 0xFFFFFFFFu;
         public const uint WEVA_BOX_NONE = 0xFFFFFFFFu;
 
@@ -373,6 +373,8 @@ namespace Weva.Native
         [DllImport(Library, EntryPoint = "weva_document_set_font_glyph_preparer", CallingConvention = CallingConvention.Cdecl)]
         private static extern int weva_document_set_font_glyph_preparer_native(System.IntPtr doc, void* prepare);
         public static int weva_document_set_font_glyph_preparer(System.IntPtr doc, delegate* unmanaged[Cdecl]<void*, weva_glyph_request*, nuint, int> prepare) => weva_document_set_font_glyph_preparer_native(doc, (void*)prepare);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int weva_document_set_font_subpixel_positions(System.IntPtr doc, int enabled);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern void weva_document_set_font_leading_rounding(System.IntPtr doc, int rounds);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
@@ -419,6 +421,8 @@ namespace Weva.Native
         public static extern ulong* weva_document_draw_versions(System.IntPtr doc, nuint* out_count);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern weva_texture* weva_document_textures(System.IntPtr doc, nuint* out_count);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        public static extern ulong weva_document_glyph_texture(System.IntPtr doc);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern uint weva_document_query(System.IntPtr doc, byte* selector);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
