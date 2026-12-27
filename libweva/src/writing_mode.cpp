@@ -166,6 +166,8 @@ void OrthogonalFlowStyles::rotate(BoxTree* tree, BoxId root, VerticalMode mode) 
         stack.pop_back();
         Box& b = (*tree)[id];
         if (b.style) b.style = copy_for(original_of(b.style), mode);
+        // On its side again: the mark of an earlier pass hides its baseline.
+        b.vertical_text = 0;
         // Children are pushed in reverse so the walk visits them in order:
         // a child's copy then finds its parent's copy already made.
         std::vector<BoxId> kids;

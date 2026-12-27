@@ -240,6 +240,7 @@
     X(test_relative_inline_boxes) \
     X(test_cut_text_keeps_its_width) \
     X(test_nested_inline_boxes_over_lines) \
+    X(test_vertical_text_keeps_its_baselines) \
     X(test_automatic_minimum_of_flex_items) \
     X(test_relative_percentage_offsets) \
     X(test_auto_repeat_beside_other_tracks) \

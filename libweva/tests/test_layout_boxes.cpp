@@ -308,6 +308,14 @@ void test_column_items_that_fit_their_content() {
                 {{"a", 0, 0, 130, 20}, {"b", 60, 20, 80, 40}});
 }
 
+// A flex item is laid out twice. Its vertical text has to stand the same way
+// both times.
+void test_vertical_text_keeps_its_baselines() {
+    check_boxes("inline flex box", "<div style='display:flex'><div id=a><div id=b style='writing-mode:vertical-rl'>"
+                "<div id=c style='display:inline-flex;width:40px;align-items:flex-start'><i style='width:10px;height:5px'></i>"
+                "</div></div></div></div>", {{"a", 0, 0, 44, 5}, {"b", 0, 0, 44, 5}, {"c", 0, 0, 40, 5}});
+}
+
 // The automatic minimum of a flex item: its contents, capped by a size and a
 // maximum of its own.
 void test_automatic_minimum_of_flex_items() {
