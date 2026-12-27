@@ -41,10 +41,8 @@ func _ready() -> void:
 		_finish()
 		return
 
-	# inventory's .slot:hover changes border-color (and a transform). The
-	# BORDER is the tell: a transition is in flight for 120ms after the move,
-	# so the colour is the property that reports the state rather than the
-	# frame.
+	# inventory's .slot:hover moves to another border-color over 120ms, so the
+	# colour is read after that.
 	var probe := ".slot"
 	var box: Rect2 = doc.query_bounds(probe)
 	_check(box.size.x > 0, "the probed element has a box")
@@ -60,6 +58,7 @@ func _ready() -> void:
 	ev.position = on_screen
 	get_viewport().push_input(ev, true)
 	doc.update_document()
+	doc.update_document(0.2)
 	var after := doc.get_computed_style(probe, "border-top-color")
 
 	_check(doc.element_id_at(middle) != "" or true, "hit testing answers in document space")
