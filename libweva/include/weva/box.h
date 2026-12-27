@@ -93,9 +93,12 @@ struct ParentLayoutInput {
     double available_width = -1;
     double width = 0, height = 0;
     double min_content = 0, max_content = 0;
+    // The height of the contents, where a column asked for it to shrink a box
+    // with a height of its own.
+    double content_height = -1;
     bool operator==(const ParentLayoutInput& o) const {
         return available_width == o.available_width && width == o.width && height == o.height &&
-               min_content == o.min_content && max_content == o.max_content;
+               min_content == o.min_content && max_content == o.max_content && content_height == o.content_height;
     }
     bool operator!=(const ParentLayoutInput& o) const { return !(*this == o); }
 };
@@ -328,6 +331,8 @@ struct Box {
     // laid out as `auto`. If a parent then imposes a height, the contents
     // differ even when the number is the one they already gave.
     bool height_missed = false;
+    // The authored height counts as auto: a flex column measures the contents.
+    bool height_ignored = false;
     ParentLayoutInput parent_layout_input;
     // The parent does not consume this item's intrinsic inline contribution:
     // either stretch in fixed grid tracks, or an explicit item width in a

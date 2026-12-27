@@ -266,6 +266,73 @@ void test_relative_inline_boxes() {
                 "<b id=b>cccc</b></a> <b id=c>e</b></div>", {{"b", -3, 43, 40, 24}, {"c", 50, 38, 10, 24}});
 }
 
+// Auto margins take the free space on both axes, before any alignment.
+void test_auto_margins_on_the_cross_axis() {
+    const std::string centred = "<div id=a style='margin:auto;width:100px;height:50px'></div></div>";
+    check_boxes("row", "<div style='display:flex;width:300px;height:300px'>" + centred, {{"a", 100, 125, 100, 50}});
+    check_boxes("grid", "<div style='display:grid;width:300px;height:300px'>" + centred, {{"a", 100, 125, 100, 50}});
+    check_boxes("no free space", "<div style='display:flex;width:80px;height:30px'><div id=a style='margin:auto;"
+                "flex:none;width:100px;height:50px'></div></div>", {{"a", 0, 0, 100, 50}});
+    check_boxes("no free space in a grid", "<div style='display:grid;width:80px;height:30px'>" + centred,
+                {{"a", 0, 0, 100, 50}});
+    check_boxes("auto height", "<div style='display:flex'><div id=a style='margin:auto 0'>x</div>"
+                "<div id=b style='margin-top:auto'>x</div><div id=c style='margin-bottom:auto'>x</div>"
+                "<i style='height:100px'></i></div>", {{"a", 0, 40, 10, 20}, {"b", 10, 80, 10, 20}, {"c", 20, 0, 10, 20}});
+    check_boxes("column", "<div style='display:flex;flex-direction:column;width:200px;height:200px'>"
+                "<div id=a style='margin:0 auto'>aaa</div><div id=b style='margin-left:auto;width:50px'>x</div>"
+                "<div id=c style='margin:auto;max-width:60px'>aaaa bbbb</div></div>",
+                {{"a", 85, 0, 30, 20}, {"b", 150, 20, 50, 20}, {"c", 70, 100, 60, 40}});
+    check_boxes("wrap-reverse", "<div style='display:flex;flex-wrap:wrap-reverse;width:200px;height:100px'>"
+                "<div id=a style='margin-top:auto;width:50px;height:20px'></div>"
+                "<div id=b style='margin-bottom:auto;width:50px;height:20px'></div></div>",
+                {{"a", 0, 80, 50, 20}, {"b", 50, 0, 50, 20}});
+    check_boxes("grid cells", "<div style='display:grid;width:200px;grid-template-columns:100px 100px;"
+                "grid-template-rows:60px 60px;align-items:end'><div id=a style='margin-left:auto'>x</div>"
+                "<div id=b style='margin-bottom:auto'>x</div><div id=c style='margin:0 auto;width:150px'>x</div>"
+                "<div id=d style='margin:auto;justify-self:end;width:10px;height:10px'></div></div>",
+                {{"a", 90, 40, 10, 20}, {"b", 100, 0, 100, 20}, {"c", 0, 100, 150, 20}, {"d", 145, 85, 10, 10}});
+    check_boxes("auto columns", "<div style='display:grid;width:300px;grid-template-columns:auto 1fr'>"
+                "<div id=a style='margin:0 auto;width:50px'>x</div><div id=b>b</div></div>",
+                {{"a", 0, 0, 50, 20}, {"b", 50, 0, 250, 20}});
+}
+
+// An item of a column that is not stretched fits its content, within its own
+// bounds and beside its own margins, and never breaks a word.
+void test_column_items_that_fit_their_content() {
+    check_boxes("bounds", "<div style='display:flex;flex-direction:column;width:200px;align-items:center'>"
+                "<div id=a style='margin:0 20px'>aaaa bbbb cccc dddd eeee</div><div id=b style='max-width:60px'>"
+                "aaaa bbbb</div><div id=c style='min-width:50px'>x</div><div id=d style='min-width:50%'>x</div></div>",
+                {{"a", 20, 0, 160, 40}, {"b", 70, 40, 60, 40}, {"c", 75, 80, 50, 20}, {"d", 50, 100, 100, 20}});
+    check_boxes("long words", "<div style='display:flex;flex-direction:column;width:100px;align-items:flex-start'>"
+                "<div id=a>aaaaaaaaaaaaa</div><div id=b style='margin:0 60px'>aaaaaaaa bbb</div></div>",
+                {{"a", 0, 0, 130, 20}, {"b", 60, 20, 80, 40}});
+}
+
+// The automatic minimum of a flex item: its contents, capped by a size and a
+// maximum of its own.
+void test_automatic_minimum_of_flex_items() {
+    check_boxes("max-width", "<div style='display:flex;width:400px'><div id=a style='flex:1;max-width:100px;"
+                "white-space:nowrap'>aaaa bbbb cccc dddd</div><div id=b style='flex:1'>x</div></div>",
+                {{"a", 0, 0, 100, 20}, {"b", 100, 0, 300, 20}});
+    const std::string column = "<div style='display:flex;flex-direction:column;height:100px;width:200px'>";
+    check_boxes("set heights", column + "<div id=a style='height:80px'><i style='height:70px'></i></div>"
+                "<div id=b style='height:80px'><i style='height:70px'></i></div></div>",
+                {{"a", 0, 0, 200, 70}, {"b", 0, 70, 200, 70}});
+    check_boxes("contents taller than the height", column + "<div id=a style='height:60px'><i style='height:90px'></i>"
+                "</div><div id=b style='height:60px;overflow:hidden'><i style='height:90px'></i></div>"
+                "<div id=c style='height:60px;min-height:0'><i style='height:90px'></i></div></div>",
+                {{"a", 0, 0, 200, 60}, {"b", 0, 60, 200, 20}, {"c", 0, 80, 200, 20}});
+    // A percentage of the height that is being decided is no content.
+    check_boxes("percentage inside", column + "<div id=a style='height:80px'><div id=b style='height:50%'></div></div>"
+                "<div id=c style='height:80px;display:flex;flex-direction:column'><i style='height:60px;flex:none'></i>"
+                "<div style='flex:1'></div></div></div>", {{"a", 0, 0, 200, 40}, {"b", 0, 0, 200, 20}, {"c", 0, 40, 200, 60}});
+    check_boxes("kept height", "<div style='display:flex;flex-direction:column;max-height:100px;width:200px'>"
+                "<div id=a style='height:60px'><div id=b style='height:50%'></div><i style='height:70px'></i></div>"
+                "<div id=c style='height:80px'></div></div>", {{"a", 0, 0, 200, 60}, {"b", 0, 0, 200, 30}, {"c", 0, 60, 200, 40}});
+    check_boxes("a basis below the height", column + "<div id=a style='flex:0 0 0px;height:50px'><i style='height:30px'></i>"
+                "</div></div>", {{"a", 0, 0, 200, 30}});
+}
+
 // An inline box has a fragment on every line that a box inside it reaches.
 void test_nested_inline_boxes_over_lines() {
     check_boxes("three lines", "<div style='width:60px'>aa <a id=a>bbbb <b id=b>cccc dddd eeee</b></a> <b id=c>f</b></div>",

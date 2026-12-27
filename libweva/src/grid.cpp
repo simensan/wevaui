@@ -1056,6 +1056,7 @@ void size_tracks(std::vector<Track>* tracks, double available, double gap,
 // expanded to these longhands by the cascade.
 std::string_view self_alignment(const ComputedStyle* item, const ComputedStyle* container,
                                 bool block_axis) {
+    if (has_auto_margin(item, block_axis)) return "start";
     std::string_view v = get(item, block_axis ? kId_align_self : kId_justify_self);
     if (v.empty() || iequals(v, "auto") || iequals(v, "normal")) {
         v = get(container, block_axis ? kId_align_items : kId_justify_items);
@@ -1135,7 +1136,8 @@ void distribute_content(std::vector<Track>* tracks, double available, double gap
 Contribution inline_contribution(const Box& b, const LayoutContext& ctx,
                                  double content_width, double font_size) {
     const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
-    const double margins = b.margin_left + b.margin_right;
+    const double margins = (get(b.style, kId_margin_left) == "auto" ? 0 : b.margin_left) +
+                           (get(b.style, kId_margin_right) == "auto" ? 0 : b.margin_right);
     Contribution c;
     const std::string_view width_raw = get(b.style, kId_width);
     const bool explicit_width = !width_raw.empty() && !iequals(width_raw, "auto") &&
@@ -1571,7 +1573,6 @@ bool independent_stretched_item(const Box& item, const ComputedStyle* parent_sty
         is_stretch(self_alignment(item.style, parent_style, false)) &&
         !try_resolve_aspect_ratio(item.style, &ratio) &&
         item.intrinsic_width == 0 && item.intrinsic_height == 0 &&
-        get(item.style, kId_margin_left) != "auto" && get(item.style, kId_margin_right) != "auto" &&
         !wants_subgrid(item.style, kId_grid_template_columns) &&
         !wants_subgrid(item.style, kId_grid_template_rows);
 }
@@ -1956,10 +1957,15 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     // past the space there is; the row takes its share and the item scrolls.
     // Under an auto height the grid is sized under a max-content constraint
     // and every auto track grows to its limit, scroll container or not.
+    // An auto margin may hold its share from an earlier pass.
+    const auto outer_height = [&](Box& b) {
+        if (has_auto_margin(b.style, true)) share_out_auto_margins(&b, true, 0);
+        return b.height + b.margin_top + b.margin_bottom;
+    };
     std::vector<Contribution> row_contributions;
     for (const Placement& p : items) {
-        const Box& b = (*tree)[p.box];
-        const double outer = b.height + b.margin_top + b.margin_bottom;
+        Box& b = (*tree)[p.box];
+        const double outer = outer_height(b);
         Contribution c;
         c.start = p.row;
         c.span = p.row_span;
@@ -2047,8 +2053,8 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
             for (const Placement& p : items) size_inline(p);
             row_contributions.clear();
             for (const Placement& p : items) {
-                const Box& b = (*tree)[p.box];
-                const double outer = b.height + b.margin_top + b.margin_bottom;
+                Box& b = (*tree)[p.box];
+                const double outer = outer_height(b);
                 Contribution c;
                 c.start = p.row;
                 c.span = p.row_span;
@@ -2143,6 +2149,8 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
                 block->relayout_at_size(p.box, before.width, size, definite);
         }
         Box& b = (*tree)[p.box];
+        if (has_auto_margin(b.style, false)) share_out_auto_margins(&b, false, w);
+        if (has_auto_margin(b.style, true)) share_out_auto_margins(&b, true, h);
         const double outer_w = b.width + b.margin_left + b.margin_right;
         const double outer_h = b.height + b.margin_top + b.margin_bottom;
         b.x = left_inner + (p.column < static_cast<int>(columns.size())

@@ -116,6 +116,8 @@ const int kId_width = CssPropertyRegistry::instance().id_of("width");
 
 const int kId_padding = CssPropertyRegistry::instance().id_of("padding");
 const int kId_direction = CssPropertyRegistry::instance().id_of("direction");
+const int kId_margin_top = CssPropertyRegistry::instance().id_of("margin-top");
+const int kId_margin_bottom = CssPropertyRegistry::instance().id_of("margin-bottom");
 const int kId_margin_left = CssPropertyRegistry::instance().id_of("margin-left");
 const int kId_margin_right = CssPropertyRegistry::instance().id_of("margin-right");
 const int kId_margin = CssPropertyRegistry::instance().id_of("margin");
@@ -192,7 +194,7 @@ double bounded_height(const Box& box, const BoxModelMemo::HeightEntry& heights, 
 // border is 383.33 tall under content-box and 384 under border-box.
 std::optional<double> height_from_style(const Box& box, const BoxModelMemo::HeightEntry& heights) {
     const double frame = vertical_frame(box);
-    if (heights.height.kind == LengthKind::Length)
+    if (heights.height.kind == LengthKind::Length && !box.height_ignored)
         return bounded_height(box, heights, heights.height.pixels + (heights.border_box ? 0 : frame));
     if (!heights.has_ratio || heights.ratio <= 0 || box.width <= 0) return std::nullopt;
     if (heights.border_box) return bounded_height(box, heights, box.width / heights.ratio);
@@ -273,7 +275,7 @@ void stamp_definite_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, do
     Box& box = (*tree)[id];
     BoxModelMemo::HeightEntry uncached;
     const auto& heights = resolved_heights(tree, id, ctx, font_size, &uncached);
-    box.definite_height = heights.height.kind == LengthKind::Length;
+    box.definite_height = heights.height.kind == LengthKind::Length && !box.height_ignored;
     if (box.definite_height) box.height = *height_from_style(box, heights);
 }
 
@@ -402,6 +404,23 @@ double resolve_block_inline_offset(Box& box, double containing_width, bool rtl) 
         else box.margin_right = remaining;
     }
     return rtl ? containing_width - box.width - box.margin_right : box.margin_left;
+}
+
+bool has_auto_margin(const ComputedStyle* style, bool block_axis) {
+    return get(style, block_axis ? kId_margin_top : kId_margin_left) == "auto" ||
+           get(style, block_axis ? kId_margin_bottom : kId_margin_right) == "auto";
+}
+
+void share_out_auto_margins(Box* item, bool block_axis, double space) {
+    double& start = block_axis ? item->margin_top : item->margin_left;
+    double& end = block_axis ? item->margin_bottom : item->margin_right;
+    const bool auto_start = get(item->style, block_axis ? kId_margin_top : kId_margin_left) == "auto";
+    const bool auto_end = get(item->style, block_axis ? kId_margin_bottom : kId_margin_right) == "auto";
+    if (auto_start) start = 0;
+    if (auto_end) end = 0;
+    const double free = std::max(0.0, space - (block_axis ? item->height : item->width) - start - end);
+    if (auto_start) start = auto_end ? free * 0.5 : free;
+    if (auto_end) end = auto_start ? free * 0.5 : free;
 }
 
 // Flex/grid routinely measure a box at natural and allocated widths. Keep
@@ -1543,6 +1562,18 @@ void BlockLayout::relayout_at_size(BoxId id, double width, double height, bool d
     (*tree_)[id].definite_height = definite;
     relayout_content_at(id, width, fs, parent_style);
     (*tree_)[id].height = height;
+}
+
+double BlockLayout::measure_auto_height(BoxId id) {
+    const double width = (*tree_)[id].width;
+    (*tree_)[id].height_ignored = true;
+    (*tree_)[id].cross_size_imposed = (*tree_)[id].definite_height = false;
+    relayout_at(id, width);
+    const double height = (*tree_)[id].height;
+    (*tree_)[id].height_ignored = false;
+    (*tree_)[id].cross_size_imposed = true;   // so that the authored height is taken up again
+    relayout_at(id, width);
+    return height;
 }
 
 void BlockLayout::relayout_content_at(BoxId id, double width, double font_size,

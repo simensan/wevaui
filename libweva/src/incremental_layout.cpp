@@ -324,7 +324,7 @@ public:
         const Box& cached = source_[b.retained_from];
         const bool ordinary_subtree = cached.display != DisplayKind::Grid;
         const ComputedStyle* parent_style = b.parent == kNoBox ? nullptr : (*tree)[b.parent].style;
-        if (b.width == cached.width && !b.cross_size_imposed &&
+        if (b.width == cached.width && !b.cross_size_imposed && !b.height_ignored &&
             !cached.cross_size_imposed &&
             font_size_px(b.style, parent_style, ctx_) == font_sizes_[b.retained_from] &&
             (!ordinary_subtree ||
@@ -765,8 +765,16 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
             if (!b.style) return kNoBox;
             for (const auto& change : changes)
                 if (change.first == b.style && change.second >= Invalidation::Layout) return kNoBox;
-            if (local_[p] && (fixed_inline_boundary(*tree, b, ctx) || b.parent_row_intrinsics_independent))
-                return p;
+            if (local_[p]) {
+                if (fixed_inline_boundary(*tree, b, ctx)) return p;
+                if (b.parent_row_intrinsics_independent) {
+                    if (b.style->get(kId_width).find('%') == std::string_view::npos) return p;
+                    // The row that a percentage is taken of may itself be as
+                    // wide as its contents ask.
+                    return local_[b.parent] && fixed_inline_boundary(*tree, (*tree)[b.parent], ctx) ? b.parent
+                                                                                                    : kNoBox;
+                }
+            }
             // An absolutely positioned or fixed box with an authored width:
             // nothing inside it can change that width, and being out of flow
             // it exports nothing to its own parent. A HUD panel pinned to a
@@ -811,6 +819,10 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
             if (!old.element || old.kind != BoxKind::Block || old.is_inline_block ||
                 old.parent == kNoBox) continue;
             const Box& outer = (*tree)[old.parent];
+            if (percentage_of_imposed_height(*tree, id)) {
+                reject("percentage of an imposed height", id);
+                continue;
+            }
             const bool imposed_width = !ordinary(outer);
             bool own_change = false;
             if (imposed_width) {
@@ -991,10 +1003,6 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
                 block.layout_block(r.from, outer.content_width(), outer.style);
             }
             if (!same_outer(old, r.tree[r.from])) { reject("outer geometry", id); continue; }
-            if (!imposed_width && percentage_of_imposed_height(*tree, id)) {
-                reject("percentage of an imposed height", id);
-                continue;
-            }
             if (old.cross_size_imposed && !r.tree[r.from].cross_size_imposed) {
                 // The line, the area or the containing block is as tall as
                 // before, so its height is imposed again, as a full layout

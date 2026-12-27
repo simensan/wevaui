@@ -115,6 +115,11 @@ struct Item {
     // justify-content sees any free space.
     bool auto_margin_start = false;
     bool auto_margin_end = false;
+    bool auto_cross_margin = false;
+    std::string_view align;   // the used align-self
+    // An automatic minimum that is still to be measured: the contents of a
+    // column item with a height of its own, which caps it.
+    bool measure_minimum = false;
     bool deferred_layout = false;
 };
 
@@ -316,6 +321,16 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
     const bool fixed_column = column && ordinary_incoming &&
         iequals(get(style, kId_flex_wrap), "nowrap") &&
         resolve_length(style, kId_width, ctx, font_size, std::nullopt).kind == LengthKind::Length;
+    const std::string_view align_items = get(style, kId_align_items);
+    // Not until something would shrink such an item below its height, because
+    // it takes a layout of its own.
+    const auto measure_minimum = [&](Item& it) {
+        it.measure_minimum = false;
+        const double content = block->measure_auto_height(it.box);
+        (*tree)[it.box].parent_layout_input.content_height = content;
+        it.min_main = std::min(content, (*tree)[it.box].height);
+        if (it.max_main >= 0) it.min_main = std::min(it.min_main, it.max_main);
+    };
     for (Item& it : items) {
         // Laid out once at the container's inner width so its natural sizes and
         // box model are resolved; the main size is corrected below.
@@ -372,6 +387,12 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         it.auto_margin_end = is_auto(get(is, column ? kId_margin_bottom : kId_margin_right));
         if (it.auto_margin_start) (column ? b.margin_top : b.margin_left) = 0;
         if (it.auto_margin_end) (column ? b.margin_bottom : b.margin_right) = 0;
+        it.auto_cross_margin = has_auto_margin(is, !column);
+        if (it.auto_cross_margin) share_out_auto_margins(&b, !column, 0);
+        it.align = get(is, kId_align_self);
+        if (it.align.empty() || iequals(it.align, "auto")) it.align = align_items;
+        if (it.align.empty() || iequals(it.align, "normal")) it.align = "stretch";
+        if (it.auto_cross_margin) it.align = "start";
         it.main_margins = column ? b.margin_top + b.margin_bottom : b.margin_left + b.margin_right;
         it.cross_margins = column ? b.margin_left + b.margin_right : b.margin_top + b.margin_bottom;
 
@@ -440,6 +461,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
                    : b.padding_left + b.padding_right + b.border_left + b.border_right;
         it.main_frame = main_frame;
         const double minmax_frame = is_border_box(is) ? 0 : main_frame;
+        bool automatic_minimum = false;
         const double min_i = row_intrinsic(get(is, kId_min_width));
         if (min_i >= 0) {
             it.min_main = std::max(it.min_main, min_i);
@@ -462,10 +484,12 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             const bool scroll_container =
                 (!oy.empty() && !iequals(oy, "visible") && !iequals(oy, "clip")) ||
                 (!ox.empty() && !iequals(ox, "visible") && !iequals(ox, "clip"));
-            // Only an AUTO height is its content: an explicit `height: 80px` on
-            // an empty item has a content size of zero and shrinks freely.
-            const bool auto_main = size_raw.empty() || iequals(size_raw, "auto");
-            if (!scroll_container && auto_main) it.min_main = std::max(it.min_main, b.height);
+            // An explicit `height: 80px` caps that; on an empty item the
+            // minimum is zero.
+            automatic_minimum = !scroll_container;
+            if (automatic_minimum && !b.definite_height) it.min_main = std::max(it.min_main, b.height);
+            it.measure_minimum = automatic_minimum && b.definite_height &&
+                                 (b.first_child != kNoBox || b.retained_from != kNoBox);
         } else if (!column && (min_r.kind == LengthKind::Auto || get(is, kId_min_width).empty())) {
             // The row counterpart: a row item's automatic minimum is its
             // min-content WIDTH — the widest word, atom or fixed-width child
@@ -477,7 +501,8 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             const bool scroll_container =
                 (!oy.empty() && !iequals(oy, "visible") && !iequals(oy, "clip")) ||
                 (!ox.empty() && !iequals(ox, "visible") && !iequals(ox, "clip"));
-            if (!scroll_container) {
+            automatic_minimum = !scroll_container;
+            if (automatic_minimum) {
                 const double frame =
                     b.padding_left + b.padding_right + b.border_left + b.border_right;
                 double minimum=b.parent_layout_input.min_content + frame;
@@ -500,7 +525,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         } else if (max_r.kind == LengthKind::Length) {
             it.max_main = std::max(0.0, max_r.pixels) + minmax_frame;
         }
-
+        if (automatic_minimum && it.max_main >= 0) it.min_main = std::min(it.min_main, it.max_main);
 
         it.base = std::max(main_frame, base);
         it.hypothetical = it.base;
@@ -517,6 +542,10 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             resolve_length(is, kId_width, ctx, b.font_size, main_basis).kind == LengthKind::Length &&
             b.parent_layout_input.available_width >= 0 &&
             b.parent_layout_input.width == it.base && it.min_main <= it.base && it.max_main < 0;
+        if (it.measure_minimum && it.base < b.height) {
+            measure_minimum(it);
+            it.main = it.hypothetical = std::max(it.hypothetical, it.min_main);
+        }
     }
 
     // ---- Flex lines (§9.3) --------------------------------------------------
@@ -576,6 +605,10 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         }
         if (!definite_main || std::fabs(available_main - line_used) <= 1e-9) return;
         const bool growing = available_main > line_used;
+        if (!growing) {
+            for (size_t i = ln.begin; i < ln.end; ++i)
+                if (items[i].measure_minimum && items[i].shrink > 0) measure_minimum(items[i]);
+        }
         // An item that cannot flex in the needed direction is frozen up front.
         for (size_t i = ln.begin; i < ln.end; ++i) {
             Item& it = items[i];
@@ -626,18 +659,29 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
     };
     for (const Line& ln : lines) resolve_line(ln);
 
-    const std::string_view align_items = get(style, kId_align_items);
-    const auto self_align = [&](const Box& b) {
-        std::string_view self = get(b.style, kId_align_self);
-        if (self.empty() || iequals(self, "auto")) self = align_items;
-        if (self.empty() || iequals(self, "normal")) self = "stretch";
-        return self;
-    };
-
     // Nested block/grid/flex contents can contribute a first baseline too.
     // Only an item without one synthesizes from its border edge.
     const auto first_baseline = [&](BoxId box) {
         return first_in_flow_baseline(*tree, box).value_or((*tree)[box].height);
+    };
+
+    // A border-box cross size within the item's own min and max.
+    const double container_cross = column ? content_width : content_height;   // -1: indefinite
+    const auto bounded_cross = [&](const Box& ib, double size) {
+        const double item_fs = ib.font_size > 0 ? ib.font_size : font_size;
+        const double cross_frame =
+            column ? ib.padding_left + ib.padding_right + ib.border_left + ib.border_right
+                   : ib.padding_top + ib.padding_bottom + ib.border_top + ib.border_bottom;
+        const double mm_frame = is_border_box(ib.style) ? 0 : cross_frame;
+        const std::optional<double> cross_basis =
+            container_cross >= 0 ? std::optional<double>(container_cross) : std::nullopt;
+        const ResolvedLength min_c =
+            resolve_length(ib.style, column ? kId_min_width : kId_min_height, ctx, item_fs, cross_basis);
+        const ResolvedLength max_c =
+            resolve_length(ib.style, column ? kId_max_width : kId_max_height, ctx, item_fs, cross_basis);
+        if (max_c.kind == LengthKind::Length) size = std::min(size, max_c.pixels + mm_frame);
+        if (min_c.kind == LengthKind::Length) size = std::max(size, min_c.pixels + mm_frame);
+        return size;
     };
 
     // ---- Re-lay each item at its final main size, and measure the cross ----
@@ -677,12 +721,15 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
                 // has to come off the block default of filling the container.
                 const std::string_view cross_raw = get((*tree)[it.box].style, kId_width);
                 if ((cross_raw.empty() || iequals(cross_raw, "auto")) &&
-                    !iequals(self_align((*tree)[it.box]), "stretch")) {
+                    !iequals(it.align, "stretch")) {
                     const Box& cb = (*tree)[it.box];
                     const double frame =
                         cb.padding_left + cb.padding_right + cb.border_left + cb.border_right;
-                    const double fit =
-                        std::min(content_width, max_content_width(*tree, it.box, &ctx) + frame);
+                    const double available = content_width - it.cross_margins;
+                    double fit = max_content_width(*tree, it.box, &ctx) + frame;
+                    if (fit > available)
+                        fit = std::max(available, min_content_width(*tree, it.box, &ctx) + frame);
+                    fit = bounded_cross(cb, fit);
                     if (std::fabs((*tree)[it.box].width - fit) > 1e-9) {
                         if ((*tree)[it.box].cross_size_imposed) impose_main(fit);
                         else block->relayout_at(it.box, fit);
@@ -696,7 +743,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
                 block->relayout_at(it.box, (*tree)[it.box].width);
             const Box& measured = (*tree)[it.box];
             const double outer = (column ? measured.width : measured.height) + it.cross_margins;
-            if (!column && iequals(self_align(measured), "baseline")) {
+            if (!column && iequals(it.align, "baseline")) {
                 const double above = first_baseline(it.box) + measured.margin_top;
                 baseline_above = std::max(baseline_above, above);
                 baseline_below = std::max(baseline_below, outer - above);
@@ -708,7 +755,6 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
     }
 
     // ---- Cross sizes of the lines (§9.4 step 8, §9.6 align-content) --------
-    const double container_cross = column ? content_width : content_height;   // -1: indefinite
     const double cross_gap = column ? gap_px(style, kId_column_gap, ctx, font_size, content_width)
                                     : gap_px(style, kId_row_gap, ctx, font_size, content_height);
     double total_cross = 0;
@@ -842,9 +888,8 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         // before any item can be placed.
         double max_baseline = 0;
         for (size_t i = ln.begin; i < ln.end; ++i) {
-            const Box& b = (*tree)[items[i].box];
-            if (!iequals(self_align(b), "baseline")) continue;
-            max_baseline = std::max(max_baseline, first_baseline(items[i].box) + b.margin_top);
+            if (!iequals(items[i].align, "baseline")) continue;
+            max_baseline = std::max(max_baseline, first_baseline(items[i].box) + (*tree)[items[i].box].margin_top);
         }
 
         // `row-reverse` / `column-reverse`: main-start is the END edge, so the
@@ -866,7 +911,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         for (size_t k = 0; k < ln.end - ln.begin; ++k) {
             const size_t i = ln.begin + k;
             Item& it = items[i];
-            const std::string_view self = self_align((*tree)[it.box]);
+            const std::string_view self = it.align;
 
             const double outer_cross =
                 (column ? (*tree)[it.box].width : (*tree)[it.box].height) + it.cross_margins;
@@ -887,27 +932,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
                     // §9.4: the stretched size is still clamped by the item's own
                     // min/max in that axis. A `max-width: 760px` grid in a column
                     // was stretched to the page.
-                    {
-                        const Box& ib = (*tree)[it.box];
-                        const double item_fs = ib.font_size > 0 ? ib.font_size : font_size;
-                        const double cross_frame =
-                            column ? ib.padding_left + ib.padding_right + ib.border_left + ib.border_right
-                                   : ib.padding_top + ib.padding_bottom + ib.border_top + ib.border_bottom;
-                        const double mm_frame = is_border_box(ib.style) ? 0 : cross_frame;
-                        const std::optional<double> cross_basis =
-                            container_cross >= 0 ? std::optional<double>(container_cross)
-                                                 : std::nullopt;
-                        const ResolvedLength min_c = resolve_length(
-                            ib.style, column ? "min-width" : "min-height", ctx, item_fs, cross_basis);
-                        const ResolvedLength max_c = resolve_length(
-                            ib.style, column ? "max-width" : "max-height", ctx, item_fs, cross_basis);
-                        if (max_c.kind == LengthKind::Length) {
-                            stretched = std::min(stretched, max_c.pixels + mm_frame);
-                        }
-                        if (min_c.kind == LengthKind::Length) {
-                            stretched = std::max(stretched, min_c.pixels + mm_frame);
-                        }
-                    }
+                    stretched = bounded_cross((*tree)[it.box], stretched);
                     // Re-laid, not just stamped: anything inside whose layout
                     // depends on the cross size has to see the stretched value.
                     if (!column) {
@@ -933,7 +958,9 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             // `center` is symmetric and an applied stretch fills the line;
             // a stretch that could not apply (definite cross size) is
             // flex-start and flips with it.
-            if (wrap_reverse && !iequals(self, "center")) {
+            if (it.auto_cross_margin) {
+                share_out_auto_margins(&(*tree)[it.box], !column, ln.cross);
+            } else if (wrap_reverse && !iequals(self, "center")) {
                 const double now_cross =
                     (column ? (*tree)[it.box].width : (*tree)[it.box].height) + it.cross_margins;
                 cross_pos = ln.cross - now_cross - cross_pos;
@@ -957,7 +984,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
     const Item* baseline_item = &items.front();
     if (!column && !lines.empty()) {
         for (size_t i = lines.front().begin; i < lines.front().end; ++i)
-            if (iequals(self_align((*tree)[items[i].box]), "baseline")) {
+            if (iequals(items[i].align, "baseline")) {
                 baseline_item = &items[i];
                 break;
             }

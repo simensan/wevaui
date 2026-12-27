@@ -108,6 +108,12 @@ bool is_out_of_flow(const Box& b);
 double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
                               double content);
 
+// Auto margins of a flex or grid item on one axis share the free space around
+// it, and leave its self-alignment nothing to do (CSS Flexbox §8.1, CSS Grid
+// §10.2). Without free space they are zero.
+bool has_auto_margin(const ComputedStyle* style, bool block_axis);
+void share_out_auto_margins(Box* item, bool block_axis, double space);
+
 // CSS 2.1 §9.4.1: overflow other than visible, a display that is flow-root /
 // flex / grid / inline-block / table-ish, an absolute or fixed position, or a
 // float. A BFC root's own margins never collapse with its in-flow children.
@@ -225,6 +231,9 @@ public:
     // it back to the content. `definite` is whether percentage heights inside
     // may resolve against it: not for an item of an auto-height column.
     void relayout_at_size(BoxId id, double width, double height, bool definite = true);
+
+    // The height the box would have if its own were auto. Costs two layouts.
+    double measure_auto_height(BoxId id);
 
     // CSS 2.1 §10.3.5. Used by floats, inline-block atoms and grid items that
     // are not stretched, all of which hug their content rather than filling

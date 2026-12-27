@@ -3530,12 +3530,62 @@ void test_abi_incremental_out_of_flow_sizes() {
         }
 }
 
+// Percentages of a size that a row or an area took from its contents.
+void test_abi_incremental_percentage_of_content() {
+    check_steps_match_fresh("width", "<div class=f><div class=f><div style='width:80%'><div id=t></div></div></div></div>",
+        ".f{display:flex}#t{background:#123;height:9px}",
+        {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:19px"}, {"#t", "style", ""}});
+    check_steps_match_fresh("height", "<div style='display:grid'><div style='display:flex'><div style='height:100%'>"
+        "<div id=t style='height:70px'></div></div></div></div><p>aa</p>", "#t{background:#123}",
+        {{"#t", "style", "height:20px"}, {"#t", "style", "height:30px"}, {"#t", "style", ""}});
+}
+
+// An inline box between blocks that has nothing to show until it has padding.
+void test_abi_incremental_empty_inline_box() {
+    check_steps_match_fresh("empty inline box", "<div></div><span id=t></span>", "#t{background:#123}",
+        {{"#t", "style", "color:#123"}, {"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:9px"}});
+}
+
 // Vertical text beside something that changes, laid out twice at one size.
 void test_abi_incremental_vertical_grid_item() {
     check_steps_match_fresh("vertical grid item",
         "<div id=g><div></div><div></div>aaaa<div id=v>aa aaa aa<i id=t></i></div></div>",
         "#g{display:grid}#v{writing-mode:vertical-rl;width:120px}i{display:block;height:5px}",
         {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
+}
+
+// Contents that decide how far a column item with a height of its own shrinks.
+void test_abi_incremental_automatic_minimum() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* item : {"height:80px", "height:80px;max-height:60px", "height:50%", "height:80px;overflow:hidden",
+                             "height:60px;flex:0 1 10px"}) {
+        const std::string html = std::string("<div id=w><div id=a style='") + item + "'><p id=t style='height:80px'>a</p>"
+            "<p style='height:20%'></p></div><div id=b style='" + item + "'><p id=u style='height:30px'>a</p></div></div>" + rest;
+        check_steps_match_fresh(item, html.c_str(),
+            "p{margin:0;background:#345}#w{display:flex;flex-direction:column;width:200px;height:110px}#a,#b{background:#123}",
+            {{"#t", "style", "height:50px"}, {"#u", "style", "height:75px"}, {"#t", "style", "height:10px"},
+             {"#t", "style", "height:95px"}, {"#u", nullptr, "aaaa aaaa aaaa aaaa aaaa"}, {"#w", "style", "height:300px"},
+             {"#t", "style", "height:60px"}, {"#w", "style", ""}});
+    }
+}
+
+// Auto margins around something whose size changes, or whose container's does.
+void test_abi_incremental_auto_margins() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* display : {"flex", "flex;flex-direction:column", "flex;flex-wrap:wrap-reverse", "grid",
+                                "grid;grid-template-columns:auto auto"})
+        for (const char* margin : {"auto", "auto 0", "0 auto", "auto 3px 0 auto"}) {
+            const std::string html = std::string("<div id=w style='display:") + display + "'><div id=a style='margin:" +
+                margin + "'><p id=t>aa</p></div><div id=b style='margin:" + margin +
+                ";width:50px'><p id=u>aa</p></div><p id=v>aaa</p></div>" + rest;
+            check_steps_match_fresh(margin, html.c_str(),
+                "p{margin:0;background:#345}#w{width:300px;min-height:90px;padding:9px;background:#567}#a,#b{background:#123}",
+                {{"#t", nullptr, "aaaaa aaaa aaaa aaaaa aa aaaa"}, {"#u", "style", "padding:7px"}, {"#u", "style", "height:30px"},
+                 {"#v", "style", "height:130px"}, {"#t", nullptr, "a"}, {"#w", "style", (std::string("height:200px;display:") + display).c_str()},
+                 {"#u", nullptr, "aaa"}, {"#t", "style", "width:70px"}});
+        }
 }
 
 // An edit behind an ellipsis changes nothing in sight of its own box, but the

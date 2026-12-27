@@ -55,7 +55,11 @@
     X(test_abi_incremental_out_of_flow_sizes) \
     X(test_abi_incremental_positioned_boxes_in_text) \
     X(test_abi_incremental_text_behind_an_ellipsis) \
+    X(test_abi_incremental_auto_margins) \
+    X(test_abi_incremental_automatic_minimum) \
     X(test_abi_incremental_vertical_grid_item) \
+    X(test_abi_incremental_empty_inline_box) \
+    X(test_abi_incremental_percentage_of_content) \
     X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
@@ -260,6 +264,9 @@
     X(test_relative_inline_boxes) \
     X(test_cut_text_keeps_its_width) \
     X(test_nested_inline_boxes_over_lines) \
+    X(test_automatic_minimum_of_flex_items) \
+    X(test_auto_margins_on_the_cross_axis) \
+    X(test_column_items_that_fit_their_content) \
     X(test_spaces_collapse_across_inline_boxes) \
     X(test_border_box_floors_at_its_own_frame) \
     X(test_aspect_ratio_height_respects_box_sizing) \

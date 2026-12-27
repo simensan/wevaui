@@ -2392,7 +2392,7 @@ double block_intrinsic_contribution(const BoxTree& tree, BoxId id,
 ParentLayoutInput measure_parent_layout_input(const BoxTree& tree, BoxId id,
                                               double available_width, const LayoutContext& ctx) {
     const IntrinsicWidths widths = intrinsic_widths<true, true>(tree, id, &ctx);
-    return {available_width, tree[id].width, tree[id].height, widths.minimum, widths.maximum};
+    return {available_width, tree[id].width, tree[id].height, widths.minimum, widths.maximum, -1};
 }
 
 std::pair<double, double> block_intrinsic_contributions(const BoxTree& tree, BoxId id,
