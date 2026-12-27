@@ -10,7 +10,7 @@ covered by `libweva/tests`; the host tests there show the host opted in.
 
 | Behaviour | Decided | Godot host (`hosts/godot`) | Unity host (`Packages/com.wevaui`) |
 |---|---|---|---|
-| Wheel notch = 100 CSS px (Chrome's `WHEEL_DELTA`) | host, both 100 since 2026-09-13 | `weva_node.cpp` `step = 100 * factor`; `input_integration_tests.gd` "one wheel notch scrolls Chrome's 100px" | `NativeInputFeed.WheelLine = 100`; `NativeInputFeedTests.WheelNotchScrollsWhatChromeScrolls` |
+| Wheel notch = 100 CSS px (Chrome's `WHEEL_DELTA`); notches in one frame add up | host, both 100 since 2026-09-13 | `weva_node.cpp` `step = 100 * factor`; `input_integration_tests.gd` "one wheel notch scrolls Chrome's 100px" | `NativeInputFeed.WheelLine = 100`; `NativeInputFeedTests.WheelNotchScrollsWhatChromeScrolls`, `WheelNotchesOfOneFrameAddUp`, `WheelInThePlatformRangeScrollsTheSame` |
 | Wheel scrolls the container under the pointer | core | `input_integration_tests.gd` wheel case | `NativeInputTests.Wheel_ScrollsTheContainerUnderThePointer_AndReportsIt` |
 | Held key auto-repeats (0.5 s delay, then interval) | core, ABI 39, opt-in; Godot uses the OS echo instead | OS `echo` events; `input_integration_tests.gd` "held Backspace repeats" | `SetKeyRepeat(0.5, 0.03)`; `NativeInputFeedTests.HeldKeyRepeatsThroughTheCoreOnTheInputClock`; `test_c_abi_input_repeat.cpp` |
 | Double-click selects the word (0.5 s, 4 px) | core, ABI 39, opt-in; Godot uses the OS double-click flag | `weva_node.cpp` `is_double_click()` → `select_word_at`; `render_tests.gd` word selection | `SetDoubleClick(0.5, 4)`; `NativeInputFeedTests.DoubleClickSelectsTheWordUnderIt`; `test_c_abi_input_repeat.cpp` |

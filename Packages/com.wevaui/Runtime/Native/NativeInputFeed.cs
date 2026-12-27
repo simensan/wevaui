@@ -204,6 +204,19 @@ namespace Weva.Native
             return m;
         }
 
+        // What one notch reads as. A frame's notches are added up, so the size
+        // of the value does not tell the unit; the project's setting does.
+        private static float WheelNotch(Vector2 wheel)
+        {
+#if WEVA_INPUTSYSTEM_SCROLL_RANGE
+            bool windows = Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor;
+            return windows && InputSystem.settings.scrollDeltaBehavior == InputSettings.ScrollDeltaBehavior.KeepPlatformSpecificInputRange ? 120f : 1f;
+#else
+            // An Input System before 1.9 has no such setting: guess.
+            return Mathf.Max(Mathf.Abs(wheel.x), Mathf.Abs(wheel.y)) >= 30f ? 120f : 1f;
+#endif
+        }
+
         /// <summary>Kept for callers that only know the height; the surface is taken to be unbounded in x.</summary>
         public void Tick(int viewportHeight) => Tick(int.MaxValue, viewportHeight);
 
@@ -272,12 +285,10 @@ namespace Weva.Native
                     Vector2 wheel = mouse.scroll.ReadValue();
                     if (wheel != Vector2.zero)
                     {
-                        // Input System reports notches (sign: up is positive); a
-                        // browser scrolls WheelLine px per notch, down being positive.
-                        float dx = wheel.x / 120f;
-                        float dy = -wheel.y / 120f;
-                        if (Mathf.Abs(wheel.y) <= 1f && Mathf.Abs(wheel.x) <= 1f) { dx = wheel.x; dy = -wheel.y; }
-                        if (_doc.Scroll(p.x, p.y, dx * WheelLine, dy * WheelLine)) Consumed = true;
+                        // The Input System's up is positive; a browser scrolls
+                        // WheelLine px per notch, down being positive.
+                        float line = WheelLine / WheelNotch(wheel);
+                        if (_doc.Scroll(p.x, p.y, wheel.x * line, -wheel.y * line)) Consumed = true;
                     }
                     if (p != _pointer || buttons != _buttons || _pointerCleared)
                     {

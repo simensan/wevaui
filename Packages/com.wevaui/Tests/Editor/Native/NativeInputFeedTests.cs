@@ -448,6 +448,50 @@ namespace Weva.Tests.EditorTests.Native
             Tick();
         }
 
+        private double ScrollTop(string selector)
+        {
+            _doc.Update(0);                                         // Boxes() reports the last published layout
+            uint element = _doc.Query(selector);
+            foreach (weva_box box in _doc.Boxes())
+                if (box.element == element && box.kind == (uint)weva_box_kind.WEVA_BOX_BLOCK) return box.scroll_y;
+            return -1;
+        }
+
+        private const string List = "<div id=list><div id=tall></div></div>";
+        private const string ListCss = "#list{height:100px;overflow:auto;width:200px} #tall{height:2000px}";
+
+        // The Input System adds up the wheel events of one update.
+        [TestCase(-2f, 200)]
+        [TestCase(-5f, 500)]
+        [TestCase(-0.25f, 25)]
+        public void WheelNotchesOfOneFrameAddUp(float notches, double expected)
+        {
+            Load(List, ListCss);
+            Set(_mouse.position, Middle("#list"));
+            Tick();
+            Set(_mouse.scroll, new Vector2(0, notches));
+            Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(expected).Within(0.01));
+        }
+
+#if WEVA_INPUTSYSTEM_SCROLL_RANGE
+        // A project can keep the platform's own wheel range, 120 a notch on Windows.
+        [TestCase(-120f, 100)]
+        [TestCase(-240f, 200)]
+        [TestCase(-12f, 10)]
+        public void WheelInThePlatformRangeScrollsTheSame(float delta, double expected)
+        {
+            Assume.That(Application.platform, Is.EqualTo(RuntimePlatform.WindowsEditor));
+            InputSystem.settings.scrollDeltaBehavior = InputSettings.ScrollDeltaBehavior.KeepPlatformSpecificInputRange;
+            Load(List, ListCss);
+            Set(_mouse.position, Middle("#list"));
+            Tick();
+            Set(_mouse.scroll, new Vector2(0, delta));
+            Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(expected).Within(0.01));
+        }
+#endif
+
         private const string Column =
             "<button id=a>A</button><button id=b>B</button><button id=c>C</button>";
         private const string ColumnCss = "button{display:block;width:100px;height:40px;margin:0}";
