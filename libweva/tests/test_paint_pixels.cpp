@@ -31,7 +31,9 @@ struct Page {
     int width, height;
     std::vector<uint8_t> pixels;
 
-    explicit Page(const std::string& body, int w = 400, int h = 300) : width(w), height(h) {
+    explicit Page(const std::string& body, int w = 400, int h = 300,
+                  const weva_font_backend* font = nullptr)
+        : width(w), height(h) {
         weva_config cfg{};
         cfg.viewport_width = w;
         cfg.viewport_height = h;
@@ -42,6 +44,7 @@ struct Page {
             if (buffer && capacity >= sizeof(k_quad_png)) std::memcpy(buffer, k_quad_png, sizeof(k_quad_png));
             return sizeof(k_quad_png);
         }, nullptr);
+        if (font) weva_document_set_font_backend(doc, font, 1);
         const std::string css = "html,body{margin:0;background:#fff}";
         weva_document_add_css(doc, css.data(), css.size());
         weva_document_load_html(doc, body.data(), body.size());
@@ -113,6 +116,101 @@ void test_gradient_corner_angles() {
     CHECK(p.near(198, 121, 250, 0, 5));
     CHECK(p.near(1, 181, 5, 0, 250));
     CHECK(p.near(1, 228, 124, 0, 130));
+}
+
+// A colour filter applies once, in sRGB, whatever the box paints with.
+void test_color_filters_on_every_paint_path() {
+    const Page p("<style>div,img{width:40px;height:40px;position:absolute;top:0}.r{border-radius:8px}</style>"
+                 "<div style='left:0;background:linear-gradient(#808080,#808080);filter:brightness(.5)'></div>"
+                 "<div style='left:50px;background:linear-gradient(#ff8040,#ff8040);filter:invert(1)'></div>"
+                 "<div style='left:100px;background:linear-gradient(#ff8040,#ff8040);filter:opacity(.5)'></div>"
+                 "<div style='left:150px;background:linear-gradient(#ff8040,#ff8040);filter:grayscale(1)'></div>"
+                 "<div class=r style='left:200px;background:#808080;filter:brightness(.5)'></div>"
+                 "<div class=r style='left:250px;background:#808080;border:1px solid #808080;"
+                 "box-sizing:border-box;filter:brightness(.5)'></div>"
+                 "<div class=r style='left:300px;background:#ff8040;filter:invert(1)'></div>"
+                 "<div style='left:350px;background:#ff8040;filter:blur(2px) brightness(.5)'></div>"
+                 "<img src=quad.png style='left:0;top:50px;filter:brightness(.5)'>"
+                 "<div style='left:50px;top:50px;width:20px;height:20px;border:10px solid transparent;"
+                 "border-image-source:url(quad.png);border-image-slice:1;filter:invert(1)'></div>"
+                 "<div style='left:100px;top:50px;background:#ff8040;filter:blur(2px) invert(1)'></div>"
+                 "<div style='left:150px;top:50px;background:#ff8040;filter:blur(2px) grayscale(1)'></div>"
+                 "<div style='left:200px;top:50px;width:1px;height:1px;"
+                 "box-shadow:20px 20px 4px 15px #808080;filter:brightness(.5)'></div>");
+    CHECK(p.near(20, 20, 64, 64, 64));
+    CHECK(p.near(70, 20, 0, 127, 191));
+    CHECK(p.near(120, 20, 255, 192, 160));
+    CHECK(p.near(170, 20, 150, 150, 150));
+    CHECK(p.near(220, 20, 64, 64, 64));
+    CHECK(p.near(270, 20, 64, 64, 64));
+    CHECK(p.near(320, 20, 0, 127, 191));
+    CHECK(p.near(370, 20, 127, 64, 32));
+    CHECK(p.near(38, 88, 128, 128, 128));   // the image's white corner
+    CHECK(p.near(53, 53, 0, 255, 255));     // the border image's red corner
+    CHECK(p.near(120, 70, 0, 127, 191));
+    CHECK(p.near(170, 70, 150, 150, 150));
+    CHECK(p.near(220, 70, 64, 64, 64));
+}
+
+// The colours of a colour glyph (an emoji) are filtered as well, and only for
+// the text under the filter.
+void test_color_filters_on_color_glyphs() {
+    weva_font_backend font{};
+    font.face_metrics = [](void*, uint64_t, double px, double* ascent, double* descent, double* gap) -> int32_t {
+        *ascent = px;
+        *descent = *gap = 0;
+        return 1;
+    };
+    font.glyph_index = [](void*, uint64_t, uint32_t codepoint, uint32_t* glyph) -> int32_t {
+        *glyph = codepoint;
+        return 1;
+    };
+    font.glyph_metrics = [](void*, uint64_t, uint32_t, double px, double* advance, double* x, double* y,
+                            int32_t* w, int32_t* h) -> int32_t {
+        *advance = *y = px;
+        *x = 0;
+        *w = *h = static_cast<int32_t>(px);
+        return 1;
+    };
+    // A block that fills the em: plain for 'a', #ff8040 texels for 'E'.
+    font.rasterize = [](void*, uint64_t, uint32_t glyph, double px, weva_glyph_bitmap* out) -> int32_t {
+        static std::vector<uint8_t> coverage, rgba;
+        const size_t n = static_cast<size_t>(px) * static_cast<size_t>(px);
+        coverage.assign(n, 255);
+        rgba.clear();
+        for (size_t i = 0; i < n; ++i) rgba.insert(rgba.end(), {0xff, 0x80, 0x40, 0xff});
+        out->width = out->height = static_cast<int32_t>(px);
+        out->alpha = coverage.data();
+        out->rgba = glyph == 'E' ? rgba.data() : nullptr;
+        return 1;
+    };
+    font.shape = [](void*, uint64_t, const char* utf8, size_t length, double px, uint32_t* glyphs,
+                    double* advances, uint32_t* clusters, size_t capacity) -> size_t {
+        for (size_t i = 0; i < length && i < capacity; ++i) {
+            glyphs[i] = static_cast<unsigned char>(utf8[i]);
+            advances[i] = px;
+            clusters[i] = static_cast<uint32_t>(i);
+        }
+        return length;
+    };
+    const Page p("<style>div{position:absolute;left:0;font:20px/20px x;color:#ff8040}</style>"
+                 "<div style='top:0'>aE</div><div style='top:20px;filter:invert(1)'>aEaE</div>"
+                 "<div style='top:40px;filter:grayscale(1)'>EaE</div>", 400, 300, &font);
+    CHECK(p.near(10, 10, 255, 128, 64) && p.near(30, 10, 255, 128, 64));
+    for (int x : {10, 30, 50, 70}) CHECK(p.near(x, 30, 0, 127, 191));
+    for (int x : {10, 30, 50}) CHECK(p.near(x, 50, 150, 150, 150));
+}
+
+// A blurred text shadow has the colour it was given: its texels are sRGB.
+void test_blurred_text_shadow_color() {
+    const Page p("<style>div{position:absolute;left:0;font:80px/100px Arial;color:transparent;width:300px}</style>"
+                 "<div style='top:0;text-shadow:0 0 1px #808080'>H</div>"
+                 "<div style='top:100px;text-shadow:0 0 1px #ff8800'>H</div>"
+                 "<div style='top:200px;text-shadow:0 0 1px #808080;filter:brightness(.5)'>H</div>");
+    // On a stem of the stub font's "H", well inside the blur's edge.
+    CHECK(p.near(4, 20, 128, 128, 128));
+    CHECK(p.near(4, 120, 255, 136, 0));
+    CHECK(p.near(4, 220, 64, 64, 64));
 }
 
 // A column rule stands between two columns that both have content, including

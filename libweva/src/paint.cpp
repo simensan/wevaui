@@ -411,13 +411,14 @@ float linear_to_srgb_f(float v) {
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - 0.055f;
 }
 
+LinearColor filter_color(const LinearColor& c, const ColorFilter& f) {
+    float r = linear_to_srgb_f(c.r), g = linear_to_srgb_f(c.g), b = linear_to_srgb_f(c.b), a = c.a;
+    f.apply_srgb(&r, &g, &b, &a);
+    return LinearColor(srgb_to_linear_f(r), srgb_to_linear_f(g), srgb_to_linear_f(b), a);
+}
+
 void filter_vertices(std::vector<Vertex>* vertices, const ColorFilter& f) {
-    for (Vertex& v : *vertices) {
-        float r = linear_to_srgb_f(v.color.r), g = linear_to_srgb_f(v.color.g),
-              b = linear_to_srgb_f(v.color.b), a = v.color.a;
-        f.apply_srgb(&r, &g, &b, &a);
-        v.color = LinearColor(srgb_to_linear_f(r), srgb_to_linear_f(g), srgb_to_linear_f(b), a);
-    }
+    for (Vertex& v : *vertices) v.color = filter_color(v.color, f);
 }
 
 // Straight-alpha sRGB8 texels, in place (generated backgrounds).
@@ -704,8 +705,9 @@ void draw_mesh(Mesh&& mesh, RenderInterface* backend, TextureHandle tex, double 
         if (clip) ++g_paint_profile.submit_clipped;
     }
     // A colour filter rewrites the vertex colours: the whole story for solid
-    // geometry and coverage text; textured draws had their texels filtered
-    // where they were generated (see filter_rgba), and keep white vertices.
+    // geometry and coverage text. A textured draw has its texels filtered
+    // where they are generated (see filter_rgba) and passes no filter here:
+    // vertices multiply texels, so filtering both would apply it twice.
     if (filter) filter_vertices(&mesh.vertices, *filter);
     if (clip) {
         // Into screen space first, then geometric clipping, innermost clip
@@ -1316,12 +1318,7 @@ bool paint_blurred_box_shadow(const Shadow& sh, const Rect& border_box, const Bo
 
     // A filter rewrites the shadow's colour; it is flat, so filtering it here
     // is the same as filtering every texel and costs one call.
-    LinearColor col = sh.color;
-    if (filter) {
-        float a = col.a;
-        filter->apply_srgb(&col.r, &col.g, &col.b, &a);
-        col.a = a;
-    }
+    const LinearColor col = filter ? filter_color(sh.color, *filter) : sh.color;
     if (col.a <= 0) return true;   // nothing to draw, but handled
 
     const double sigma = sh.blur * 0.5;
@@ -1419,7 +1416,7 @@ bool paint_blurred_box_shadow(const Shadow& sh, const Rect& border_box, const Bo
         v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                        static_cast<float>((v.position.y - area.y) / area.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, nullptr);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -1567,6 +1564,18 @@ void append_image_versions(std::string& key, const std::vector<BackgroundLayer>&
     }
 }
 
+// Texels that went through a colour filter are not those of the same picture
+// without it.
+void append_filter_input(std::string& key, const ColorFilter* filter) {
+    append_texture_input(key, filter != nullptr);
+    if (!filter) return;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) append_texture_input(key, filter->m[r][c]);
+        append_texture_input(key, filter->add[r]);
+    }
+    append_texture_input(key, filter->alpha);
+}
+
 // <img> uses the same rasterizer as layered backgrounds, but its inputs come
 // from src/object-fit/object-position. Own the key; never retain image pointers.
 std::string replaced_image_key(const BackgroundLayer& layer, const Rect& area,
@@ -1589,14 +1598,7 @@ std::string replaced_image_key(const BackgroundLayer& layer, const Rect& area,
     append_texture_input(key, ctx.viewport_width_px);
     append_texture_input(key, ctx.viewport_height_px);
     append_texture_input(key, ctx.dpi_pixels_per_inch);
-    append_texture_input(key, filter != nullptr);
-    if (filter) {
-        for (int r=0; r<3; ++r) {
-            for (int c=0; c<3; ++c) append_texture_input(key, filter->m[r][c]);
-            append_texture_input(key, filter->add[r]);
-        }
-        append_texture_input(key, filter->alpha);
-    }
+    append_filter_input(key, filter);
     return key;
 }
 
@@ -1671,15 +1673,7 @@ std::string background_key(const ComputedStyle* style, const LinearColor& color,
             num(l.shift_y);
         }
     }
-    // A colour filter rewrites the texels, so two boxes alike but for their
-    // filter are not the same texture.
-    if (filter) {
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) num(filter->m[r][c]);
-            num(filter->add[r]);
-        }
-        num(filter->alpha);
-    }
+    if (filter) append_filter_input(k, filter);
     return k;
 }
 
@@ -2476,6 +2470,54 @@ void fill_rounded(const Rect& r, double radius, const LinearColor& color, Render
     draw_mesh(std::move(mesh), backend, {}, opacity, xf, clip, filter);
 }
 
+// Draws a run's glyphs. A filter works on the vertex colour of coverage
+// glyphs, but a colour glyph's colours are texels in the atlas every run
+// shares, so under a filter it is drawn from a filtered copy.
+void draw_glyphs(Mesh&& text, const std::vector<uint32_t>& color_quads, const PaintContext& paint,
+                 TextureHandle atlas_texture, const PaintState& state, const Transform2D* xf,
+                 const ClipNode* clip) {
+    const ColorFilter* filter = state.filter.get();
+    if (filter) {
+        const int aw = paint.atlas->width(), ah = paint.atlas->height();
+        for (size_t i = color_quads.size(); i-- > 0;) {
+            const Vertex* corner = &text.vertices[size_t{color_quads[i]} * 4];
+            const int x = static_cast<int>(std::lround(corner[0].tex_coord.x * aw));
+            const int y = static_cast<int>(std::lround(corner[0].tex_coord.y * ah));
+            const int w = static_cast<int>(std::lround(corner[2].tex_coord.x * aw)) - x;
+            const int h = static_cast<int>(std::lround(corner[2].tex_coord.y * ah)) - y;
+            std::string key("glyph|");
+            for (const int v : {x, y, w, h}) append_texture_input(key, v);
+            append_texture_input(key, paint.atlas->slot_version());
+            append_filter_input(key, filter);
+            TextureHandle tex;
+            if (paint.texture_cache) tex = paint.texture_cache->get(key);
+            if (!tex) {
+                const uint8_t* atlas = paint.atlas->pixels().data();
+                std::vector<uint8_t> rgba;
+                for (int row = y; row < y + h; ++row) {
+                    const uint8_t* start = atlas + (static_cast<size_t>(row) * aw + x) * 4;
+                    rgba.insert(rgba.end(), start, start + static_cast<size_t>(w) * 4);
+                }
+                filter_rgba(&rgba, *filter);
+                tex = paint.backend->generate_texture(rgba, {w, h});
+                if (paint.texture_cache) paint.texture_cache->put(key, tex);
+                else if (paint.owned_textures) paint.owned_textures->push_back(tex);
+            }
+            Mesh glyph;
+            glyph.vertices.assign(corner, corner + 4);
+            glyph.indices = {0, 1, 2, 0, 2, 3};
+            for (int k = 0; k < 4; ++k) {
+                glyph.vertices[k].tex_coord = {k == 1 || k == 2 ? 1.f : 0.f, k >= 2 ? 1.f : 0.f};
+            }
+            const auto quad = text.indices.begin() + static_cast<std::ptrdiff_t>(color_quads[i]) * 6;
+            text.indices.erase(quad, quad + 6);
+            draw_mesh(std::move(glyph), paint.backend, tex, state.opacity, xf, clip);
+        }
+    }
+    if (text.indices.empty()) return;
+    draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, clip, filter);
+}
+
 void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double y, double fs,
                         const PaintContext& paint, TextureHandle atlas_texture,
                         const PaintState& state, const Transform2D* xf) {
@@ -2610,14 +2652,15 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
             }
         }
         Mesh text;
-        build_text_geometry(t.text, text_left, baseline, fs, color, paint, &text, spacing, &face, xf);
+        std::vector<uint32_t> color_quads;
+        build_text_geometry(t.text, text_left, baseline, fs, color, paint, &text, spacing, &face, xf, &color_quads);
         const int deco = decoration_flags_of(b.style);
         double run_w = 0;
         if (deco) {
             for (const Vertex& v : text.vertices)
                 run_w = std::max<double>(run_w, v.position.x - text_left);
         }
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, text_clip, state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, text_clip);
         if (!t.placeholder && paint.caret.element == &e &&
             paint.caret.composition_to > paint.caret.composition_from) {
             const double from = advance_to(paint.caret.composition_from);
@@ -2901,7 +2944,7 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
         v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                        static_cast<float>((v.position.y - area.y) / area.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, filter);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -2989,12 +3032,14 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
     if (paint.texture_cache) {
         key = border_image_key(b.style, border_box.width, border_box.height, bi);
         append_texture_input(key, source->resource_version);
+        append_filter_input(key, filter);
         tex = paint.texture_cache->get(key);
     }
     if (!tex) {
         std::vector<uint8_t> rgba;
         rasterize_border_image(bi, border_box.width, border_box.height, tex_w, tex_h, &rgba);
         if (rgba.empty()) return false;
+        if (filter) filter_rgba(&rgba, *filter);
         tex = paint.backend->generate_texture(rgba, {tex_w, tex_h});
         if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
         else if (paint.owned_textures) paint.owned_textures->push_back(tex);
@@ -3008,7 +3053,7 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
         v.tex_coord = {static_cast<float>((v.position.x - border_box.x) / border_box.width),
                        static_cast<float>((v.position.y - border_box.y) / border_box.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, filter);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -3121,18 +3166,7 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
                       font_size, letter_spacing, static_cast<unsigned long long>(face.id), sh.blur,
                       sh.color.r, sh.color.g, sh.color.b, sh.color.a, sh.x, sh.y);
         key = buf;
-        if (filter) {
-            for (int r = 0; r < 3; ++r) {
-                for (int c = 0; c < 3; ++c) {
-                    std::snprintf(buf, sizeof(buf), "%.4f;", filter->m[r][c]);
-                    key += buf;
-                }
-                std::snprintf(buf, sizeof(buf), "%.4f;", filter->add[r]);
-                key += buf;
-            }
-            std::snprintf(buf, sizeof(buf), "%.4f|", filter->alpha);
-            key += buf;
-        }
+        append_filter_input(key, filter);
         key.append(text);
     }
 
@@ -3186,15 +3220,9 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
     std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4, 0);
     const std::vector<uint8_t>& atlas = paint.atlas->pixels();
     const int aw = paint.atlas->width();
-    LinearColor col = sh.color;
-    if (filter) {
-        float a = col.a;
-        filter->apply_srgb(&col.r, &col.g, &col.b, &a);
-        col.a = a;
-    }
-    const auto byte = [](float v) {
-        return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
-    };
+    const LinearColor col = filter ? filter_color(sh.color, *filter) : sh.color;
+    // Texels are sRGB; the resolved colour is linear.
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(linear_to_srgb_f(v) * 255.0f)); };
     // Straight alpha, which is what blur_rgba expects; the shadow's colour is
     // flat and only its coverage varies.
     const uint8_t cr = byte(col.r), cg = byte(col.g), cb = byte(col.b);
@@ -3238,7 +3266,7 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
         v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                        static_cast<float>((v.position.y - area.y) / area.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, nullptr);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -3753,6 +3781,19 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) push_clip(&state, std::move(poly));
     }
 
+    // `filter`'s colour functions apply to the box and its subtree, composed
+    // under any filter already in force; drop-shadow()s paint as outer
+    // shadows of the border box.
+    std::vector<Shadow> drop_shadows;
+    if (decorated && b.style && b.width > 0 && b.height > 0) {
+        ColorFilter own;
+        if (parse_color_filter(b.style, ctx, fs, &own, &drop_shadows)) {
+            auto combined = std::make_shared<ColorFilter>(own);
+            if (state.filter) combined->then(*state.filter);
+            state.filter = std::move(combined);
+        }
+    }
+
     // `filter: blur()`: the box's own paint — background and shape — is
     // rasterized with room around it, blurred, and drawn as one texture; its
     // border and shadows are folded into that (dropped, for now), and its
@@ -3776,8 +3817,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             std::string key, shared_key;
             TextureHandle tex;
             if (paint.texture_cache && b.style) {
-                key = background_key(b.style, bg, border_box.width, border_box.height, radii, fs, blur, nullptr,
-                                     &layers, tex_w, tex_h);
+                key = background_key(b.style, bg, border_box.width, border_box.height, radii, fs, blur,
+                                     state.filter.get(), &layers, tex_w, tex_h);
                 shared_key = shared_background_key("filter", key, layers, ctx);
                 append_image_versions(key, layers);
                 if (!shared_key.empty()) append_image_versions(shared_key, layers);
@@ -3786,6 +3827,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             if (!tex) {
                 if (g_paint_profile.on) ++g_paint_profile.filter_textures;
                 const BorderRadii job_radii = radii;
+                const std::shared_ptr<const ColorFilter> job_filter = state.filter;
                 // A wide blur is drawn on a coarser grid and resampled; see ReducedBlur.
                 const ReducedBlur grid = reduced_blur_grid(tex_w - 2 * pad, tex_h - 2 * pad, blur * scale);
                 const int raster_w = grid.reduced ? grid.width() : tex_w;
@@ -3807,6 +3849,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                     ProfileScope convolution(&g_paint_profile.filter_blur);
                     blur_rgba(raster, raster_w, raster_h, grid.reduced ? grid.sigma() : blur * scale);
                     if (grid.reduced) upsample_blurred(coarse, grid, tex_w, tex_h, pad, rgba);
+                    if (job_filter) filter_rgba(rgba, *job_filter);
                 });
                 if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
                 else if (paint.owned_textures) paint.owned_textures->push_back(tex);
@@ -3820,21 +3863,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                                static_cast<float>((v.position.y - area.y) / area.height)};
             }
-            draw_mesh(std::move(mesh), paint.backend, tex, state.opacity, xf, state.clip.get(), state.filter.get());
+            draw_mesh(std::move(mesh), paint.backend, tex, state.opacity, xf, state.clip.get());
             blurred = true;
-        }
-    }
-
-    // `filter`'s colour functions apply to the box and its subtree, composed
-    // under any filter already in force; drop-shadow()s paint as outer
-    // shadows of the border box.
-    std::vector<Shadow> drop_shadows;
-    if (decorated && b.style && b.width > 0 && b.height > 0) {
-        ColorFilter own;
-        if (parse_color_filter(b.style, ctx, fs, &own, &drop_shadows)) {
-            auto combined = std::make_shared<ColorFilter>(own);
-            if (state.filter) combined->then(*state.filter);
-            state.filter = std::move(combined);
         }
     }
 
@@ -3969,11 +3999,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             !radii.is_zero() && b.width > 0 && b.height > 0) {
             LinearColor c = bg_color;
             c.a *= static_cast<float>(std::max(0.0, state.opacity));
-            if (state.filter) {
-                float a = c.a;
-                state.filter->apply_srgb(&c.r, &c.g, &c.b, &a);
-                c.a = a;
-            }
+            if (state.filter) c = filter_color(c, *state.filter);
             RoundedRect shape;
             shape.x = border_box.x;
             shape.y = border_box.y;
@@ -4123,10 +4149,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             }
         }
         Mesh text;
+        std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, 0, rotated_baseline, b.font_size, text_color, paint, &text,
-                            spacing, &run_face);
+                            spacing, &run_face, nullptr, &color_quads);
         turn(&text, 0, 0);
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
     }
 
     // A text run's own y is its top; the baseline is where the glyphs sit, and
@@ -4187,8 +4214,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             }
         }
         Mesh text;
+        std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, x, baseline, b.font_size, text_color, paint, &text, spacing,
-                            &run_face, xf);
+                            &run_face, xf, &color_quads);
         // `background-clip: text`: the run's element paints its gradient
         // through the glyphs. Each glyph vertex takes the gradient's colour
         // at its position over the run — right for a run-wide gradient,
@@ -4222,7 +4250,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
         // The handle from the single up-front upload, never a fresh one: see
         // prepare_glyphs.
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
     }
 
     // A preserved tab has no glyph ink, but text decoration spans its advance.
@@ -4569,7 +4597,7 @@ void paint_box_decorations(const BoxTree& tree, BoxId id, const LayoutContext& c
 void build_text_geometry(std::string_view text, double x, double baseline_y, double font_size,
                          const LinearColor& color, const PaintContext& paint, Mesh* out,
                          double letter_spacing, const FaceHandle* face_override,
-                         const Transform2D* transform) {
+                         const Transform2D* transform, std::vector<uint32_t>* color_quads) {
     ProfileScope prof(&g_paint_profile.text);
     if (!paint.font || !paint.atlas || text.empty()) return;
     const FaceHandle face = face_override ? *face_override : paint.face;
@@ -4628,6 +4656,7 @@ void build_text_geometry(std::string_view text, double x, double baseline_y, dou
                 // tint a colour font's glyphs).
                 const LinearColor glyph_color =
                     slot->is_color ? LinearColor(1.f, 1.f, 1.f, color.a) : color;
+                if (slot->is_color && color_quads) color_quads->push_back(base / 4);
                 const auto v = [&](double px, double py, float u, float w) {
                     Vertex vt;
                     vt.position = {static_cast<float>(px), static_cast<float>(py)};

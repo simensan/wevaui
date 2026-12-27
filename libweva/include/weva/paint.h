@@ -247,10 +247,12 @@ void paint_tree(const BoxTree& tree, BoxId root, const LayoutContext& ctx,
 // `letter_spacing` is added after every glyph, as layout added it when it
 // measured the run; without it each word draws narrower than the box that
 // was laid out for it and the gaps between words grow.
+// `color_quads` receives which quads show a colour glyph.
 void build_text_geometry(std::string_view text, double x, double baseline_y, double font_size,
                          const LinearColor& color, const PaintContext& paint, Mesh* out,
                          double letter_spacing = 0, const FaceHandle* face = nullptr,
-                         const Transform2D* transform = nullptr);
+                         const Transform2D* transform = nullptr,
+                         std::vector<uint32_t>* color_quads = nullptr);
 
 // Which character of a field's value sits under a point -- the inverse of
 // putting the cursor at an index, and what a click in a text box needs.
