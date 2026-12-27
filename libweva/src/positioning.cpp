@@ -1,4 +1,5 @@
 #include "weva/css_properties.h"
+#include "weva/block_layout.h"
 #include "weva/css_number.h"
 #include "weva/paint.h"
 #include "weva/anchor.h"
@@ -13,6 +14,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -433,6 +435,7 @@ ContainingBlock resolve_fixed_containing_block(const BoxTree& tree, BoxId box,
     return viewport(ctx);
 }
 
+// `z-index: 99999999999` is as high as an int goes, not a random number.
 void stamp_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     Box& b = (*tree)[root];
     if (b.style) {
@@ -770,6 +773,133 @@ void update_pointer_targets(BoxTree* tree, BoxId root) {
     (*tree)[root].takes_pointer = any;
 }
 
+bool stacking_context(const Box& box) {
+    if (box.position == PositionType::Fixed || box.position == PositionType::Sticky) return true;
+    if (box.z_index && box.position != PositionType::Static) return true;
+    // Hardly any box sets one of these, so ask for all of them at once.
+    static const std::array<uint64_t, 16> properties = [] {
+        std::array<uint64_t, 16> bits{};
+        for (const char* name : {"opacity", "isolation", "mix-blend-mode", "transform", "translate", "rotate", "scale",
+                                 "perspective", "filter", "backdrop-filter", "clip-path", "mask-image", "will-change",
+                                 "contain"}) {
+            const size_t id = static_cast<size_t>(CssPropertyRegistry::instance().id_of(name));
+            bits[id / 64 % bits.size()] |= uint64_t{1} << (id % 64);
+        }
+        return bits;
+    }();
+    if (!box.style) return false;
+    const std::vector<uint64_t>& set = box.style->occupied_bits();
+    uint64_t any = 0;
+    for (size_t i = 0; i < std::min(set.size(), properties.size()); ++i) any |= set[i] & properties[i];
+    if (!any) return false;
+    if (has_containing_block_property(box) || resolve_opacity(box.style) < 1 ||
+        iequals(box.style->get(WEVA_PROP("isolation")), "isolate") ||
+        has_token(box.style->get(kId_will_change), "opacity")) return true;
+    const std::string_view blend = box.style->get(WEVA_PROP("mix-blend-mode"));
+    if (!blend.empty() && !iequals(blend, "normal")) return true;
+    for (const PropertyName property : {WEVA_PROP("clip-path"), WEVA_PROP("mask-image"), WEVA_PROP("backdrop-filter")}) {
+        const std::string_view value = box.style->get(property);
+        if (!value.empty() && !iequals(value, "none")) return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool arranges_items(const Box& b) {
+    return b.display == DisplayKind::Flex || b.display == DisplayKind::InlineFlex ||
+           b.display == DisplayKind::Grid || b.display == DisplayKind::InlineGrid;
+}
+
+// Whether a child of the flex or grid container `id` says where it goes.
+bool reorders_items(const BoxTree& tree, BoxId id) {
+    if (!arranges_items(tree[id])) return false;
+    for (const BoxId c : tree.children(id))
+        if (tree[c].style && tree[c].style->contains(kId_order)) return true;
+    return false;
+}
+
+}   // namespace
+
+StackingLayer compute_stacking_layer(const BoxTree& tree, BoxId id) {
+    const Box& b = tree[id];
+    if (b.kind != BoxKind::Block || !b.style || b.parent == kNoBox) return {};
+    const Box& parent = tree[b.parent];
+    // Promoted hosts/backdrops are root siblings. Their opening order
+    // outranks every author z-index, with the backdrop preceding its host.
+    const Element* host = parent.parent != kNoBox ? nullptr : b.element ? b.element : b.pseudo_host;
+    const uint64_t top = host ? host->top_layer_order() : 0;
+    const bool isolates = stacking_context(b);
+    if (b.position != PositionType::Static) {
+        return {true, top || isolates, b.z_index.value_or(0), top};
+    }
+    // A flex or grid item stacks by z-index without being positioned
+    // (Flexbox 4.3, Grid 6.4); layout stamps z only on the positioned, so it
+    // is read from the style here.
+    if (arranges_items(parent) && b.style->contains(kId_z_index)) {
+        int z = 0;
+        if (css_integer(b.style->get(kId_z_index), &z)) return {true, true, z, top};
+    }
+    const bool layer = top || isolates;
+    return {layer, layer, 0, top};
+}
+
+namespace {
+
+// What a child paints and which layers it hands up, in its parent's
+// coordinates.
+struct ChildExtents {
+    StackingLayer at;
+    Extent ink, layers;
+    int highest = 0;
+};
+
+ChildExtents child_extents(const Box& b) {
+    ChildExtents out;
+    out.at = b.stacking;
+    out.highest = out.at.z;
+    if (b.ink.empty()) return out;
+    const auto place = [&b](const Extent& e) { return Extent{e.x0 + b.x, e.y0 + b.y, e.x1 + b.x, e.y1 + b.y}; };
+    out.ink = place(b.ink);
+    if (out.at.layer) {
+        if (out.at.z >= 0) out.layers = out.ink;
+        if (!out.at.isolates) out.highest = std::max(out.at.z, b.highest_layer);
+    } else if (!b.layers.empty()) {
+        out.layers = place(b.layers);
+        out.highest = b.highest_layer;
+    }
+    return out;
+}
+
+// Whether painting the children one after the other, each with everything
+// under it, covers a layer with something that belongs below it.
+bool children_cross(const BoxTree& tree, BoxId id) {
+    struct Item : ChildExtents { size_t sequence = 0; };
+    std::vector<Item> items;
+    for (const BoxId c : ChildPaintOrder(tree, id, ChildPaintOrder::Flow)) {
+        Item item;
+        static_cast<ChildExtents&>(item) = child_extents(tree[c]);
+        item.sequence = items.size();
+        if (!item.ink.empty()) items.push_back(item);
+    }
+    const auto covers = [](const Item& over, const Item& under) {
+        if (under.layers.empty() || over.at.top || !under.layers.meets(over.ink)) return false;
+        const auto place = [](const Item& i, int z, bool layer) { return std::make_tuple(z, layer, i.sequence); };
+        const auto painted = place(over, over.at.z, over.at.layer);
+        return place(under, under.at.z, under.at.layer) < painted && painted < place(under, under.highest, true);
+    };
+    // Only neighbours down the page can meet. When too many of them do,
+    // sorting the layers costs less than finding out whether it is needed.
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.ink.y0 < b.ink.y0; });
+    size_t left = 32 * items.size();
+    for (size_t i = 0; i < items.size(); ++i)
+        for (size_t j = i + 1; j < items.size() && items[j].ink.y0 < items[i].ink.y1; ++j)
+            if (left-- == 0 || covers(items[i], items[j]) || covers(items[j], items[i])) return true;
+    return false;
+}
+
+}   // namespace
+
 void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     if (!tree || !tree->valid(root)) return;
     for (BoxId c : tree->children(root)) compute_visual_overflow(tree, c, ctx);
@@ -783,27 +913,47 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     // Its own border box, always: a box paints its background and border there
     // whatever its children do.
     double x0 = 0, y0 = 0, x1 = b.width, y1 = b.height;
-    // A shadow, an outline or a filter reaches past the border box, and a box
-    // with none of them needs no slack at all.
-    const double slack = decoration_reach(b.style, ctx);
+    // A shadow, an outline or a filter reaches past the border box, and glyphs
+    // lean out of their line.
+    const double reach = decoration_reach(b.style, ctx);
+    const double slack = reach + (b.kind == BoxKind::Text ? 5 : 0);
     const bool clips = clips_overflow(b);
     const auto kept = [&b] {
-        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.vis_bounds_hits, b.takes_pointer, b.subtree_known,
-                               b.absolute_leaves, b.fixed_leaves, b.clip_escaped, b.has_sticky, b.reach_x, b.reach_y);
+        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.takes_pointer, b.subtree_known,
+                               b.absolute_leaves, b.fixed_leaves, b.clip_escaped, b.has_sticky, b.reach_x, b.reach_y,
+                               b.ink, b.layers, b.highest_layer, b.has_layers, b.negative_below, b.layers_cross);
     };
     const auto before = kept();
-    bool children_bounded = true;
     b.takes_pointer = takes_pointer_itself(b);
     b.subtree_known = true;
     b.absolute_leaves = b.fixed_leaves = b.clip_escaped = false;
     b.has_sticky = b.position == PositionType::Sticky || b.sticky_offset_x != 0 || b.sticky_offset_y != 0;
     b.reach_x = b.reach_y = -std::numeric_limits<double>::infinity();
+    b.ink = b.layers = Extent();
+    b.highest_layer = 0;
+    b.has_layers = b.negative_below = b.layers_cross = false;
+    b.reordered = reorders_items(*tree, root);
+    bool lifts = false;   // some layer is not a child of this box
     for (BoxId c : tree->children(root)) {
-        const Box& cb = (*tree)[c];
+        Box& cb = (*tree)[c];
+        cb.stacking = compute_stacking_layer(*tree, c);
+        const ChildExtents e = child_extents(cb);
+        if (!e.ink.empty()) b.ink.add(e.ink);
+        if (!e.layers.empty()) b.layers.add(e.layers);
+        // It stays in this box wherever scrolling moves it.
+        if (cb.position == PositionType::Sticky) b.layers.add(0, 0, b.width, b.height);
+        if (e.at.layer && e.at.z < 0) b.negative_below = true;
+        else if (e.at.layer) b.has_layers = true;
+        if (!e.at.isolates) {
+            b.has_layers |= cb.has_layers;
+            b.negative_below |= cb.negative_below;
+            b.layers_cross |= cb.negative_below;
+            lifts |= cb.has_layers && (!e.at.layer || cb.highest_layer > e.at.z);
+        }
+        if (!e.layers.empty()) b.highest_layer = std::max(b.highest_layer, e.highest);
         b.absolute_leaves |= cb.absolute_leaves;
         b.fixed_leaves |= cb.fixed_leaves;
         b.clip_escaped |= cb.clip_escaped;
-        children_bounded &= cb.vis_bounds_hits;
         b.takes_pointer |= cb.takes_pointer;
         b.has_sticky |= cb.has_sticky;
         // The sums reach_of makes, one level at a time.
@@ -830,10 +980,29 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     }
     if (b.absolute_leaves && establishes_absolute_containing_block(b)) b.absolute_leaves = false;
     if (b.fixed_leaves && establishes_fixed_containing_block(b)) b.fixed_leaves = false;
-    const bool leaves = b.absolute_leaves || b.fixed_leaves;
-    if (clips && leaves) b.clip_escaped = true;
-    b.vis_bounds_hits = b.position != PositionType::Sticky && !has_transform_property(b.style) &&
-        (clips ? !leaves : children_bounded);
+    const bool escapes = clips && (b.absolute_leaves || b.fixed_leaves);
+    if (escapes) b.clip_escaped = true;
+    if (!b.layers_cross && lifts) b.layers_cross = children_cross(*tree, root);
+    if (clips) {
+        const bool lifted = !b.layers.empty();
+        if (!escapes) b.ink = b.layers = Extent();
+        if (lifted) b.layers.add(0, 0, b.width, b.height);
+    }
+    if (b.width > 0 && b.height > 0) b.ink.add(-reach, -reach, b.width + reach, b.height + reach);
+    if (!b.layers.empty()) b.ink.add(b.layers);
+    if (b.kind == BoxKind::Block && !b.ink.empty() && has_transform_property(b.style)) {
+        const ComputedStyle* parent = b.parent == kNoBox ? nullptr : (*tree)[b.parent].style;
+        Transform2D t;
+        if (resolve_transform(b.style, ctx, font_size_px(b.style, parent, ctx), b.width, b.height, &t)) {
+            const Extent flat = b.ink;
+            b.ink = Extent();
+            for (const double x : {flat.x0, flat.x1}) for (const double y : {flat.y0, flat.y1}) {
+                double tx = 0, ty = 0;
+                t.apply(x, y, &tx, &ty);
+                b.ink.add(tx, ty, tx, ty);
+            }
+        }
+    }
     if (b.position == PositionType::Absolute) b.absolute_leaves = true;
     if (b.position == PositionType::Fixed) b.fixed_leaves = true;
     b.vis_x0 = x0 - slack;
@@ -843,41 +1012,62 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     return kept() != before;
 }
 
-ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(tree) {
+namespace {
+
+// A style draws in the boxes its element made for itself too: lines and text,
+// fragments, generated content.
+void update_own_boxes(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
+    for (BoxId c : tree->children(id)) {
+        const Box& child = (*tree)[c];
+        if (child.kind != BoxKind::Block || !child.element || child.element == (*tree)[id].element)
+            update_own_boxes(tree, c, ctx);
+    }
+    update_visual_overflow(tree, id, ctx);
+}
+
+}   // namespace
+
+void refresh_visual_overflow(BoxTree* tree, const std::vector<BoxId>& changed, const LayoutContext& ctx) {
+    std::vector<std::pair<int, BoxId>> next;   // a heap by depth, the deepest first
+    const auto push = [&next](int depth, BoxId id) {
+        next.emplace_back(depth, id);
+        std::push_heap(next.begin(), next.end());
+    };
+    for (const BoxId id : changed) {
+        update_own_boxes(tree, id, ctx);
+        // The box above reads which layer this one is, whatever its extents do.
+        const BoxId parent = (*tree)[id].parent;
+        int depth = 0;
+        for (BoxId p = parent; p != kNoBox; p = (*tree)[p].parent) ++depth;
+        if (parent != kNoBox) push(depth, parent);
+    }
+    while (!next.empty()) {
+        const auto [depth, id] = next.front();
+        while (!next.empty() && next.front().second == id) {
+            std::pop_heap(next.begin(), next.end());
+            next.pop_back();
+        }
+        if (update_visual_overflow(tree, id, ctx) && (*tree)[id].parent != kNoBox) push(depth - 1, (*tree)[id].parent);
+    }
+}
+
+ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container, Sort sort) : tree_(tree) {
     if (!tree.valid(container)) return;
     const Box& b = tree[container];
     first_ = b.first_child;
     last_ = b.last_child;
-    if (first_ == last_) {
-        count_ = first_ == kNoBox ? 0 : 1;
-        return;
-    }
-    const DisplayKind pd = b.display;
-    // A flex or grid item stacks by z-index without being positioned
-    // (Flexbox 4.3, Grid 6.4); layout stamps z only on the positioned, so it
-    // is read from the style here.
-    const bool items_stack = pd == DisplayKind::Flex || pd == DisplayKind::InlineFlex ||
-                             pd == DisplayKind::Grid || pd == DisplayKind::InlineGrid;
+    if (first_ == last_) return;
+    const bool layers = sort == Layers && (!b.subtree_known || b.has_layers || b.negative_below);
+    const bool reordered = b.subtree_known ? b.reordered : reorders_items(tree, container);
+    if (!layers && !reordered) return;
     const auto entry = [&](BoxId c, int sequence) {
         const Box& cb = tree[c];
-        const bool is_positioned =
-            cb.style && cb.kind == BoxKind::Block && cb.position != PositionType::Static;
-        int z = 0, order = 0;
+        int order = 0;
         // Out of flow counts as 0 (Flexbox 5.4).
-        if (items_stack && cb.style && cb.position != PositionType::Absolute && cb.position != PositionType::Fixed)
-            css_integer(cb.style->get(kId_order), &order);
-        if (cb.z_index && is_positioned) {
-            z = *cb.z_index;
-        } else if (items_stack && cb.style && cb.kind == BoxKind::Block) {
-            const std::string_view zr = cb.style->get(kId_z_index);
-            if (!zr.empty() && zr != "auto") css_integer(zr, &z);
-        }
-        // Promoted hosts/backdrops are root siblings. Their opening order
-        // outranks every author z-index, with the backdrop preceding its host.
-        const Element* host = cb.element ? cb.element : cb.pseudo_host;
-        const uint64_t top_order = b.parent == kNoBox && cb.kind == BoxKind::Block && host
-            ? host->top_layer_order() : 0;
-        return Entry{c, z, order, sequence, z == 0 && is_positioned, top_order};
+        if (reordered && cb.style && !is_out_of_flow(cb)) css_integer(cb.style->get(kId_order), &order);
+        if (sort == Flow) return Entry{c, 0, order, sequence, false, 0};
+        const StackingLayer at = stacking_layer(tree, c);
+        return Entry{c, at.z, order, sequence, at.layer && at.z == 0, at.top};
     };
     const auto by_z = [](const Entry& a, const Entry& c) {
         if (a.top_order != c.top_order) return a.top_order < c.top_order;
@@ -921,37 +1111,6 @@ bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root) {
         if (absolute && establishes_absolute_containing_block(tree[p])) absolute = false;
         if (fixed && establishes_fixed_containing_block(tree[p])) fixed = false;
         if ((absolute || fixed) && clips_overflow(tree[p])) return true;
-    }
-    return false;
-}
-
-bool table_positioned_isolation(const Box& box) {
-    if (box.z_index || box.position == PositionType::Fixed || box.position == PositionType::Sticky ||
-        has_containing_block_property(box)) return true;
-    if (!box.style) return false;
-    return resolve_opacity(box.style) < 1 || box.style->get("isolation") == "isolate" ||
-        (!box.style->get("mix-blend-mode").empty() && box.style->get("mix-blend-mode") != "normal");
-}
-
-bool table_positioned_layer(const Box& box) {
-    return box.kind == BoxKind::Block && box.position != PositionType::Static &&
-           (!box.z_index || *box.z_index >= 0);
-}
-
-bool has_table_positioned_layer(const BoxTree& tree, BoxId root) {
-    for (const BoxId child : tree.children(root)) {
-        const Box& box = tree[child];
-        if (box.kind == BoxKind::Block && box.position != PositionType::Static) return true;
-        if (has_table_positioned_layer(tree, child)) return true;
-    }
-    return false;
-}
-
-bool has_table_negative_layer(const BoxTree& tree, BoxId root) {
-    for (const BoxId child : tree.children(root)) {
-        const Box& box = tree[child];
-        if (box.position != PositionType::Static && box.z_index && *box.z_index < 0) return true;
-        if (!table_positioned_isolation(box) && has_table_negative_layer(tree, child)) return true;
     }
     return false;
 }

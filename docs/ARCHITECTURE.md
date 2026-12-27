@@ -239,23 +239,31 @@ without moving the ancestor. An outgoing paint scope restores the incoming
 scissor, including cached and deferred paths. Culling preserves a subtree when
 positioned descendants can escape its overflow clip.
 
-## Table stacking source correction
+## Stacking order
 
-The current source separates the own drawing of an auto-z wrapper from its
-positioned descendants. Explicit stacking contexts retain their atomic ordering.
-For tables with negative layers, a traversal collects those layers and paints
-them before ordinary table content; the ordinary traversal skips the collected
-layers. Collection carries the same transforms, overflow ancestry and scroll
-offsets as painting. Unchanged tables still use their complete cached range.
-Split ancestor ranges are excluded from inner replay, and collection/own-only
-passes do not overwrite a complete box capture with partial output.
+Painting and pointer routing follow CSS 2.1 Appendix E. A positioned box, a
+stacking context or a flex/grid item with a `z-index` is a layer
+(`stacking_layer`), and it belongs to the nearest stacking context around it, not
+to its parent.
 
-Pointer routing reverses these layers and considers negative layers only after
-ordinary content and the table itself. Internal row/group/column boxes contribute
-table backgrounds but are not direct pointer targets; cell events still bubble
-through their DOM ancestors. [Change evidence](verification/table-stacking191.json)
-records this correction; the [latest review](verification/review-three-days-20260915.md)
-records subsequent full-gate verification.
+Mostly each child can still be painted with everything under it, with only the
+children sorted. The overflow pass finds the boxes where that goes wrong: it keeps
+on every box what the subtree paints (`Box::ink`) and which layers lie below it
+(`Box::layers`), and marks the box whose children cover each other in the wrong
+order (`Box::layers_cross`). Such a box collects the layers below it, up to the
+next stacking contexts, and paints them itself: negative ones, the flow, then the
+others. Layers carry the transforms, clips and scroll offsets of where they were
+found. Only negative layers have to travel all the way up to the stacking context.
+
+A box whose layers are painted by one further up has no draw range of its own, so
+it is neither captured nor replayed. The box that sorts them keeps its complete
+range, as does everything above it.
+
+Collapsed tables always sort: the backgrounds of rows and cells stay below the
+collapsed borders, and layers go above them. Pointer routing walks the same order
+backwards. Row, group and column boxes contribute backgrounds but are not pointer
+targets; cell events still bubble through their DOM ancestors.
+[Earlier evidence for tables](verification/table-stacking191.json).
 
 ## Godot binding path reads
 
@@ -878,8 +886,8 @@ update. Replaced-image, layered background/mask and border-image keys use their
 actual source versions, so an evicted URL returning new bytes cannot reuse
 stale raster pixels or invalidate unrelated source textures.
 
-Painting and hit testing share `ChildPaintOrder`. It checks the current
-sibling sequence and traverses the existing links forwards or backwards when
+Painting and hit testing share `ChildPaintOrder` for boxes that need not collect
+the layers below them (see Stacking order). It checks the current sibling sequence and traverses the existing links forwards or backwards when
 they already follow paint order. A reordered container uses one entry vector;
 sorting includes the original sequence as the final tie-breaker. The former
 four bucket vectors, stable-sort scratch and output vector are unnecessary.

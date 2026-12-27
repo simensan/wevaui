@@ -4750,6 +4750,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     doc->scroll_dirty = false;
 
     std::vector<BoxId> paint_changes;
+    std::vector<BoxId> repainted;   // those that no layout has been over
     // Scroll changes the viewport and every descendant's paint coordinates.
     // Feed that input through the existing subtree version propagation. What
     // counts is how far the last paint had scrolled, whoever moved it since.
@@ -4805,6 +4806,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                     changed = doc->tree[changed].parent;
             }
             paint_changes.push_back(changed);
+            if (change.second < Invalidation::Layout) repainted.push_back(changed);
         }
     }
     const bool reset_paint = (pending >= Invalidation::Layout && !subtree_layout) ||
@@ -4813,13 +4815,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         std::fprintf(stderr, "  paint reset: layout %d entry %d\n",
                      pending >= Invalidation::Layout && !subtree_layout ? 1 : 0,
                      static_cast<int>(pending_at_entry));
-    if (pending == Invalidation::Paint || subtree_layout) {
-        for (BoxId id : paint_changes) {
-            // A shadow, outline or filter moved. Every box that changed is in
-            // the list, and an unchanged rectangle ends the climb.
-            for (BoxId p = id; p != kNoBox && update_visual_overflow(&doc->tree, p, doc->ctx);) p = doc->tree[p].parent;
-        }
-    }
+    if (pending == Invalidation::Paint || subtree_layout)
+        refresh_visual_overflow(&doc->tree, repainted, doc->ctx);
     if (doc->styles.pointer_events_changed) update_pointer_targets(&doc->tree, doc->root);
     doc->styles.pointer_events_changed = false;
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,

@@ -654,7 +654,7 @@ void test_table_opacity_stacking() {
             "</td><td id=b><div id=back></div></td></tr></table>",240,100));
         SoftwareRenderer renderer(240,100); PaintContext paint; paint.styles=&f.styles;paint.backend=&renderer;
         paint_tree(f.tree,f.root,f.ctx,paint);
-        CHECK(!table_positioned_isolation(f.box("a")));
+        CHECK(!stacking_context(f.box("a")));
         for (int x : {98,102,120}) {
             const auto pixel=renderer.pixel(x,24);
             CHECK(near(pixel.r,0) && near(pixel.g,0) && near(pixel.b,1) && near(pixel.a,1));
@@ -667,6 +667,6 @@ void test_table_opacity_stacking() {
     for (const char* value : {".5","50%","5e-1"}) {
         style.set("opacity",value);
         CHECK(near(resolve_opacity(&style),.5));
-        CHECK(table_positioned_isolation(box));
+        CHECK(stacking_context(box));
     }
 }

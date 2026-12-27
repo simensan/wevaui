@@ -376,6 +376,8 @@
     X(test_color_filters_on_every_paint_path) \
     X(test_color_filters_on_color_glyphs) \
     X(test_gradient_stop_units) \
+    X(test_layers_leave_their_parents) \
+    X(test_layers_match_appendix_e) \
     X(test_background_position_offsets) \
     X(test_decorations_reach_into_a_clip) \
     X(test_numbers_written_as_functions) \

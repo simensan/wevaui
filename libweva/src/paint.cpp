@@ -3525,13 +3525,22 @@ const Element* owner_element(const BoxTree& tree, BoxId id) {
     return nullptr;
 }
 
-struct TablePositionedPaint {
-    BoxId id;
-    double origin_x, origin_y;
-    PaintState state;
-    int rank;
-    size_t sequence;
-    bool own_only = false;
+// What to paint of a box. The background of a row or cell stays under the
+// collapsed borders of its table even when the box is a layer, so `Own` is a
+// table part without its content and `Content` the rest of it. A scroller
+// whose layers were lifted out has its bars drawn after them.
+enum class BoxPart : uint8_t { Whole, Own, Content, Scrollbars };
+
+struct PaintLayer : LayerPlace {
+    BoxPart part = BoxPart::Whole;
+    BoxId id = kNoBox;
+    double origin_x = 0, origin_y = 0;
+    const PaintState* state = nullptr;
+};
+
+struct PaintLayers {
+    std::vector<PaintLayer> items;
+    std::list<PaintState> states;   // one for each box that had some of them as children
 };
 
 std::shared_ptr<const OverflowClip> applicable_overflow(const BoxTree& tree, BoxId cb,
@@ -3559,44 +3568,34 @@ std::shared_ptr<const ClipNode> applicable_clip_polygons(const BoxTree& tree, Bo
     return copy;
 }
 
-// Only ancestors whose draw ranges are split by a promoted descendant lose
-// inner replay. Unrelated cells retain their complete ranges and the table's
-// outer capture still contains every draw in final order.
-class TablePositionedReuse final : public PaintReuse {
-public:
-    TablePositionedReuse(PaintReuse* source, const BoxTree& tree, BoxId table) : source_(source) {
-        for (const BoxId child : tree.children(table)) collect(tree, child);
-        std::sort(split_.begin(), split_.end());
-    }
-    void begin_paint(TextureHandle atlas) override { source_->begin_paint(atlas); }
-    bool replay(BoxId id) override { return complete(id) && source_->replay(id); }
-    bool tracks_inputs(BoxId id) const override { return complete(id) && source_->tracks_inputs(id); }
-    bool replay(BoxId id, const PaintReplayInputs& inputs) override {
-        return complete(id) && source_->replay(id, inputs);
-    }
-    void begin_box(BoxId id) override { if (complete(id)) source_->begin_box(id); }
-    void end_box(BoxId id) override { if (complete(id)) source_->end_box(id); }
-private:
-    bool collect(const BoxTree& tree, BoxId id) {
-        const Box& box = tree[id];
-        if (box.position != PositionType::Static && box.z_index && *box.z_index < 0) return true;
-        bool split = table_positioned_layer(box);
-        if (!split) for (const BoxId child : tree.children(id)) split = collect(tree, child) || split;
-        if (split) split_.push_back(id);
-        return split;
-    }
-    bool complete(BoxId id) const { return !std::binary_search(split_.begin(), split_.end(), id); }
-    PaintReuse* source_;
-    std::vector<BoxId> split_;
-};
+bool inner_table_part(const Box& b) {
+    return b.display != DisplayKind::Table && b.display != DisplayKind::InlineTable && collapsed_table_part(b);
+}
 
+// Which part of a child belongs to the flow while its parent's `part` is
+// painted, if any. `apart`: its layers are painted separately.
+std::optional<BoxPart> part_in_flow(const BoxTree& tree, BoxId child, BoxPart part, bool apart) {
+    if (!apart && part == BoxPart::Whole) return BoxPart::Whole;
+    const StackingLayer at = stacking_layer(tree, child);
+    if (at.layer && at.z < 0) {
+        if (apart || part == BoxPart::Own) return std::nullopt;
+        return BoxPart::Whole;
+    }
+    const bool table_part = inner_table_part(tree[child]);
+    if (part == BoxPart::Own) return table_part ? std::optional<BoxPart>(BoxPart::Own) : std::nullopt;
+    if (apart && at.layer) {
+        if (!table_part || part == BoxPart::Content) return std::nullopt;
+        return BoxPart::Own;
+    }
+    return table_part ? part : BoxPart::Whole;
+}
+
+// `apart`: the layers under this box are painted by a box around it. With
+// `layers`, nothing is painted: they are only collected.
 void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double origin_x,
                      double origin_y, const PaintContext& paint, TextureHandle atlas_texture,
-                     BoxId canvas_owner, PaintState state,
-                     std::vector<TablePositionedPaint>* table_positioned = nullptr,
-                     std::optional<int> table_layer = std::nullopt, bool table_isolation = false,
-                     bool own_only = false, bool negative_scan = false,
-                     std::vector<TablePositionedPaint>* table_negative = nullptr) {
+                     BoxId canvas_owner, PaintState state, BoxPart part = BoxPart::Whole,
+                     bool apart = false, PaintLayers* layers = nullptr) {
     const Box& b = tree[id];
     struct RestoreScissor {
         RenderInterface* backend;
@@ -3620,35 +3619,16 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             if (paint.backend) paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
         }
     }
-    if (table_negative && b.position != PositionType::Static && b.z_index && *b.z_index < 0) {
-        if (negative_scan)
-            table_negative->push_back({id, origin_x, origin_y, state, *b.z_index, table_negative->size()});
-        return;
-    }
-    if (negative_scan && table_positioned_isolation(b)) return;
-    const bool table_decoration = collapsed_table_part(b) && b.display != DisplayKind::Table &&
-                                  b.display != DisplayKind::InlineTable;
-    bool descendants_only = negative_scan;
-    if (table_positioned && !table_decoration && (table_layer || table_positioned_layer(b))) {
-        const bool split = !table_isolation && !table_positioned_isolation(b) && has_table_positioned_layer(tree,id);
-        const int rank = table_isolation ? table_layer.value_or(0) :
-            (b.position != PositionType::Static && b.z_index ? *b.z_index : table_layer.value_or(0));
-        table_positioned->push_back({id, origin_x, origin_y, state, rank, table_positioned->size(), split});
-        if (!split) return;
-        descendants_only = true;
-    }
-    // A positioned cell's decorations remain in the table layer. Only a real
-    // stacking context isolates the rank of its positioned descendants.
-    if (table_decoration && table_positioned_layer(b) && !table_layer) {
-        table_layer = b.z_index.value_or(0);
-        table_isolation = table_positioned_isolation(b);
-    }
+    const bool lifted_below = b.has_layers || b.negative_below;
     // A sticky box is drawn where the sticky pass pinned it; its natural
     // position stays in the tree.
     const double x = origin_x + b.x + b.sticky_offset_x;
     const double y = origin_y + b.y + b.sticky_offset_y;
-    if (paint.reuse && !own_only && !descendants_only) {
-        if (paint.reuse->tracks_inputs(id)) {
+    // What a box draws is one run of the draw list only while its layers are
+    // drawn with it.
+    PaintReuse* const reuse = part == BoxPart::Whole && !layers && !(apart && lifted_below) ? paint.reuse : nullptr;
+    if (reuse) {
+        if (reuse->tracks_inputs(id)) {
             PaintReplayInputs inputs{x, y, state.opacity, state.scissor, state.transformed,
                                             state.xform, state.clip, state.filter, canvas_owner,
                                             state.overflow, state.absolute_cb, state.fixed_cb, state.blend};
@@ -3659,15 +3639,15 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             inputs.text_clip_version = inputs.text_clip_element ? tree[state.text_clip].style->version() : 0;
             inputs.text_clip_area = state.text_clip_area;
             inputs.decorated_by = state.decorated_by;
-            if (paint.reuse->replay(id, inputs)) return;
-        } else if (paint.reuse->replay(id)) return;
+            if (reuse->replay(id, inputs)) return;
+        } else if (reuse->replay(id)) return;
     }
     struct Capture {
         PaintReuse* reuse;
         BoxId id;
         Capture(PaintReuse* r, BoxId b) : reuse(r), id(b) { if (reuse) reuse->begin_box(id); }
         ~Capture() { if (reuse) reuse->end_box(id); }
-    } capture(own_only || descendants_only ? nullptr : paint.reuse, id);
+    } capture(reuse, id);
 
     // Nothing this box or anything under it can paint reaches the clip it is
     // inside, so the whole subtree is skipped here rather than walked and
@@ -3697,8 +3677,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 !subtree_has_overflow_escape(tree, id)) return;
         }
         for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
-            if (!n->intersects_box(cx0, cy0, cx1, cy1) &&
-                (n->overflow_owner == kNoBox || !subtree_has_overflow_escape(tree, id))) return;
+            if (!n->intersects_box(cx0, cy0, cx1, cy1) && !subtree_has_overflow_escape(tree, id)) return;
         }
     }
 
@@ -3740,7 +3719,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // `visibility: hidden` paints nothing of the box itself; its children
     // inherit the value and paint nothing either unless they override it.
     static const int kVisibility = CssPropertyRegistry::instance().id_of("visibility");
-    const bool hidden = descendants_only || (b.style && b.style->get(kVisibility) == "hidden");
+    const bool hidden = layers || part == BoxPart::Content || part == BoxPart::Scrollbars ||
+                        (b.style && b.style->get(kVisibility) == "hidden");
 
     const BoxId parent = b.parent;
     const ComputedStyle* ps = parent == kNoBox ? nullptr : tree[parent].style;
@@ -3780,7 +3760,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     const Transform2D* xf = state.transformed ? &state.xform : nullptr;
 
     // `clip-path` clips the box's own paint and everything below it.
-    if (decorated && b.style && b.width > 0 && b.height > 0) {
+    if (decorated && b.style) {
         std::vector<ClipPoint> poly;
         if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) {
             if (poly.size() < 3) return;
@@ -4306,48 +4286,64 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
     }
 
-    // CSS 2.1 Appendix E, per container: negative-z stacking contexts, then
-    // in-flow children in tree order, then positioned z:auto/0 children in
-    // tree order, then positive z ascending (ties by tree order). A ring's
-    // `::after` cover painted over its `z-index: 1` number until this; a
-    // badge's `position: absolute` sibling painted under a later in-flow one.
+    // CSS 2.1 Appendix E: layers with a negative z-index, then the flow in tree
+    // order, then the other layers by z-index and tree order. Mostly each
+    // child can be painted with everything under it and only the children need
+    // sorting. A box where that goes wrong (Box::layers_cross) collects the
+    // layers below it first and paints them itself. Going under a background
+    // is up to the stacking context; anything else is put right where it
+    // happens, so that boxes further up keep their retained draws.
     //
     // Shared with HIT TESTING, which has to agree with it: the two had
     // separate implementations and disagreed, so a positioned element drawn on
     // top of a later sibling could not be clicked.
-    const ChildPaintOrder order(tree, id);
     const double child_x = x - b.scroll_x, child_y = y - b.scroll_y;
-    std::vector<TablePositionedPaint> local_positioned;
-    const bool owns_positioned = !own_only && !negative_scan && !table_positioned && table_segments && has_table_positioned_layer(tree, id);
-    auto* positioned = owns_positioned ? &local_positioned : table_positioned;
-    if (b.position != PositionType::Static && b.z_index && *b.z_index < 0) positioned = nullptr;
-    std::optional<PaintContext> table_paint;
-    std::optional<TablePositionedReuse> table_reuse;
-    if (owns_positioned && paint.reuse) {
-        table_reuse.emplace(paint.reuse, tree, id);
-        table_paint.emplace(paint);
-        table_paint->reuse = &*table_reuse;
+    PaintLayers own_layers;
+    const bool sorts = !layers && !apart && part != BoxPart::Own && lifted_below && (b.layers_cross || table_segments);
+    if (layers || sorts) {
+        PaintLayers& into = layers ? *layers : own_layers;
+        std::vector<PaintLayer>& items = into.items;
+        const PaintState* kept = nullptr;
+        const auto lift = [&](BoxId c, const StackingLayer& at, BoxPart what) {
+            if (!kept) kept = sorts ? &state : &into.states.emplace_back(state);
+            items.push_back(PaintLayer{{at, 2 * items.size()}, what, c, child_x, child_y, kept});
+        };
+        for (const BoxId c : ChildPaintOrder(tree, id, ChildPaintOrder::Flow)) {
+            const Box& child = tree[c];
+            const StackingLayer at = stacking_layer(tree, c);
+            if (at.layer) lift(c, at, at.z >= 0 && inner_table_part(child) ? BoxPart::Content : BoxPart::Whole);
+            if (at.isolates || !(child.has_layers || child.negative_below)) continue;
+            const size_t bars = items.size();
+            const bool clips = clips_overflow(child);
+            if (clips) lift(c, {}, BoxPart::Scrollbars);
+            paint_recursive(tree, c, ctx, child_x, child_y, paint, atlas_texture, canvas_owner, state, BoxPart::Whole, true, &into);
+            if (!clips) continue;
+            for (size_t i = bars; i < items.size(); ++i) items[bars].at.z = std::max(items[bars].at.z, items[i].at.z);
+            items[bars].sequence = 2 * items.size() - 1;   // right after the last of them
+        }
+        if (layers) return;
+        std::sort(items.begin(), items.end());
     }
-    const PaintContext& child_paint = table_paint ? *table_paint : paint;
-    std::vector<TablePositionedPaint> local_negative;
-    auto* negative = table_negative;
-    if (owns_positioned && has_table_negative_layer(tree,id)) {
-        negative = &local_negative;
-        for (const BoxId c : order)
-            paint_recursive(tree,c,ctx,child_x,child_y,child_paint,atlas_texture,canvas_owner,state,
-                            nullptr,std::nullopt,false,false,true,negative);
-        std::sort(local_negative.begin(),local_negative.end(),[](const auto& a,const auto& c) {
-            return a.rank != c.rank ? a.rank < c.rank : a.sequence < c.sequence;
-        });
-        for (const auto& entry : local_negative) {
-            if (paint.backend) paint.backend->set_scissor(entry.state.scissor ? &*entry.state.scissor : nullptr);
-            paint_recursive(tree,entry.id,ctx,entry.origin_x,entry.origin_y,paint,atlas_texture,canvas_owner,entry.state);
+    const auto paint_own_layers = [&](bool behind) {
+        if (own_layers.items.empty()) return;
+        for (const PaintLayer& l : own_layers.items) {
+            if ((l.at.z < 0) != behind) continue;
+            if (paint.backend) paint.backend->set_scissor(l.state->scissor ? &*l.state->scissor : nullptr);
+            paint_recursive(tree, l.id, ctx, l.origin_x, l.origin_y, paint, atlas_texture, canvas_owner, *l.state, l.part, !l.at.isolates);
         }
         if (paint.backend) paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
-    }
-    for (const BoxId c : order) {
-        if (own_only) break;
-        paint_recursive(tree, c, ctx, child_x, child_y, child_paint, atlas_texture, canvas_owner, state, positioned, table_layer, table_isolation, false, negative_scan, negative);
+    };
+    paint_own_layers(true);
+    const auto paint_child = [&](BoxId c) {
+        if (const auto child_part = part_in_flow(tree, c, part, apart || sorts))
+            paint_recursive(tree, c, ctx, child_x, child_y, paint, atlas_texture, canvas_owner, state, *child_part, apart || sorts);
+    };
+    if (part == BoxPart::Scrollbars) {
+        // Nothing in the flow.
+    } else if (apart || sorts) {
+        for (const BoxId c : ChildPaintOrder(tree, id, ChildPaintOrder::Flow)) paint_child(c);
+    } else {
+        for (const BoxId c : ChildPaintOrder(tree, id)) paint_child(c);
     }
 
     if (!hidden && !blurred && paint.backend && table_segments) {
@@ -4355,23 +4351,13 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         paint_table_borders(*table_segments, x, y, paint, *table_border_state, xf);
         paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
     }
-    if (owns_positioned) {
-        std::sort(local_positioned.begin(), local_positioned.end(), [](const auto& a, const auto& c) {
-            return a.rank != c.rank ? a.rank < c.rank : a.sequence < c.sequence;
-        });
-        for (const auto& entry : local_positioned) {
-            if (paint.backend) paint.backend->set_scissor(entry.state.scissor ? &*entry.state.scissor : nullptr);
-            paint_recursive(tree, entry.id, ctx, entry.origin_x, entry.origin_y,
-                            paint, atlas_texture, canvas_owner, entry.state, nullptr, std::nullopt, false, entry.own_only);
-        }
-        if (paint.backend) paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
-    }
-
+    paint_own_layers(false);
 
     // The scrollbars, over the content and inside the container's own clip:
     // a list you can scroll with no bar on it gives no sign that there is more
     // of it, which reads as a list that is simply cut off.
-    if (!descendants_only && decorated && b.style && clips_children(b.style)) {
+    if ((part == BoxPart::Scrollbars || (part == BoxPart::Whole && !(apart && lifted_below))) &&
+        decorated && b.style && clips_children(b.style)) {
         for (const bool vertical : {false, true}) {
             const Scrollbar bar = scrollbar_of(tree, id, vertical, x, y);
             if (!bar.visible) continue;

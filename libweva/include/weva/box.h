@@ -110,6 +110,32 @@ struct ColumnSet {
     int columns = 0;
 };
 
+// A rectangle that starts out empty and grows to hold what is added.
+struct Extent {
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    void add(double ax0, double ay0, double ax1, double ay1) {
+        x0 = std::min(x0, ax0); y0 = std::min(y0, ay0);
+        x1 = std::max(x1, ax1); y1 = std::max(y1, ay1);
+    }
+    void add(const Extent& o) { add(o.x0, o.y0, o.x1, o.y1); }
+    bool empty() const { return x1 < x0; }
+    bool operator==(const Extent& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; }
+    // Boxes that only touch do not count.
+    bool meets(const Extent& o) const {
+        return x0 + 0.01 < o.x1 && o.x0 + 0.01 < x1 && y0 + 0.01 < o.y1 && o.y0 + 0.01 < y1;
+    }
+};
+
+// Where a box stands in the order of CSS 2.1 Appendix E: in the flow, or in a
+// layer above or below it. A layer belongs to the nearest stacking context
+// around it, whatever ordinary boxes are in between.
+struct StackingLayer {
+    bool layer = false;
+    bool isolates = false;   // a stacking context: layers inside it stay inside
+    int z = 0;
+    uint64_t top = 0;        // opening order in the top layer, above every z-index
+};
+
 struct Box {
     BoxKind kind = BoxKind::Block;
 
@@ -180,10 +206,6 @@ struct Box {
     //
     // Filled by a single bottom-up pass after layout (compute_visual_overflow).
     double vis_x0 = 0, vis_y0 = 0, vis_x1 = 0, vis_y1 = 0;
-    // Whether that rectangle also bounds every point this subtree can be hit
-    // at: nothing in it moves after layout (a transform, a sticky offset) or
-    // is placed past a box that clips it. False until the pass has run.
-    bool vis_bounds_hits = false;
     // Whether a styled box here or below is not `pointer-events: none`.
     bool takes_pointer = true;
     // Filled by the same pass, so that scrolling and culling ask one box
@@ -197,6 +219,23 @@ struct Box {
     bool clip_escaped = false;
     // A sticky box here or below, or one that still carries an offset.
     bool has_sticky = false;
+    // CSS 2.1 Appendix E lifts positioned boxes and stacking contexts out of
+    // their parents, up to the stacking context they belong to. `ink` is what
+    // this box and everything under it paints, after its own transform, and
+    // `layers` what is lifted out from below it, with the highest z-index
+    // there.
+    StackingLayer stacking;   // read it with stacking_layer()
+    Extent ink, layers;
+    int highest_layer = 0;
+    bool has_layers = false;
+    // The same for negative z-indexes, which go under this box.
+    bool negative_below = false;
+    // Painting the children one after the other, each with everything under
+    // it, would put something in the wrong order: this box has to collect the
+    // layers below it and sort them.
+    bool layers_cross = false;
+    // A flex or grid container that `order` rearranges.
+    bool reordered = false;
     // The furthest right and bottom border edge under this box, as
     // scrollable_overflow counts them. Minus infinity when there is none.
     double reach_x = 0, reach_y = 0;

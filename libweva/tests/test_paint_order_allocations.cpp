@@ -53,7 +53,7 @@ int main() {
     // These ranks express the expected stacking groups for deliberately mixed
     // kinds, null styles, static z-index, positioned auto/zero and tied z-index.
     const int block_rank[] = {10,20,0,10,30,0,10,20,10,10,10,10};
-    const int item_rank[]  = {10,20,0,40,30,0,10,20,5,10,10,40};
+    const int item_rank[]  = {10,20,0,40,30,0,20,20,5,10,10,40};
     const char* z[] = {"auto","auto","-2","4","1","-2","0","0","-1","9","-100","4"};
     const bool positioned[] = {false,true,true,false,true,true,false,true,false,true,true,false};
     constexpr size_t n = 12;
