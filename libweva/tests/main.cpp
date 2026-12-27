@@ -67,6 +67,10 @@
     X(test_html_parser) \
     X(test_css_tokenizer) \
     X(test_css_parser) \
+    X(test_css_error_recovery_matches_chrome) \
+    X(test_byte_order_mark) \
+    X(test_html_byte_order_mark) \
+    X(test_html_tokenizer_recovery_matches_chrome) \
     X(test_css_value) \
     X(test_css_color) \
     X(test_css_calc) \
@@ -75,6 +79,7 @@
     X(test_selector_match) \
     X(test_selector_backtracking) \
     X(test_selector_sibling_walk_is_linear) \
+    X(test_selector_escapes) \
     X(test_property_registry) \
     X(test_computed_style) \
     X(test_cascade_order) \
@@ -91,6 +96,7 @@
     X(test_letter_spacing_restarts_at_a_line_break) \
     X(test_variables) \
     X(test_media_queries) \
+    X(test_media_condition_grammar) \
     X(test_container_size_queries) \
     X(test_container_conditional_cascade) \
     X(test_supports) \
@@ -154,6 +160,9 @@
     X(test_anchor_percentage) \
     X(test_anchor_registry) \
     X(test_shorthand_columns) \
+    X(test_shorthand_flex) \
+    X(test_shorthand_wide_keywords) \
+    X(test_shorthand_units) \
     X(test_shorthand_flex_flow) \
     X(test_shorthand_text_decoration) \
     X(test_shorthand_border) \
@@ -390,6 +399,7 @@
     X(test_abi_reload_html) \
     X(test_abi_mix_blend_mode) \
     X(test_abi_html_diagnostics) \
+    X(test_abi_shorthand_substitution) \
     X(test_abi_changed_elements) \
     X(test_abi_bidi_nested_spans) \
     X(test_abi_safe_area_insets) \
@@ -550,6 +560,13 @@
     X(test_hostile_selector_nesting) \
     X(test_hostile_value_nesting) \
     X(test_hostile_var_expansion) \
+    X(test_hostile_component_expansion) \
+    X(test_hostile_var_without_output) \
+    X(test_hostile_host_lists) \
+    X(test_hostile_condition_nesting) \
+    X(test_hostile_stray_end_tags) \
+    X(test_hostile_formatting_reopening) \
+    X(test_hostile_jpeg_scans) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
     X(test_hostile_import_fanout) \
@@ -560,6 +577,7 @@
     X(test_hostile_nested_intrinsic_layout) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
+    X(test_html_end_tag_scope_matches_chrome) \
     X(test_opaque_gradient_raster_equivalence) \
     X(test_parallel_raster_is_byte_identical) \
     X(test_queued_rasters_match_inline) \

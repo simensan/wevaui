@@ -1,12 +1,15 @@
 #include "check.h"
 #include "weva/at_import.h"
+#include "weva/components.h"
 #include "weva/css_rule.h"
 #include "weva/dom.h"
 #include "weva/html.h"
 #include "weva/image_decode.h"
+#include "weva/media.h"
 #include "weva/selector.h"
 #include "weva_c.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -197,6 +200,170 @@ void test_hostile_nth_coefficients() {
     CHECK(!extreme.matches(1));
     const NthExpression largest{2147483647, 1};
     CHECK(largest.matches(1));
+}
+
+// Two instances in a template's own body ask for 2^32 clones, two templates
+// that use each other do the same past the self-reference check, and so do
+// two slots that each copy the page's children. A template 500 deep added 500
+// levels per expansion, past the depth every recursive walk of the tree relies on.
+void test_hostile_component_expansion() {
+    std::string tall = "<template id=x>";
+    for (int i = 0; i < 480; ++i) tall += "<div>";
+    tall += "<x></x>";
+    for (int i = 0; i < 480; ++i) tall += "</div>";
+    tall += "</template><x></x>";
+    const std::string cases[] = {
+        "<template id=x><x></x><x></x></template><x></x>",
+        "<template id=a><b2></b2><b2></b2></template><template id=b2><a></a><a></a></template><a></a>",
+        "<template id=c1><c2><slot></slot><slot></slot></c2></template>"
+        "<template id=c2><c1><slot></slot><slot></slot></c1></template><c1>text</c1>",
+        tall};
+    for (const std::string& html : cases) {
+        SymbolTable symbols;
+        ParseOptions opts;
+        opts.strict = false;
+        HtmlParseError err;
+        Ref<Document> doc = parse_html(html, &symbols, opts, &err);
+        CHECK(static_cast<bool>(doc));
+        expand_components(doc.get());
+        size_t nodes = 0;
+        std::vector<const Node*> stack{doc.get()};
+        while (!stack.empty()) {
+            const Node* n = stack.back();
+            stack.pop_back();
+            ++nodes;
+            for (const auto& c : n->children()) stack.push_back(c.get());
+        }
+        CHECK(nodes < 200000);
+        CHECK(tree_depth(*doc) <= 515);
+    }
+}
+
+// Every result here is empty or invalid, so the byte limit above never
+// counts anything: 2^30 substitutions for one property.
+void test_hostile_var_without_output() {
+    std::string empty = ":root{--a0:var(--u,);";
+    std::string failing = ":root{";
+    for (int i = 1; i <= 30; ++i) {
+        const std::string n = std::to_string(i), below = std::to_string(i - 1);
+        empty += "--a" + n + ":var(--a" + below + ")var(--a" + below + ");";
+        failing += "--a" + n + ":var(--a" + below + ",var(--a" + below + "));";
+    }
+    for (std::string css : {empty, failing}) {
+        css += "}#a{color:var(--a30)}#b{color:var(--a30,red)}";
+        weva_document_t d = load(css, "<div id=a>x</div><div id=b>y</div>");
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        weva_document_destroy(d);
+    }
+}
+
+// Thirty two-way `:host()` lists in one selector were 2^30 selectors.
+void test_hostile_host_lists() {
+    std::string html = "<template id=x><style>";
+    for (int i = 0; i < 30; ++i) html += ":host(.a,.b) ";
+    html += "{color:red} :host(.a,.b){color:lime}</style><p>t</p></template><x class=b></x><x></x>";
+    weva_document_t d = load("x{color:blue}", html);
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    CHECK(computed(d, "x.b", "color") == "lime");
+    CHECK(computed(d, "x.b + x", "color") == "blue");
+    weva_document_destroy(d);
+}
+
+// A run of `not` and a run of parentheses recursed once each, in @media,
+// @supports and `<style media>`.
+void test_hostile_condition_nesting() {
+    const MediaContext media;
+    std::string nots, open, close;
+    for (int i = 0; i < 50000; ++i) {
+        nots += "not ";
+        open += "(not ";
+        close += ")";
+    }
+    CHECK(!evaluate_media_query(nots + "all", media));
+    CHECK(!evaluate_media_query(open + "(width)" + close, media));
+    CHECK(!evaluate_supports(nots + "(color: red)"));
+    CHECK(!evaluate_supports(open + "(color: red)" + close));
+    // Realistic nesting still evaluates.
+    CHECK(evaluate_media_query("(((min-width: 1px) and (min-height: 1px)))", media));
+    CHECK(evaluate_supports("(((color: red) and (not (nonsense: 1))))"));
+}
+
+// A progressive JPEG whose refinement scans carry no data: ten bytes a scan,
+// and each visits every block of the picture. A header alone made the decoder
+// allocate the whole picture.
+void test_hostile_jpeg_scans() {
+    const auto word = [](std::vector<uint8_t>* out, int v) {
+        out->push_back(static_cast<uint8_t>(v >> 8));
+        out->push_back(static_cast<uint8_t>(v));
+    };
+    const auto jpeg = [&](int side, int scans, size_t padding) {
+        std::vector<uint8_t> b = {0xFF, 0xD8, 0xFF, 0xDB};
+        word(&b, 67);
+        b.push_back(0);
+        b.insert(b.end(), 64, 1);
+        b.insert(b.end(), {0xFF, 0xC2, 0, 11, 8});
+        word(&b, side);
+        word(&b, side);
+        b.insert(b.end(), {1, 1, 0x11, 0});
+        // An application segment, to make the file as long as wanted.
+        for (; padding > 0; padding -= std::min<size_t>(padding, 60000)) {
+            const size_t n = std::min<size_t>(padding, 60000);
+            b.insert(b.end(), {0xFF, 0xEF});
+            word(&b, static_cast<int>(n) + 2);
+            b.insert(b.end(), n, 0);
+        }
+        for (int i = 0; i < scans; ++i) b.insert(b.end(), {0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0x10});
+        b.insert(b.end(), {0xFF, 0xD9});
+        return b;
+    };
+    const auto many = jpeg(8192, 5000, 200000);
+    CHECK(!decode_jpeg(many.data(), many.size()).valid());
+    const auto header = jpeg(8192, 1, 0);
+    CHECK(!decode_jpeg(header.data(), header.size()).valid());
+    // The same construction decodes at a size and scan count a file can have.
+    const auto fine = jpeg(64, 10, 0);
+    CHECK(decode_jpeg(fine.data(), fine.size()).valid());
+}
+
+// Each stray end tag looked through every open element, and left a diagnostic
+// of its own. The runs are bounded by the nearest block, by nothing at all, by a
+// button and by a list item that hide the one asked for, and by a start tag.
+void test_hostile_stray_end_tags() {
+    const char* cases[][3] = {{"", "<div>", "</x>"}, {"", "<div>", "</section>"}, {"<p><button>", "<i>", "</p>"},
+                              {"<li><div>", "<rt>", "</li>"}, {"<section>", "<i>", "<div></div>"}};
+    for (const auto& [before, open, stray] : cases) {
+        std::string html = before;
+        for (int i = 0; i < 40000; ++i) html += open;
+        for (int i = 0; i < 40000; ++i) html += stray;
+        SymbolTable symbols;
+        ParseOptions opts;
+        opts.strict = false;
+        std::vector<HtmlParseError> diagnostics;
+        opts.diagnostics = &diagnostics;
+        HtmlParseError err;
+        CHECK(static_cast<bool>(parse_html(html, &symbols, opts, &err)));
+        CHECK(diagnostics.size() <= 1000);
+    }
+}
+
+// Every block reopened each `<b>` left open before it: 2 * 10^8 elements here.
+void test_hostile_formatting_reopening() {
+    std::string html;
+    for (int i = 0; i < 20000; ++i) html += "<div><b id=" + std::to_string(i) + ">x</div>";
+    SymbolTable symbols;
+    ParseOptions opts;
+    opts.strict = false;
+    HtmlParseError err;
+    Ref<Document> doc = parse_html(html, &symbols, opts, &err);
+    CHECK(static_cast<bool>(doc));
+    std::vector<const Node*> stack{doc.get()};
+    size_t nodes = 0;
+    for (; !stack.empty(); ++nodes) {
+        const Node* n = stack.back();
+        stack.pop_back();
+        for (const auto& c : n->children()) stack.push_back(c.get());
+    }
+    CHECK(nodes < 20000 * 40);
 }
 
 // A DEFLATE stream of long back-references stops at the caller's limit.

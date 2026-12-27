@@ -1,5 +1,7 @@
 #include "weva/component_scoping.h"
 
+#include "weva/css_token.h"
+
 #include <cstring>
 
 namespace weva {
@@ -12,6 +14,12 @@ std::string_view trim(std::string_view s) {
     while (!s.empty() && is_ws(s.front())) s.remove_prefix(1);
     while (!s.empty() && is_ws(s.back())) s.remove_suffix(1);
     return s;
+}
+
+// Past the escape at `i`: an escaped ':' or space is part of a name.
+size_t skip_escape(std::string_view s, size_t i) {
+    std::string decoded;
+    return css_consume_escape(s, i, &decoded);
 }
 
 size_t skip_string(std::string_view s, size_t start) {
@@ -33,6 +41,7 @@ size_t skip_balanced(std::string_view s, size_t start) {
     size_t i = start;
     while (i < s.size()) {
         const char c = s[i];
+        if (c == '\\') { i = skip_escape(s, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(s, i); continue; }
         if (c == open) {
             ++depth;
@@ -49,6 +58,7 @@ std::vector<std::string_view> split_top_level_commas(std::string_view s) {
     size_t start = 0, i = 0;
     while (i < s.size()) {
         const char c = s[i];
+        if (c == '\\') { i = skip_escape(s, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(s, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(s, i); continue; }
         if (c == ',') {
@@ -97,11 +107,13 @@ std::vector<Compound> split_compounds(std::string_view selector) {
         if (compound_start == std::string::npos) {
             if (is_ws(c) || c == '>' || c == '+' || c == '~') { ++i; continue; }
             compound_start = i;
-            if (c == '[' || c == '(') i = skip_balanced(selector, i);
+            if (c == '\\') i = skip_escape(selector, i);
+            else if (c == '[' || c == '(') i = skip_balanced(selector, i);
             else if (c == '"' || c == '\'') i = skip_string(selector, i);
             else ++i;
             continue;
         }
+        if (c == '\\') { i = skip_escape(selector, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(selector, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(selector, i); continue; }
         if (is_ws(c) || c == '>' || c == '+' || c == '~') {
@@ -131,25 +143,6 @@ std::vector<Compound> split_compounds(std::string_view selector) {
     return out;
 }
 
-// `:host(.a, .b)` with more than one alternative -> `:host(.a)`, `:host(.b)`
-// (any text after the parenthesis kept on each). Empty when not that shape.
-std::vector<std::string> host_alternatives(std::string_view compound) {
-    std::vector<std::string> out;
-    if (!starts_with_host(compound)) return out;
-    const size_t after = 5;
-    if (after >= compound.size() || compound[after] != '(') return out;
-    const size_t close = skip_balanced(compound, after);
-    const std::string_view inner = compound.substr(after + 1, close - after - 2);
-    if (!contains_top_level_comma(inner)) return out;
-    const std::string_view suffix = compound.substr(close);
-    for (const std::string_view alt : split_top_level_commas(inner)) {
-        const std::string_view a = trim(alt);
-        if (a.empty()) continue;
-        out.push_back(":host(" + std::string(a) + ")" + std::string(suffix));
-    }
-    return out;
-}
-
 bool rewrite_host(std::string_view compound, std::string_view scope_id, std::string* out) {
     if (!starts_with_host(compound)) return false;
     const size_t after = 5;
@@ -158,12 +151,14 @@ bool rewrite_host(std::string_view compound, std::string_view scope_id, std::str
         const size_t close = skip_balanced(compound, after);
         inner = trim(compound.substr(after + 1, close - after - 2));
         suffix = compound.substr(close);
-        if (contains_top_level_comma(inner)) inner = trim(split_top_level_commas(inner)[0]);
     } else {
         suffix = compound.substr(after);
     }
+    // A list stays one selector: written out as one per alternative, thirty
+    // two-way lists in a selector were 2^30 of them.
+    const bool list = contains_top_level_comma(inner);
     *out = std::string("[") + kComponentHostAttribute + "=\"" + std::string(scope_id) + "\"]" +
-           std::string(inner) + std::string(suffix);
+           (list ? ":is(" : "") + std::string(inner) + (list ? ")" : "") + std::string(suffix);
     return true;
 }
 
@@ -172,6 +167,7 @@ size_t pseudo_start(std::string_view compound) {
     size_t i = 0;
     while (i < compound.size()) {
         const char c = compound[i];
+        if (c == '\\') { i = skip_escape(compound, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(compound, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(compound, i); continue; }
         if (c == ':') return i;
@@ -192,7 +188,7 @@ std::string with_scope_attribute(std::string_view compound, std::string_view sco
 bool has_direct_nesting(std::string_view compound) {
     for (size_t i = 0; i < compound.size();) {
         const char c = compound[i];
-        if (c == '\\' && i + 1 < compound.size()) { i += 2; continue; }
+        if (c == '\\') { i = skip_escape(compound, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(compound, i); continue; }
         if (c == '&') return true;
         ++i;
@@ -217,31 +213,11 @@ std::string emit(const std::vector<Compound>& compounds, std::string_view scope_
     return out;
 }
 
-void scope_single(std::string_view selector, std::string_view scope_id, std::vector<std::string>* out,
-                  bool nested) {
-    std::vector<std::vector<Compound>> variants{split_compounds(selector)};
-    const size_t count = variants[0].size();
-    for (size_t i = 0; i < count; ++i) {
-        const std::vector<std::string> alts = host_alternatives(variants[0][i].text);
-        if (alts.empty()) continue;
-        std::vector<std::vector<Compound>> expanded;
-        for (const std::vector<Compound>& v : variants) {
-            for (const std::string& alt : alts) {
-                std::vector<Compound> copy = v;
-                copy[i].text = alt;
-                expanded.push_back(std::move(copy));
-            }
-        }
-        variants = std::move(expanded);
-    }
-    for (const std::vector<Compound>& v : variants) out->push_back(emit(v, scope_id, nested));
-}
-
 std::vector<std::string> scope_selectors(std::string_view selector_list, std::string_view scope_id, bool nested) {
     std::vector<std::string> out;
     for (const std::string_view single : split_top_level_commas(selector_list)) {
         const std::string_view s = trim(single);
-        if (!s.empty()) scope_single(s, scope_id, &out, nested);
+        if (!s.empty()) out.push_back(emit(split_compounds(s), scope_id, nested));
     }
     return out;
 }

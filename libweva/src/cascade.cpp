@@ -167,9 +167,8 @@ bool iequals_ascii(std::string_view a, std::string_view b) {
 // `{ padding: 5px; padding-left: 20px }` resolve by ordinary source order
 // rather than by a shorthand-versus-longhand precedence rule.
 //
-// A shorthand whose value still contains var() or attr() is left alone: the
-// expander cannot tokenise an unresolved reference, and the reference engine
-// never revisits it either, so it stays a shorthand for good.
+// A shorthand whose value still contains var(), attr() or env() is left alone:
+// the expander cannot tokenise an unresolved reference. compute() expands it.
 //
 // Done once per rule at compile time rather than once per element per pass.
 // A shorthand that reached the computed style unexpanded — because its value
@@ -185,7 +184,7 @@ void expand_substituted_shorthands(const std::vector<std::pair<int, std::string>
     std::vector<ShorthandLonghand> longhands;
     for (const auto& r : rewrites) {
         const std::string_view name = reg.name_of(r.first);
-        if (name.empty() || !is_shorthand(name)) continue;
+        if (name.empty() || !is_shorthand(name) || contains_substitution(r.second)) continue;
         longhands.clear();
         if (!expand_shorthand(name, r.second, &longhands)) continue;
         for (const ShorthandLonghand& lh : longhands) out->set(lh.property, lh.value);
@@ -1820,10 +1819,10 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
         if (CssPropertyRegistry::is_custom_property(name)) continue;
         const int id = m.property_id != kCustomPropertyId ? m.property_id : reg.id_of(name);
         const std::string& value = m.declaration->value_text;
-        if ((value.find("var(") != std::string::npos || value.find("VAR(") != std::string::npos) &&
-            is_shorthand(name)) {
+        if (contains_substitution(value) && is_shorthand(name)) {
             std::string resolved;
-            if (resolve_variables(value, *out, &resolved)) {
+            if (resolve_env(resolve_attr(value, e), env_, &resolved) &&
+                resolve_variables(std::string(resolved), *out, &resolved)) {
                 if (m.source_url) resolve_stylesheet_value_urls(&resolved, *m.source_url);
                 early_longhands.clear();
                 if (expand_shorthand(name, resolved, &early_longhands) && !early_longhands.empty()) {
@@ -1949,6 +1948,7 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
             }
         }
         for (auto& r : rewrites) out->set(r.first, r.second);
+        expand_substituted_shorthands(rewrites, out);
         // An env() with no usable fallback taints its declaration, same as var().
         for (int id : env_drops) out->unset(id);
     }

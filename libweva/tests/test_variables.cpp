@@ -92,6 +92,18 @@ void test_variables() {
         CHECK(!ok);
     }
 
+    // ---- the use's own fallback does stand in for a cyclic name, only the
+    // names in the cycle are invalid, and a fallback may use the name again
+    {
+        ComputedStyle c;
+        c.set("--a", "var(--b, green)");
+        c.set("--b", "var(--c)");
+        c.set("--c", "var(--b, blue)");
+        CHECK(res("var(--b, red)", c, &ok) == "red" && ok);
+        CHECK(res("var(--a, red)", c, &ok) == "green" && ok);
+        CHECK(res("var(--nope, var(--nope, red))", c, &ok) == "red" && ok);
+    }
+
     // ---- unbalanced parens emit the remainder verbatim rather than looping
     CHECK(res("var(--ink", s, &ok) == "var(--ink" && ok);
 

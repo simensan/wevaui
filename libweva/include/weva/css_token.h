@@ -87,6 +87,9 @@ private:
     CssParseError* error_ = nullptr;
 };
 
+// Decodes the escape whose backslash is at `at` and returns the index past it.
+std::size_t css_consume_escape(std::string_view text, std::size_t at, std::string* out);
+
 // Mirrors C#'s double.TryParse(raw, NumberStyles.Float, InvariantCulture):
 // returns 0 and false when the text is not a number. Exposed for tests because
 // its edge cases are the ones most likely to drift between the two engines.

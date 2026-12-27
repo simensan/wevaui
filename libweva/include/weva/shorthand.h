@@ -35,10 +35,9 @@ bool expand_shorthand(std::string_view name, std::string_view value,
 // tokens of their own.
 std::vector<std::string_view> tokenize_shorthand(std::string_view value);
 
-// CSS Values L4 §6.2/§6.3: expansion has to wait until var() and attr() are
-// substituted, because the expander cannot tokenise an unresolved reference.
-// The reference engine never revisits such a declaration, so it stays a
-// shorthand for good — which is why the layout side still reads shorthands.
+// CSS Values L4 §6.2/§6.3: whether `value` has a var(), attr() or env() in it.
+// Expansion has to wait until those are substituted, because the expander
+// cannot tokenise an unresolved reference: the cascade does it per element.
 bool contains_substitution(std::string_view value);
 
 } // namespace weva

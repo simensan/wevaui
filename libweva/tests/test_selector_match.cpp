@@ -1,4 +1,6 @@
 #include "check.h"
+#include "weva/component_scoping.h"
+#include "weva/css_rule.h"
 #include "weva/dom.h"
 #include "weva/html.h"
 #include "weva/selector.h"
@@ -215,4 +217,35 @@ void test_selector_sibling_walk_is_linear() {
     CHECK(!m.match(".on + .row ~ .row", m.id("last")));
     CHECK(!m.match("li:has(~ .on)", static_cast<Element*>(m.id("last")->parent()->children()[0].get())));
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
+}
+
+// Escaped punctuation and digits in names, as utility classes are written.
+// The counts are Chrome's querySelectorAll.
+void test_selector_escapes() {
+    M m;
+    CHECK(m.load("<p class='md:flex w-1/2 2xl:p-[1.5] a.b' id='1:x' data-n='a\nb' title='q\"q'>x</p><x-y>t</x-y>"));
+    const std::pair<const char*, int> cases[] = {
+        {R"(.md\:flex)", 1}, {R"(.w-1\/2)", 1}, {R"(.\32xl\:p-\[1\.5\])", 1}, {R"(.\32 xl\:p-\[1\.5\])", 1},
+        {R"(.a\.b)", 1}, {R"(.a\.b.md\:flex)", 1}, {R"(#\31\:x)", 1}, {R"(#\31 \:x)", 1},
+        {R"(p:not(.md\:flex))", 0}, {R"(p:not(.md\:hidden))", 1}, {R"(p:is(.md\:flex,.z))", 1},
+        {R"([data-n="a\a b"])", 1}, {R"([title="q\"q"])", 1}, {R"([title=q\"q])", 1}, {R"(\70)", 1},
+        {R"(\70.md\:flex)", 1}, {R"(.md\:flex + x-y)", 1}, {".md\\\nflex", -1},
+    };
+    for (const auto& [selector, expected] : cases) {
+        const int got = m.count(selector);
+        CHECK_EQ(std::string(selector) + " " + std::to_string(got),
+                 std::string(selector) + " " + std::to_string(expected));
+        if (expected < 0) continue;
+        // The same through a stylesheet, which writes the text out again, and
+        // through a component's scope, which takes it apart.
+        Stylesheet sheet;
+        CssParseError err;
+        CHECK(parse_stylesheet(std::string(selector) + "{}", true, &sheet, &err));
+        const std::string& text = static_cast<const StyleRule&>(*sheet.rules[0]).selectors[0];
+        CHECK(m.count(text) == expected);
+        for (const Ref<Node>& c : m.doc->get_element_by_id("1:x")->parent()->children())
+            static_cast<Element&>(*c).set_attribute(kComponentScopeAttribute, "card");
+        const std::vector<std::string> scoped = scope_selector_list(text, "card");
+        CHECK(scoped.size() == 1 && m.count(scoped[0]) == expected);
+    }
 }
