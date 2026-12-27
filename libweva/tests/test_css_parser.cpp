@@ -251,3 +251,61 @@ void test_css_parser() {
         CHECK(p2.sheet.rules.empty());
     }
 }
+
+namespace {
+std::string sheet_text(const std::vector<RulePtr>& rules) {
+    std::string out;
+    for (const RulePtr& r : rules) {
+        const auto* style = r->kind() == RuleKind::Style ? static_cast<const StyleRule*>(r.get()) : nullptr;
+        const auto* at = style ? nullptr : static_cast<const GenericAtRule*>(r.get());
+        if (style) {
+            for (size_t i = 0; i < style->selectors.size(); ++i) out += (i ? "," : "") + style->selectors[i];
+        } else {
+            out += "@" + at->name + " " + at->prelude;
+        }
+        out += "{";
+        for (const Declaration& d : style ? style->declarations : at->declarations)
+            out += d.property + ":" + d.value_text + (d.important ? "!" : "") + ";";
+        out += sheet_text(style ? style->nested_rules : at->nested_rules) + "}";
+    }
+    return out;
+}
+} // namespace
+
+// One mistake costs its own declaration or rule and nothing after it. What is
+// left of each sheet is what Chrome's CSSStyleSheet keeps.
+void test_css_error_recovery_matches_chrome() {
+    const std::pair<const char*, const char*> cases[] = {
+        // A closer too many.
+        {".a{transform:translate(10px));color:red} .b{color:blue}", ".a{color:red;}.b{color:blue;}"},
+        {".a{width:10px];color:red} .b{color:blue}", ".a{color:red;}.b{color:blue;}"},
+        {".a{width:10px)}.b{top:1px}", ".a{}.b{top:1px;}"},
+        {".a{--x:a)b;color:red}", ".a{color:red;}"},
+        {".a{&:not(.x)){top:1px} color:red}.b{color:blue}", ".a{&:not(.x)){top:1px;}{color:red;}}.b{color:blue;}"},
+        {".a) .c{top:1px} .b{color:blue}", ".a) .c{top:1px;}.b{color:blue;}"},
+        {"@import url(x.css) ) ; .b{top:1px}", "@import url(x.css) ){}.b{top:1px;}"},
+        // One closer inside the other kind of block is only a token.
+        {".a{top:(];color:red) ;left:1px}.b{color:blue}", ".a{top:(];color:red);left:1px;}.b{color:blue;}"},
+        {".a{x:[;];top:1px}", ".a{x:[;];top:1px;}"},
+        // A bad last declaration leaves the rule's own brace alone.
+        {".clearfix{*zoom:1}.b{color:blue}", ".clearfix{}.b{color:blue;}"},
+        {".a{color red}.b{color:blue}", ".a{}.b{color:blue;}"},
+        {".a{color red;top:1px}.b{color:blue}", ".a{top:1px;}.b{color:blue;}"},
+        {".a{b{top:1px}.c}.d{top:2px}", ".a{b{top:1px;}}.d{top:2px;}"},
+        {"@media all{.a{color:red}.c}.d{top:2px}", "@media all{.a{color:red;}}.d{top:2px;}"},
+    };
+    for (const auto& [css, expected] : cases) {
+        P p;
+        CHECK(p.run(css, /*strict=*/false));
+        CHECK_EQ(sheet_text(p.sheet.rules), expected);
+    }
+    // Nested past the depth limit, a rule is skipped with its brace kept too.
+    std::string deep;
+    for (int i = 0; i < 200; ++i) deep += "@media all{";
+    deep += ".a}";
+    for (int i = 0; i < 199; ++i) deep += "}";
+    deep += ".b{top:1px}";
+    P p;
+    CHECK(p.run(deep, /*strict=*/false));
+    CHECK(p.sheet.rules.size() == 2);
+}

@@ -67,6 +67,7 @@
     X(test_html_parser) \
     X(test_css_tokenizer) \
     X(test_css_parser) \
+    X(test_css_error_recovery_matches_chrome) \
     X(test_css_value) \
     X(test_css_color) \
     X(test_css_calc) \

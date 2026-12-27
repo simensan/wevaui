@@ -112,12 +112,14 @@ void skip_declaration(Ctx& ctx) {
     }
 }
 
+// Inside another rule, a '}' with nothing open is that rule's and stays.
 void skip_to_next_rule(Ctx& ctx) {
     int depth = 0;
     while (!ctx.is_eof()) {
         const CssToken& t = ctx.current();
         if (t.kind == CssTokenKind::LBrace) { ++depth; ctx.advance(); continue; }
         if (t.kind == CssTokenKind::RBrace) {
+            if (depth == 0 && ctx.rule_depth > 1) return;
             ctx.advance();
             if (depth == 0) return;
             --depth;
@@ -186,9 +188,14 @@ bool try_parse_declaration(Ctx& ctx, std::vector<Declaration>* out) {
         if (t.kind == CssTokenKind::RBrace && paren == 0 && bracket == 0) break;
         if (t.kind == CssTokenKind::LBrace && paren == 0 && bracket == 0) return false;
         if (t.kind == CssTokenKind::LParen || t.kind == CssTokenKind::Function) ++paren;
-        if (t.kind == CssTokenKind::RParen) --paren;
         if (t.kind == CssTokenKind::LBracket) ++bracket;
-        if (t.kind == CssTokenKind::RBracket) --bracket;
+        if (t.kind == CssTokenKind::RParen || t.kind == CssTokenKind::RBracket) {
+            // A closer with nothing open makes the declaration invalid. One
+            // that only the other kind of bracket surrounds is a plain token.
+            if (paren == 0 && bracket == 0) return false;
+            int& open = t.kind == CssTokenKind::RParen ? paren : bracket;
+            if (open > 0) --open;
+        }
         if (t.kind != CssTokenKind::Whitespace) saw_non_ws = true;
         sb += css_token_source(t);
         ctx.advance();
@@ -232,9 +239,9 @@ std::vector<std::string> read_selector_list(Ctx& ctx) {
             continue;
         }
         if (t.kind == CssTokenKind::LParen || t.kind == CssTokenKind::Function) ++paren;
-        if (t.kind == CssTokenKind::RParen) --paren;
+        if (t.kind == CssTokenKind::RParen && paren > 0) --paren;
         if (t.kind == CssTokenKind::LBracket) ++bracket;
-        if (t.kind == CssTokenKind::RBracket) --bracket;
+        if (t.kind == CssTokenKind::RBracket && bracket > 0) --bracket;
         sb += css_token_source(t);
         ctx.advance();
     }
@@ -252,7 +259,7 @@ std::string read_prelude_text(Ctx& ctx) {
             break;
         }
         if (t.kind == CssTokenKind::LParen || t.kind == CssTokenKind::Function) ++paren;
-        if (t.kind == CssTokenKind::RParen) --paren;
+        if (t.kind == CssTokenKind::RParen && paren > 0) --paren;
         sb += css_token_source(t);
         ctx.advance();
     }
@@ -289,7 +296,7 @@ bool looks_like_nested_selector(const Ctx& ctx) {
         for (std::size_t i = ctx.index + 1; i < toks.size(); ++i) {
             const CssToken& tk = toks[i];
             if (tk.kind == CssTokenKind::LParen || tk.kind == CssTokenKind::Function) ++depth;
-            else if (tk.kind == CssTokenKind::RParen) --depth;
+            else if (tk.kind == CssTokenKind::RParen && depth > 0) --depth;
             else if (depth == 0) {
                 if (tk.kind == CssTokenKind::LBrace) return true;
                 if (tk.kind == CssTokenKind::Semicolon || tk.kind == CssTokenKind::RBrace ||
@@ -314,7 +321,7 @@ bool looks_like_nested_selector(const Ctx& ctx) {
         for (std::size_t i = p2; i < toks.size(); ++i) {
             const CssToken& tk = toks[i];
             if (tk.kind == CssTokenKind::LParen || tk.kind == CssTokenKind::Function) ++depth;
-            else if (tk.kind == CssTokenKind::RParen) --depth;
+            else if (tk.kind == CssTokenKind::RParen && depth > 0) --depth;
             else if (depth == 0) {
                 if (tk.kind == CssTokenKind::LBrace) return true;
                 if (tk.kind == CssTokenKind::Semicolon) return false;
