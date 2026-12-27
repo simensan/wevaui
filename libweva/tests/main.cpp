@@ -523,6 +523,7 @@
     X(test_abi_box_text_survives_text_replacement) \
     X(test_abi_set_style_is_one_declaration) \
     X(test_abi_text_direction_chunks) \
+    X(test_hostile_huge_track_numbers) \
     X(test_hostile_nested_intrinsic_layout) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \

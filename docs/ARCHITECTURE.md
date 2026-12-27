@@ -153,6 +153,8 @@ prevented.
 | `var()` substitution | 2 MiB per value, Chrome's `kMaxVariableBytes` |
 | `@import` | Depth 8, and 256 loads per document |
 | PNG inflate | Output stops at the header's scanline size |
+| Grid lines | Line numbers and spans stop at 10000, the range css-grid-1 asks for, and so do tracks from `repeat()` |
+| Columns | 10000 per multi-column container |
 | Host lengths | Binding values 64 MiB, assets 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,

@@ -363,6 +363,10 @@ double counting_size(const Track& t) {
 
 using LineNames = std::vector<std::vector<std::string>>;
 
+// The range of line numbers a grid keeps, the one css-grid-1 "Clamping Overly
+// Large Grids" asks for. Lines past it are moved to its edge.
+constexpr int kMaxGridLine = 10000;
+
 std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& ctx,
                                     double font_size, double basis, double gap, LineNames* names = nullptr, int nesting = 0) {
     std::vector<Track> tracks;
@@ -400,7 +404,7 @@ std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& c
             } else {
                 count = std::atoi(std::string(parts[0]).c_str());
             }
-            for (int i = 0; i < count && i < 1024; ++i) {
+            for (int i = 0; i < count && i < 1024 && tracks.size() < static_cast<size_t>(kMaxGridLine); ++i) {
                 for (size_t j = 0; j < body.size(); ++j) {
                     if (names) {
                         auto& line = names->back();
@@ -523,13 +527,12 @@ bool parse_int(std::string_view s, int* out) {
     bool neg = false;
     if (s[0] == '-' || s[0] == '+') { neg = s[0] == '-'; i = 1; }
     if (i >= s.size()) return false;
-    long v = 0;
+    int v = 0;
     for (; i < s.size(); ++i) {
         if (s[i] < '0' || s[i] > '9') return false;
-        v = v * 10 + (s[i] - '0');
-        if (v > 100000) return false;
+        v = std::min(v * 10 + (s[i] - '0'), kMaxGridLine);
     }
-    *out = static_cast<int>(neg ? -v : v);
+    *out = neg ? -v : v;
     return true;
 }
 
@@ -646,6 +649,8 @@ AxisPlacement resolve_axis(const LineSpec& s, const LineSpec& e, int explicit_tr
         if (!el) b = e.is_span ? span_edge(e, a, 1) : a + 1;
         if (a == b) ++b;
         if (b < a) std::swap(a,b);
+        a = std::clamp(a, -kMaxGridLine, kMaxGridLine - 1);
+        b = std::clamp(b, a + 1, kMaxGridLine);
         out = {true, a - 1, b - a};
     } else {
         const LineSpec& span = s.is_span ? s : e;
@@ -653,6 +658,53 @@ AxisPlacement resolve_axis(const LineSpec& s, const LineSpec& e, int explicit_tr
     }
     return out;
 }
+
+// The cells items have taken: for each row, separate column intervals in order.
+// One item can cover ten thousand rows and columns, which is one interval a row.
+class TakenCells {
+public:
+    struct Conflict {
+        int row = 0;
+        int column_end = 0;
+    };
+
+    // The first row of the area that is not free, and where the interval in the
+    // way ends: no later start before either of them can be free.
+    std::optional<Conflict> conflict(int row, int column, int row_span, int column_span) const {
+        const int end = std::min(row + row_span, static_cast<int>(rows_.size()));
+        for (int r = row; r < end; ++r) {
+            for (const auto& taken : rows_[r]) {
+                if (taken.second <= column) continue;
+                if (taken.first < column + column_span) return Conflict{r, taken.second};
+                break;
+            }
+        }
+        return std::nullopt;
+    }
+
+    void take(int row, int column, int row_span, int column_span) {
+        if (static_cast<int>(rows_.size()) < row + row_span) rows_.resize(row + row_span);
+        for (int r = row; r < row + row_span; ++r) {
+            auto& intervals = rows_[r];
+            std::pair<int, int> merged{column, column + column_span};
+            auto first = intervals.begin();
+            while (first != intervals.end() && first->second < merged.first) ++first;
+            auto last = first;
+            for (; last != intervals.end() && last->first <= merged.second; ++last) {
+                merged.first = std::min(merged.first, last->first);
+                merged.second = std::max(merged.second, last->second);
+            }
+            if (first == last) intervals.insert(first, merged);
+            else {
+                *first = merged;
+                intervals.erase(first + 1, last);
+            }
+        }
+    }
+
+private:
+    std::vector<std::vector<std::pair<int, int>>> rows_;
+};
 
 // The gap after track i: none after a collapsed track or before one, and
 // none after the last.
@@ -1334,25 +1386,7 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
 
     std::vector<Placement> items;
     {
-        std::vector<std::vector<bool>> taken;
-        const auto occupy = [&](int r, int c) {
-            if (r < 0 || c < 0) return;
-            if (static_cast<int>(taken.size()) <= r) taken.resize(r + 1);
-            if (static_cast<int>(taken[r].size()) <= c) taken[r].resize(c + 1, false);
-            taken[r][c] = true;
-        };
-        const auto is_taken = [&](int r, int c) {
-            return r < static_cast<int>(taken.size()) &&
-                   c < static_cast<int>(taken[r].size()) && taken[r][c];
-        };
-        const auto area_free = [&](int r, int c, int rs, int cs) {
-            for (int rr = r; rr < r + rs; ++rr) {
-                for (int cc = c; cc < c + cs; ++cc) {
-                    if (is_taken(rr, cc)) return false;
-                }
-            }
-            return true;
-        };
+        TakenCells taken;
         const auto place = [&](const Pending& p, int r, int c) {
             Placement out;
             out.box = p.box;
@@ -1360,9 +1394,7 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
             out.row = r;
             out.column_span = p.col.span;
             out.row_span = p.row.span;
-            for (int rr = r; rr < r + out.row_span; ++rr) {
-                for (int cc = c; cc < c + out.column_span; ++cc) occupy(rr, cc);
-            }
+            taken.take(r, c, out.row_span, out.column_span);
             items.push_back(out);
         };
 
@@ -1376,7 +1408,7 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
         for (const Pending& p : pending) {
             if (p.col.definite || !p.row.definite) continue;
             int c = !flow_dense && row_cursor.count(p.row.start) ? row_cursor[p.row.start] : 0;
-            while (!area_free(p.row.start, c, p.row.span, p.col.span)) ++c;
+            while (const auto hit = taken.conflict(p.row.start, c, p.row.span, p.col.span)) c = hit->column_end;
             place(p, p.row.start, c);
             row_cursor[p.row.start] = c + p.col.span;
         }
@@ -1401,7 +1433,8 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
                 if (flow_dense) cursor_row = 0;
                 else if (p.col.start < cursor_col) ++cursor_row;
                 cursor_col = p.col.start;
-                while (!area_free(cursor_row, cursor_col, p.row.span, p.col.span)) ++cursor_row;
+                while (const auto hit = taken.conflict(cursor_row, cursor_col, p.row.span, p.col.span))
+                    cursor_row = hit->row + 1;
                 place(p, cursor_row, cursor_col);
                 continue;
             }
@@ -1419,8 +1452,9 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
                     ++cursor_row;
                     continue;
                 }
-                if (area_free(cursor_row, cursor_col, p.row.span, p.col.span)) break;
-                ++cursor_col;
+                const auto hit = taken.conflict(cursor_row, cursor_col, p.row.span, p.col.span);
+                if (!hit) break;
+                cursor_col = hit->column_end;
             }
             place(p, cursor_row, cursor_col);
             cursor_col += p.col.span;

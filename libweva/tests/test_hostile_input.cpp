@@ -273,6 +273,33 @@ void test_hostile_nested_intrinsic_layout() {
     }
 }
 
+// A line number or a column count is one token, whatever its size: a grid item
+// over 100000 lines each way marked ten billion cells, and two billion columns
+// drew a rule each.
+void test_hostile_huge_track_numbers() {
+    const auto height_of = [](weva_document_t d, const char* selector) {
+        double h = -1;
+        weva_element_bounds(d, weva_document_query(d, selector), nullptr, nullptr, nullptr, &h);
+        return h;
+    };
+    weva_document_t d = load("i{display:block;height:5px}",
+        "<div id=g style='display:grid'><i id=a style='height:20px;grid-row:1/100000;grid-column:1/100000'></i>"
+        "<i id=b style='grid-row:99999;height:10px'></i><i id=c style='grid-area:span 100000/span 100000'></i>"
+        "<i style='grid-area:99999999999/99999999999'></i><i style='grid-column:-100000/2'></i></div>");
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    CHECK(height_of(d, "#a") == 20 && height_of(d, "#b") == 10 && height_of(d, "#c") == 5);
+    weva_document_destroy(d);
+
+    d = load("#g{display:grid;grid-template-columns:repeat(1024,repeat(1024,1px 1px))}", "<div id=g><i>x</i></div>");
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    weva_document_destroy(d);
+
+    d = load("", "<div id=m style='column-count:2000000000;column-rule:1px solid red'>text</div>");
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    CHECK(height_of(d, "#m") > 0 && height_of(d, "#m") < 30);
+    weva_document_destroy(d);
+}
+
 // Content nested at the parser's 512-level limit lays out, paints and hit
 // tests on a 512 KB stack: half the 1 MB a Windows main thread gets. Nested
 // inline-blocks are two frames of paint recursion a level, so boxes stop at
