@@ -36,7 +36,4 @@ inline Invalidation worst(Invalidation a, Invalidation b) { return a > b ? a : b
 // because positioning and table layout read them.
 Invalidation invalidation_for_property(int property_id);
 
-// The property ids this build treats as paint-only, for tests.
-const std::vector<int>& paint_only_property_ids();
-
 }   // namespace weva

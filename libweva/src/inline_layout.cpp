@@ -662,13 +662,6 @@ void truncate_line_with_ellipsis(BoxTree* tree, BoxId line, double content_width
 }
 
 
-double layout_inline(BoxTree* tree, BoxId container, double available_width,
-                     const LayoutContext& ctx, const FontMetrics& metrics) {
-    return layout_inline_items(tree, container,
-                               collect_inline_items(*tree, container, ctx, &metrics),
-                               available_width, ctx, metrics);
-}
-
 namespace {
 
 // One fragment of text placed on the line being built.

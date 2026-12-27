@@ -293,13 +293,6 @@ DisplayKind parse_display(std::string_view value) {
     return DisplayKind::Inline;
 }
 
-const char* display_name(DisplayKind d) {
-    for (const DisplayEntry& e : kDisplays) {
-        if (e.kind == d) return e.name;
-    }
-    return "inline";
-}
-
 bool is_table_display(DisplayKind d) {
     switch (d) {
         case DisplayKind::Table:

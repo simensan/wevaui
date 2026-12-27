@@ -4423,19 +4423,6 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
         if (!local_style && !selector_neutral_text && !unobserved_attr) doc->has_inputs_dirty = true;
         if (!local_style && !selector_neutral_text && !local_class_attr && !unobserved_attr) {
             doc->sibling_scope_dirty = true;
-            static const bool sibling_log = std::getenv("WEVA_SIBLING_LOG") != nullptr;
-            if (sibling_log) {
-                const Node* at = mutation.target;
-                if (at && !at->is_element()) at = at->parent();
-                std::string_view tag = "", cls = "";
-                if (at && at->is_element()) {
-                    tag = static_cast<const Element*>(at)->tag_name();
-                    cls = static_cast<const Element*>(at)->get_attribute("class");
-                }
-                std::fprintf(stderr, "  sibling dirty: kind %d name '%s' on <%.*s class='%.*s'>\n",
-                             static_cast<int>(mutation.kind), mutation.name.c_str(),
-                             static_cast<int>(tag.size()), tag.data(), static_cast<int>(cls.size()), cls.data());
-            }
         }
         if (mutation.kind == MutationKind::ChildAdded || mutation.kind == MutationKind::ChildRemoved ||
             mutation.name == "type" || mutation.name == "form" || mutation.name == "id" ||
@@ -6614,16 +6601,6 @@ void weva_document_set_pointer_modifiers(weva_document_t doc, double x, double y
     }
 
     const uint32_t was_down = previous_buttons & WEVA_BUTTON_PRIMARY;
-    static const bool click_log = std::getenv("WEVA_CLICK_LOG") != nullptr;
-    if (click_log && primary != was_down) {
-        const auto describe = [](const Element* e) {
-            if (!e) return std::string("<none>");
-            return std::string(e->tag_name()) + "." + std::string(e->get_attribute("class"));
-        };
-        std::fprintf(stderr, "  click log: %s at (%g,%g) hit %s press %s%s",
-                     primary ? "press" : "release", x, y, describe(hit).c_str(),
-                     describe(doc->press_target).c_str(), "\n");
-    }
     if (primary != 0 && !was_down) {
         clear_text_drag(doc);
         doc->press_target = disabled_hit ? nullptr : hit;

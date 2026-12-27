@@ -139,10 +139,6 @@ const CssProperty* CssPropertyRegistry::by_id(int id) const {
     return &properties_[static_cast<std::size_t>(id)];
 }
 
-const CssProperty* CssPropertyRegistry::by_name(std::string_view name) const {
-    return by_id(id_of(name));
-}
-
 std::string_view CssPropertyRegistry::name_of(int id) const {
     const CssProperty* p = by_id(id);
     return p ? std::string_view(p->name) : std::string_view();

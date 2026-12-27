@@ -29,9 +29,6 @@ void collect_layout_dump(const BoxTree& tree, BoxId id, double parent_x, double 
                          int depth, std::vector<ElementRect>* out,
                          std::set<const Element*>* seen);
 
-// Matches C#'s Math.Round(v, 4, MidpointRounding.AwayFromZero) then "0.####".
-std::string layout_dump_number(double v);
-
 // The dump as JSON: source, width, height, count, elements[].
 std::string layout_dump_json(std::string_view source, int width, int height,
                              const std::vector<ElementRect>& boxes);

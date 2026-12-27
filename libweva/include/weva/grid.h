@@ -21,11 +21,6 @@
 //
 // An unported construct is not silently approximated: a track it cannot read is
 // treated as `auto`, which is visible rather than subtly wrong.
-//
-// This comment used to list almost everything above as NOT ported, and
-// `grid_is_fully_ported()` returned false to match — long after the features
-// landed and were pinned by test_grid.cpp. It is a header a host could branch
-// on, so it was not a stale comment but a public API lying about capability.
 
 namespace weva {
 
@@ -67,10 +62,5 @@ bool probe_grid_edge_reuse(const Box& old, const Box& candidate,
 // their content size.
 double layout_grid(BoxTree* tree, BoxId container, double content_width, double content_height,
                    const LayoutContext& ctx, BlockLayout* block);
-
-// The explicit and implicit grid, placement, sizing and alignment are all
-// present and pinned; see the scope note above for the single untested
-// construct.
-constexpr bool grid_is_fully_ported() { return true; }
 
 } // namespace weva

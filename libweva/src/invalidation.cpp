@@ -109,16 +109,4 @@ Invalidation invalidation_for_property(int property_id) {
     return box_affecting_table()[i] ? Invalidation::Boxes : Invalidation::Layout;
 }
 
-const std::vector<int>& paint_only_property_ids() {
-    static const std::vector<int> ids = [] {
-        const std::vector<bool>& t = paint_only_table();
-        std::vector<int> out;
-        for (size_t i = 0; i < t.size(); ++i) {
-            if (t[i]) out.push_back(static_cast<int>(i));
-        }
-        return out;
-    }();
-    return ids;
-}
-
 }   // namespace weva

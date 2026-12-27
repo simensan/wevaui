@@ -311,7 +311,6 @@ void test_multicol() {
         CHECK(f.layout("<body><div id=m><div id=a></div><div id=b></div></div></body>"));
         CHECK(near(f.box("a").x, 0) && near(f.box("a").height, 100));
         CHECK(near(f.box("b").x, 100));
-        CHECK(multicol_is_fully_ported());
     }
 
     // Fragmentation: a paragraph's lines flow down one column and into the

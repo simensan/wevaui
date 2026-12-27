@@ -76,7 +76,6 @@ enum class DisplayKind : uint8_t {
 // so an author typo degrades the way an omitted declaration would.
 DisplayKind parse_display(std::string_view value);
 bool try_parse_display(std::string_view value, DisplayKind* out);
-const char* display_name(DisplayKind d);
 
 // CSS 2.1 §17.4: table-internal displays are block-level for the purpose of
 // child classification, so the anonymous-block pass does not sweep them in

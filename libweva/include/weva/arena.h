@@ -41,7 +41,6 @@ public:
 
     std::size_t bytes_used() const { return used_total_; }
     std::size_t bytes_reserved() const;
-    std::size_t block_count() const { return blocks_.size(); }
 
 private:
     struct Block {

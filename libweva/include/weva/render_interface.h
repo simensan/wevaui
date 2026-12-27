@@ -29,8 +29,6 @@ namespace weva {
 // the feature degrade rather than break.
 struct GeometryHandle { uint64_t id = 0; explicit operator bool() const { return id != 0; } };
 struct TextureHandle { uint64_t id = 0; explicit operator bool() const { return id != 0; } };
-struct LayerHandle { uint64_t id = 0; explicit operator bool() const { return id != 0; } };
-struct FilterHandle { uint64_t id = 0; explicit operator bool() const { return id != 0; } };
 
 struct Vec2 { float x = 0, y = 0; };
 struct Vec2i { int x = 0, y = 0; };
@@ -49,13 +47,6 @@ struct Vertex {
 enum class BlendMode : uint8_t {
     Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight,
     SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity,
-};
-enum class FilterKind : uint8_t { Blur, DropShadow, Brightness, Contrast, Grayscale, Opacity };
-
-struct FilterParams {
-    double amount = 0;      // radius for blur, factor for the colour filters
-    double offset_x = 0, offset_y = 0;
-    LinearColor color;
 };
 
 // The colour functions of a `filter` list composed into one affine transform in
@@ -171,17 +162,6 @@ public:
     // already in the target, until the next call. A backend that cannot
     // blend that way draws normally and loses the effect, not the page.
     virtual void set_blend_mode(BlendMode mode) { (void)mode; }
-    virtual LayerHandle push_layer() { return {}; }
-    virtual void composite_layers(LayerHandle source, LayerHandle destination, BlendMode mode,
-                                  const std::vector<FilterHandle>& filters) {
-        (void)source; (void)destination; (void)mode; (void)filters;
-    }
-    virtual void pop_layer() {}
-    virtual FilterHandle compile_filter(FilterKind kind, const FilterParams& params) {
-        (void)kind; (void)params;
-        return {};
-    }
-    virtual void release_filter(FilterHandle filter) { (void)filter; }
 
     // Filters what has ALREADY been painted, within a shape.
     //

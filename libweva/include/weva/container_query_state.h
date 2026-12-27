@@ -14,7 +14,6 @@ public:
     bool refresh(const Document& document, const BoxTree& tree, BoxId root,
                  StyleProvider& styles, const LayoutContext& context);
     const std::vector<const Element*>& changed_roots() const { return changed_; }
-    size_t element_count() const { return results_.size(); }
     bool matches(const Element& element, size_t query) const override;
     uint64_t version(const Element& element) const override;
 private:

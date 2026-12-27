@@ -33,6 +33,4 @@ class BlockLayout;
 double layout_table(BoxTree* tree, BoxId table, double content_width, const LayoutContext& ctx,
                     BlockLayout* block);
 
-constexpr bool table_is_fully_ported() { return false; }
-
 } // namespace weva

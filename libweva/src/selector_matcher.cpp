@@ -531,11 +531,6 @@ bool match_has(const std::vector<std::unique_ptr<CompoundSequence>>& list,
 
 } // namespace
 
-bool selector_matches_sequence(const CompoundSequence& seq, const Element& e,
-                               const ElementStateProvider& state, const Element* scope_root) {
-    return match_sequence(seq, e, state, scope_root);
-}
-
 bool selector_matches_sequence_ignoring_pseudo(const CompoundSequence& seq, const Element& e,
                                                const ElementStateProvider& state,
                                                const Element* scope_root) {

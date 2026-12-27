@@ -156,8 +156,6 @@ void transform_translation(const Box& b, double* tx, double* ty) {
 
 }  // namespace
 
-std::string layout_dump_number(double v) { return format_num_impl(v); }
-
 void collect_layout_dump(const BoxTree& tree, BoxId id, double parent_x, double parent_y,
                          int depth, std::vector<ElementRect>* out,
                          std::set<const Element*>* seen) {

@@ -48,7 +48,6 @@ public:
     int register_property(std::string_view name, bool inherited, std::string_view initial);
 
     const CssProperty* by_id(int id) const;
-    const CssProperty* by_name(std::string_view name) const;
     std::string_view name_of(int id) const;
 
     // Inline, and off flat arrays, because these two are the tail of every

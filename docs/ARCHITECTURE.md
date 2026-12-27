@@ -1018,7 +1018,7 @@ These are the parts of the C# design worth preserving verbatim:
 * **The paint display list as a decoupling layer.** Layout emits commands; a
   backend consumes them. Keep this. Only its *altitude* changes (below).
 * **The engine-neutral core boundary** itself — the set of files
-  `Tools/BaselineGen` already compiles is the port's scope definition.
+  `Tools/BaselineGen` (since deleted) compiled was the port's scope definition.
 
 ## What gets re-cut on the way over
 
@@ -1049,18 +1049,14 @@ struct RenderInterface {
 
     // Optional — default no-op, feature degrades rather than breaks
     virtual void set_transform(const Mat2x3*) {}
-    virtual LayerHandle push_layer() { return {}; }
-    virtual void composite_layers(LayerHandle src, LayerHandle dst, BlendMode,
-                                  std::span<const FilterHandle>) {}
-    virtual void pop_layer() {}
-    virtual FilterHandle compile_filter(FilterKind, const FilterParams&) { return {}; }
-    virtual void release_filter(FilterHandle) {}
+    virtual void set_blend_mode(BlendMode) {}
+    virtual void backdrop_filter(...) {}          // see render_interface.h
 };
 ```
 
 The core takes on the tessellation and effect decomposition it currently pushes
 onto backends: rounded-rect and border geometry, gradient meshing, shadow
-expansion, clip-path shapes. That work moves once, into `libweva/src/paint/`,
+expansion, clip-path shapes. That work moves once, into `libweva/src/paint.cpp`,
 instead of being written again per backend.
 
 **Keep the batched über-shader as one backend, not as the interface shape.** The

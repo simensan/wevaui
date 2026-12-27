@@ -31,6 +31,4 @@ class BlockLayout;
 double layout_multicol(BoxTree* tree, BoxId container, double content_width, double font_size,
                        const LayoutContext& ctx, BlockLayout* block);
 
-constexpr bool multicol_is_fully_ported() { return true; }
-
 } // namespace weva

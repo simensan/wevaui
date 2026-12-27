@@ -1429,14 +1429,6 @@ std::shared_ptr<const BackgroundPlan> prepare_background(
         // (Against the box's own area: that is what the samples span.)
         t.wrap_x = l.repeat_x && !(t.ox <= 0 && t.ox + t.tw >= outer_width);
         t.wrap_y = l.repeat_y && !(t.oy <= 0 && t.oy + t.th >= outer_height);
-        if (t.image && std::getenv("WEVA_IMAGE_LOG")) {
-            std::fprintf(stderr,
-                         "  [img] area %.1fx%.1f  intrinsic %dx%d  tile %.1fx%.1f  at %.1f,%.1f"
-                         "  size_x '%s' size_y '%s'  pos '%s','%s'\n",
-                         width, height, t.image->width, t.image->height, t.tw, t.th, t.ox, t.oy,
-                         std::string(l.size_x).c_str(), std::string(l.size_y).c_str(),
-                         std::string(l.pos_x).c_str(), std::string(l.pos_y).c_str());
-        }
         if (!t.image) t.prepared = prepare(l.gradient, t.tw, t.th, ctx, font_size);
         tiles.push_back(std::move(t));
     }

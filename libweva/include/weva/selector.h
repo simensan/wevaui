@@ -185,9 +185,6 @@ struct NullStateProvider : ElementStateProvider {
 // :scope falls back to the root element.
 bool selector_matches(const CompiledSelector& sel, const Element& e,
                       const ElementStateProvider& state, const Element* scope_root = nullptr);
-bool selector_matches_sequence(const CompoundSequence& seq, const Element& e,
-                               const ElementStateProvider& state,
-                               const Element* scope_root = nullptr);
 
 // Like the above, but the RIGHTMOST compound may carry a pseudo-element marker
 // (which normal matching rejects). Used by the pseudo-element cascade, which
