@@ -20,6 +20,13 @@ namespace weva {
 bool resolve_variables(std::string_view value, const ComputedStyle& style,
                        std::string* resolved);
 
+// Computes the custom properties `style` itself declares (CSS Variables §2.3):
+// a var() in one is substituted on the element that declares it, and what a
+// descendant inherits is the result. An invalid one becomes empty, which hides
+// the inherited value it replaced. Past a limit on their text, and on how long
+// a chain of names is, the rest keep their var() until something uses them.
+void resolve_own_variables(ComputedStyle* style);
+
 // CSS Color Adjustment 1 §3.2 light-dark(): replaces every light-dark(a, b)
 // in `value` with `a` under a light scheme and `b` under a dark one, nested
 // calls included. Returns true when the text changed. A call with anything

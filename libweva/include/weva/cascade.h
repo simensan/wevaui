@@ -364,8 +364,9 @@ private:
     void apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,
                             const std::vector<Declaration>& inline_expanded, const ComputedStyle* parent,
                             CascadePhaseProfile& profile, ComputedStyle* out) const;
-    // Resolves one element's custom properties: CSS-wide keywords, `@property`
-    // syntax validation, and initial-value seeding. Runs before substitution.
+    // Computes the custom properties `out` declares for `e`: CSS-wide keywords,
+    // attr(), env() and var() in them, `@property` syntax validation, and
+    // initial-value seeding. Runs before anything reads one.
     void resolve_custom_properties(const Element& e, ComputedStyle* out, const ComputedStyle* parent) const;
     void resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                    const std::vector<MatchedDeclaration>& matches, uint64_t generation) const;

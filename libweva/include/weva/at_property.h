@@ -29,9 +29,8 @@ struct PropertyDescriptor {
     bool inherits = true;
 
     // Builds a descriptor from the three raw descriptor value texts. Each
-    // argument is empty-optional when the descriptor was absent, which is
-    // distinct from present-but-empty: `initial-value: ;` is valid under the
-    // universal syntax, a missing `initial-value` is not.
+    // argument is empty-optional when the descriptor was absent. Only the
+    // universal syntax can do without an `initial-value`.
     static std::optional<PropertyDescriptor> try_create(
         std::string_view name, const std::optional<std::string>& syntax,
         const std::optional<std::string>& initial_value,

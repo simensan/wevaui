@@ -129,7 +129,10 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out) {
     if (!in) return false;
     in.seekg(0, std::ios::end);
     const std::streamoff size = in.tellg();
-    if (size < 0) return false;
+    // As for a host's assets (docs/ARCHITECTURE.md). Linux opens a directory
+    // too, and gives it 2^63 bytes.
+    constexpr std::streamoff kMaxBytes = std::streamoff{512} << 20;
+    if (size < 0 || size > kMaxBytes) return false;
     in.seekg(0, std::ios::beg);
     out->resize(static_cast<size_t>(size));
     if (size > 0) in.read(reinterpret_cast<char*>(out->data()), size);

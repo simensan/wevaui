@@ -1779,40 +1779,30 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     // stamping loop that would otherwise discard it.
     const uint64_t gen = ++cascade_generation_;
     winner_keys_.resize(static_cast<size_t>(reg.count()));
-    // Custom properties first, in cascade order among themselves, so that a
-    // shorthand carrying var() can be expanded AT ITS CASCADE POSITION in the
-    // pass below. Expanding it after the cascade instead — the only option
-    // when the value cannot be read — let `.row { border-bottom: 1px solid
-    // var(--edge) }` overwrite a later `.row:last-child { border-bottom: none }`.
-    for (const MatchedDeclaration& m : matches) {
-        const std::string& name = m.declaration->property;
-        if (CssPropertyRegistry::is_custom_property(name)) {
-            out->set(name, m.declaration->value_text);
-        }
-    }
-    // Inline custom properties must be in place before the early shorthand
-    // substitution below: `.map { background: var(--bg, #d8e6ef) }` on an
-    // element with `style="--bg:#cfe0c6"` resolved against the sheet alone
-    // and took the fallback — level-select's discs and roads all grey. Step 2
+    // Custom properties first, so that a shorthand carrying var() can be
+    // expanded AT ITS CASCADE POSITION in the pass below. Expanding it after
+    // the cascade instead — the only option when the value cannot be read —
+    // let `.row { border-bottom: 1px solid var(--edge) }` overwrite a later
+    // `.row:last-child { border-bottom: none }`. Those of the style attribute
+    // are part of it, between the sheets' normal and important ones; step 2
     // applies the rest of the attribute.
-    const auto overruled = [&](const Declaration& d) {
-        if (d.important) return false;
-        // Important declarations are sorted to the end of the matches.
-        for (auto m = matches.rbegin(); m != matches.rend() && m->declaration->important; ++m)
-            if (m->declaration->property == d.property) return true;
-        for (const Declaration& other : inline_expanded)
-            if (other.important && other.property == d.property) return true;
-        return false;
-    };
-    for (const Declaration& d : inline_expanded) {
-        if (CssPropertyRegistry::is_custom_property(d.property) && !overruled(d)) {
-            out->set(d.property, d.value_text);
+    for (const bool important : {false, true}) {
+        for (const MatchedDeclaration& m : matches) {
+            if (m.property_id != kCustomPropertyId) continue;
+            const Declaration& d = *m.declaration;
+            if (d.important == important && CssPropertyRegistry::is_custom_property(d.property))
+                out->set(d.property, d.value_text);
+        }
+        for (const Declaration& d : inline_expanded) {
+            if (d.important == important && CssPropertyRegistry::is_custom_property(d.property))
+                out->set(d.property, d.value_text);
         }
     }
     // Inherited custom properties live on the parent; the link is normally
     // attached only for the substitution step, so it is borrowed here for the
     // duration of this pass and released again.
     out->set_inherit_parent(parent);
+    resolve_custom_properties(e, out, parent);
     std::vector<ShorthandLonghand> early_longhands;
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
@@ -1909,14 +1899,9 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     // parent link has to be in place first.
     apply_logical_properties(out, winner_keys_.data(), reg.count(), gen);
 
-    // Custom properties are resolved in their own pass first — CSS-wide
-    // keywords, `@property` syntax validation and initial-value seeding —
-    // matching the C#, so a `var()` reference below reads a settled value.
-    // attr() in one is read here, off the element that declares it.
-    resolve_custom_properties(e, out, parent);
     profile.lap(3);
 
-    // attr() and env() run BEFORE var().
+    // attr() and env() run BEFORE var(), as in a custom property's own value.
     {
         std::vector<std::pair<int, std::string>> rewrites;
         std::vector<int> env_drops;
@@ -2058,60 +2043,55 @@ void CascadeEngine::resolve_standard_keywords(ComputedStyle* out, const Computed
 
 void CascadeEngine::resolve_custom_properties(const Element& e, ComputedStyle* out,
                                               const ComputedStyle* parent) const {
-    // Pass 1 — CSS-wide keywords and `@property` syntax validation on the
-    // custom properties authored on THIS element. Runs before substitution, so
-    // a `var()` reference elsewhere reads the resolved value.
-    //
-    // The names are snapshotted because the loop writes back into the same map.
-    std::vector<std::string> names;
-    names.reserve(out->custom_properties().size());
-    for (const auto& kv : out->custom_properties()) names.push_back(kv.first);
+    // Snapshotted because the loops below write back into the same map.
+    std::vector<std::string> plain, references;
+    for (const auto& kv : out->custom_properties())
+        (contains_substitution(kv.second) ? references : plain).push_back(kv.first);
 
-    for (const std::string& name : names) {
-        std::string value(out->get(name));
-        if (value.find("attr(") != std::string::npos || value.find("ATTR(") != std::string::npos) {
-            value = resolve_attr(value, e, true);
-            out->set(name, value);
-        }
+    // CSS-wide keywords, and what `@property` says of the name.
+    const auto settle = [&](const std::string& name) {
+        const std::string value(out->get(name));
+        const bool keyword = is_css_wide_keyword(trim_ws(value));
         std::string resolved;
-
-        // CSS Cascade L5 §7.3: `unset` is `inherit` for an inherited property
-        // and `initial` otherwise. Every custom property looks inherited to a
-        // keyword resolver, so only the registry can tell that a property
-        // declared `inherits: false` takes the `initial` branch — which is why
-        // this intercept sits ahead of the resolver rather than inside it.
-        if (property_registry_.is_non_inheriting(name) &&
-            is_css_wide_keyword(trim_ws(value)) && iequals_ascii(trim_ws(value), "unset")) {
-            resolved = *property_registry_.initial_value(name);
-        } else if (!resolve_css_wide_keyword_custom(name, value, parent, &resolved)) {
-            resolved = value;
-        }
-
-        // A value violating the declared syntax is invalid at computed-value
-        // time and falls back to the descriptor's initial value. Unregistered
-        // properties have no syntax to violate.
-        if (!property_registry_.validate_value(name, resolved)) {
-            if (const std::string* init = property_registry_.initial_value(name)) {
-                out->set(name, *init);
+        if (!resolve_css_wide_keyword_custom(name, value, parent, &resolved)) resolved = value;
+        if (const std::string* initial = property_registry_.initial_value(name)) {
+            // A value that breaks the syntax, as the empty one left by an
+            // invalid var() does, is `unset`. Only the registry can tell that
+            // `inherits: false` then takes the initial value.
+            const bool unset = keyword ? iequals_ascii(trim_ws(value), "unset")
+                                       : !property_registry_.validate_value(name, value);
+            if (unset) {
+                const bool inherits = !property_registry_.is_non_inheriting(name) && parent && parent->contains(name);
+                resolved = inherits ? std::string(parent->get(name)) : *initial;
+            } else if (keyword && resolved.empty()) {
+                resolved = *initial;
             }
-        } else if (resolved != value) {
-            out->set(name, resolved);
         }
-    }
+        if (resolved != value) out->set(name, resolved);
+    };
+    for (const std::string& name : plain) settle(name);
 
-    // Pass 2 — seed the initial value of every registered property this element
-    // does not declare. A non-inheriting one always takes it; an inheriting one
-    // only when no ancestor supplies it, which is the root case.
+    // Seed the initial value of every registered property this element does not
+    // declare. A non-inheriting one always takes it; an inheriting one only
+    // when no ancestor supplies it, which is the root case.
     //
-    // Seeding is also what makes `inherits: false` work at all here: this port
-    // reads inherited custom properties lazily through the parent chain, and a
-    // value stamped locally is what stops that walk.
-    if (property_registry_.count() == 0) return;
+    // Seeding is also what makes `inherits: false` work at all here: inherited
+    // custom properties are read lazily through the parent chain, and a value
+    // stamped locally is what stops that walk.
     for (const auto& kv : property_registry_.all()) {
         const PropertyDescriptor& d = kv.second;
         if (out->contains_own(d.name)) continue;
         if (!d.inherits || !out->contains(d.name)) out->set(d.name, d.initial_value);
     }
+
+    if (references.empty()) return;
+    for (const std::string& name : references) {
+        std::string value;
+        if (!resolve_env(resolve_attr(out->get(name), e, true), env_, &value)) value.clear();
+        out->set(name, value);
+    }
+    resolve_own_variables(out);
+    for (const std::string& name : references) settle(name);
 }
 
 bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view pseudo_name,

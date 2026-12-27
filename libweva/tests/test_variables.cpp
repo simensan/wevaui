@@ -148,3 +148,98 @@ void test_var_shorthand_expands_at_its_cascade_position() {
     CHECK(a.get("border-bottom-color") == "#123");
     CHECK(b.get("border-bottom-style") == "none");
 }
+
+// CSS Variables §2.3: a var() in a custom property is substituted on the
+// element that declares it, and descendants inherit the result. Every expected
+// value is what Chrome computes.
+void test_custom_property_computes_where_declared() {
+    struct Case { const char* css; const char* attributes; const char* property; const char* expected; };
+    const Case cases[] = {
+        // --btn was computed on :root, before .dark changed --accent.
+        {"color: var(--btn)", "", "color", "red"},
+        {"color: var(--btn)", "", "--btn", "red"},
+        {"color: var(--deep)", "", "color", "red"},
+        {"--btn: var(--accent); color: var(--btn)", "", "color", "blue"},
+        {"--accent: lime; --btn: var(--accent); color: var(--btn)", "", "color", "lime"},
+        {"color: var(--t)", "style='--accent: teal; --t: var(--accent)'", "color", "teal"},
+        // Invalid ones hide what they would inherit; the use's fallback stands in.
+        {"color: var(--a, teal)", "", "color", "teal"},
+        {"--c: var(--a, navy); color: var(--c)", "", "color", "navy"},
+        {"--accent: var(--nope); color: var(--accent, teal)", "", "color", "teal"},
+        {"--accent: var(--nope); color: var(--accent, teal)", "", "--accent", ""},
+        {"--accent: var(--accent); color: var(--accent, teal)", "", "color", "teal"},
+        {"--accent: initial; color: var(--accent, teal)", "", "color", "teal"},
+        {"--accent: var(--nope, inherit); color: var(--accent, teal)", "", "color", "blue"},
+        // env() and attr() too, and shorthands read the result.
+        {"padding: var(--safe) 2px", "", "padding-top", "0px"},
+        {"padding: var(--bad, 3px)", "", "padding-top", "3px"},
+        {"--w: attr(data-w px, 1px); width: var(--w)", "data-w=33", "width", "33px"},
+        {"--pad: 3px var(--q, 4px); padding: var(--pad)", "", "padding-left", "4px"},
+        // A registered property that is invalid is `unset`.
+        {"padding-left: var(--len)", "", "padding-left", "7px"},
+        {"--len: var(--accent); padding-left: var(--len)", "", "padding-left", "7px"},
+        {"--len: var(--nope); padding-left: var(--len)", "", "padding-left", "7px"},
+        {"--len: blue; padding-left: var(--len)", "", "padding-left", "7px"},
+        {"--len: initial; padding-left: var(--len)", "", "padding-left", "5px"},
+        {"--own: var(--nope); color: var(--own)", "", "color", "lime"},
+        {"--z: var(--own); color: var(--z)", "", "color", "lime"},
+        {"--any: var(--nope); color: var(--any, teal)", "", "color", "teal"},
+        {"--any: initial; color: var(--any, teal)", "", "color", "pink"},
+        {"color: var(--none, red)", "", "color", "red"},
+        {"--none: teal; color: var(--none, red)", "", "color", "teal"},
+        // An empty value is a value, and no other property's.
+        {"--e: ; color: var(--e, red)", "", "color", "black"},
+        {"--e: ; --f: var(--e); color: var(--f, red)", "", "color", "black"},
+        {"--f: var(--nope,); color: var(--f, red)", "", "color", "black"},
+        {"--e:; color: var(--e) red", "", "color", "red"},
+        {"--e:; padding: var(--e) 3px var(--e) 4px", "", "padding-left", "4px"},
+        // An important declaration beats a style attribute.
+        {"--accent: teal !important; color: var(--accent)", "style='--accent: navy'", "color", "teal"},
+        // A chain of a hundred names is past the depth that is resolved, but
+        // its end is not.
+        {"padding-left: var(--v90)", "", "padding-left", "3px"},
+    };
+    std::string root = "@property --len { syntax: '<length>'; inherits: true; initial-value: 5px }"
+                       "@property --own { syntax: '<color>'; inherits: false; initial-value: lime }"
+                       "@property --any { syntax: '*'; inherits: true; initial-value: pink }"
+                       "@property --none { syntax: '*'; inherits: false }"
+                       "html { --any: gold; --none: gold; --accent: red; --btn: var(--accent); --deep: var(--btn); --a: var(--b, green);"
+                       " --b: var(--a, blue); --len: 7px; --safe: env(safe-area-inset-top, 9px); --bad: env(nope) }"
+                       "body { --accent: blue }";
+    for (int i = 0; i < 100; ++i)
+        root += "html { --v" + std::to_string(i) + ": var(--v" + std::to_string(i + 1) + ") }";
+    root += "html { --v100: 3px }";
+
+    const auto compute = [&](const std::string& css, const char* attributes, const char* pseudo, ComputedStyle out[3]) {
+        SymbolTable symbols;
+        HtmlParseError he;
+        ParseOptions o;
+        o.strict = false;
+        const auto doc = parse_html("<p id=t " + std::string(attributes) + ">x</p>", &symbols, o, &he);
+        Stylesheet sheet;
+        CssParseError ce;
+        CHECK(parse_stylesheet(root + css, false, &sheet, &ce));
+        CascadeEngine engine;
+        engine.add_stylesheet(&sheet, DeclarationOrigin::Author);
+        NullStateProvider state;
+        Element& p = *doc->get_element_by_id("t");
+        Element& body = static_cast<Element&>(*p.parent());
+        ComputedStyle inner;
+        engine.compute(static_cast<Element&>(*body.parent()), state, nullptr, &out[0]);
+        engine.compute(body, state, &out[0], &out[1]);
+        engine.compute(p, state, &out[1], pseudo ? &inner : &out[2]);
+        if (!pseudo) return std::string();
+        CHECK(engine.compute_pseudo_element(p, "before", state, inner, &out[2]));
+        return std::string(out[2].get(pseudo));
+    };
+    for (const Case& c : cases) {
+        ComputedStyle styles[3];
+        compute("#t { " + std::string(c.css) + " }", c.attributes, nullptr, styles);
+        CHECK_EQ(std::string(c.css) + " = " + std::string(styles[2].get(c.property)),
+                 std::string(c.css) + " = " + c.expected);
+    }
+    ComputedStyle styles[3];
+    CHECK_EQ(compute("#t::before { --accent: teal; --p: var(--accent); color: var(--p) }", "", "color", styles), "teal");
+    CHECK_EQ(compute("#t::before { color: var(--btn) }", "", "color", styles), "red");
+    CHECK_EQ(compute("#t { --own: navy } #t::before { color: var(--own) }", "", "color", styles), "lime");
+}

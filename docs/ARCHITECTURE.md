@@ -153,7 +153,7 @@ prevented.
 | Selector nesting | 64 levels of `:is`/`:not`/`:where`/`:has`/`of S` |
 | Value nesting | 64 levels of functions and parentheses; 512 binary `calc()` operators |
 | `@media` and `@supports` | 64 levels of parentheses; deeper conditions do not apply |
-| `var()` substitution | 2 MiB per value, Chrome's `kMaxVariableBytes`, and 16 MiB copied on the way; each name is substituted once per value |
+| `var()` substitution | 2 MiB per value, Chrome's `kMaxVariableBytes`, and 16 MiB copied on the way; each name is substituted once per value. One element keeps 256 KiB of substituted custom properties; any past that are substituted where they are used |
 | `@import` | Depth 8, and 256 loads per document |
 | PNG inflate | Output stops at the header's scanline size |
 | JPEG | 64 megapixels, 100 scans, and at least a bit of file for every 8x8 block |
@@ -161,7 +161,7 @@ prevented.
 | Text shadow blur | The texture stops growing once neighbouring texels differ by less than a level, at most 2048 a side |
 | Background and image textures | A box is painted into one texture of at most a texel per pixel: up to 1024 a side for gradients, and for images as many as the source fills, up to 4096 a side and 9.4 million in all |
 | Column rules | One between each two columns with content, however large `column-count` is |
-| Host lengths | Binding values 64 MiB, assets 512 MiB |
+| Host lengths | Binding values 64 MiB, assets and image files 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,
 and a stretched grid item is not re-laid out at the height it already has

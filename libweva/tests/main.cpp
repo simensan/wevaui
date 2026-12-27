@@ -95,6 +95,7 @@
     X(test_block_in_inline_empty_fragments) \
     X(test_letter_spacing_restarts_at_a_line_break) \
     X(test_variables) \
+    X(test_custom_property_computes_where_declared) \
     X(test_media_queries) \
     X(test_media_condition_grammar) \
     X(test_container_size_queries) \
@@ -575,11 +576,13 @@
     X(test_hostile_var_expansion) \
     X(test_hostile_component_expansion) \
     X(test_hostile_var_without_output) \
+    X(test_hostile_custom_property_memory) \
     X(test_hostile_host_lists) \
     X(test_hostile_condition_nesting) \
     X(test_hostile_stray_end_tags) \
     X(test_hostile_formatting_reopening) \
     X(test_hostile_jpeg_scans) \
+    X(test_hostile_unreadable_values) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
     X(test_hostile_import_fanout) \

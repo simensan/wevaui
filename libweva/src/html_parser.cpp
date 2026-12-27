@@ -484,16 +484,13 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
             }
 
             case HtmlTokenKind::StartTag: {
-                if (closes_open_p(name) && try_adoption_agency(&stack, &afl)) {
-                    // Stack top is now <p>'s former parent; fall through to
-                    // normal insertion.
-                } else {
-                    // "Optional tags": `<p>One<p>Two` yields siblings, not nesting.
-                    while (stack.size() > 1 && stack.back()->is_element() &&
-                           html_elements::should_implicitly_close(
-                               static_cast<Element*>(stack.back())->tag_name(), name)) {
-                        stack.pop_back();
-                    }
+                // Leaves <p>'s former parent on top of the stack.
+                if (closes_open_p(name)) try_adoption_agency(&stack, &afl);
+                // "Optional tags": `<p>One<p>Two` yields siblings, not nesting.
+                while (stack.size() > 1 && stack.back()->is_element() &&
+                       html_elements::should_implicitly_close(
+                           static_cast<Element*>(stack.back())->tag_name(), name)) {
+                    stack.pop_back();
                 }
 
                 bool is_formatting = formatting_elements().count(name) != 0;
