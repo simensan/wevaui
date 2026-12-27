@@ -440,6 +440,11 @@ ContainingBlock resolve_fixed_containing_block(const BoxTree& tree, BoxId box,
 
 namespace {
 
+bool has_insets(const ComputedStyle* style) {
+    return style && (style->contains(kId_top) || style->contains(kId_right) ||
+                     style->contains(kId_bottom) || style->contains(kId_left));
+}
+
 // The insets of a box in flow. An out-of-flow box is not placed against its
 // parent, and apply_absolute reads its insets again.
 void stamp_insets(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
@@ -471,8 +476,7 @@ void stamp_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     if (b.style) {
         // Insets are non-inherited. Without an owned longhand, every offset
         // is initial auto and no font or containing-block resolution is needed.
-        if (!b.style->contains(kId_top) && !b.style->contains(kId_right) &&
-            !b.style->contains(kId_bottom) && !b.style->contains(kId_left)) {
+        if (!has_insets(b.style)) {
             b.offset_top = b.offset_right = b.offset_bottom = b.offset_left = std::nullopt;
         } else {
             stamp_insets(tree, root, ctx);
@@ -673,8 +677,9 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
 // LTR (§9.4.3, over-constrained).
 void apply_relative(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
     Box& box = (*tree)[id];
-    // Again, now that an absolute box around it has its size.
-    if (box.offset_top || box.offset_right || box.offset_bottom || box.offset_left) stamp_insets(tree, id, ctx);
+    // Again, now that an absolute box around it has its size. A percentage may
+    // have had nothing to be taken of until then.
+    if (has_insets(box.style)) stamp_insets(tree, id, ctx);
     double dx = 0, dy = 0;
     relative_offset(box, &dx, &dy);
     box.x += dx;

@@ -387,6 +387,10 @@ void test_relative_percentage_offsets() {
                 "<div style='flex:1'>" + box + "</div></div>", {{"a", 200, 40, 20, 10}});
     check_boxes("between insets", "<div style='position:relative;width:400px;height:100px'>"
                 "<div style='position:absolute;inset:10px'>" + box + "</div></div>", {{"a", 200, 50, 20, 10}});
+    check_boxes("top alone between insets", "<div style='position:relative;width:400px;height:100px'>"
+                "<div style='position:absolute;inset:10px'><div id=a style='position:relative;top:50%;height:10px'></div>"
+                "<div id=b style='position:relative;bottom:25%;height:10px'></div></div></div>",
+                {{"a", 10, 50, 380, 10}, {"b", 10, 0, 380, 10}});
     check_boxes("grid area", "<div style='display:grid;width:200px;grid-template-columns:40px 160px;grid-template-rows:30px 60px'>"
                 "<i></i>" + box + "<i></i><div id=b style='position:relative;top:50%'></div></div>",
                 {{"a", 120, 15, 20, 10}, {"b", 40, 60, 160, 60}});
