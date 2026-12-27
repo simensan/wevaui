@@ -29,6 +29,7 @@ struct BoxModelResolved {
     PositionType position = PositionType::Static;
     double ratio = 0;
     bool has_ratio = false, border_box = false, auto_height = false;
+    bool offset_reads_height = false;   // position: relative with a percentage top or bottom
 };
 
 struct BoxModelMemo {
@@ -46,7 +47,9 @@ struct BoxModelMemo {
     int64_t version = -1;
     unsigned next = 0;
     unsigned next_height = 0;
-    int8_t reads_parent_height = -1;   // whether a height is a percentage; -1 until asked
+    // Whether a height is a percentage, whether none of what decides heights
+    // is set, and whether a width is a keyword like min-content; -1 until asked.
+    int8_t reads_parent_height = -1, auto_heights = -1, width_keyword = -1;
 };
 
 namespace {
@@ -218,9 +221,10 @@ std::optional<double> definite_content_height(BoxTree* tree, BoxId id, const Lay
     return std::max(0.0, *height - vertical_frame(b));
 }
 
-// What a percentage height on a child of `parent` resolves against (CSS 2.1
-// §10.5). Lines, inlines and anonymous blocks in between are not containing
-// blocks. A grid item's is its area, which the grid knows only at the end.
+} // namespace
+
+// Lines, inlines and anonymous blocks in between are not containing blocks. A
+// grid item's is its area, which the grid knows only at the end.
 std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const LayoutContext& ctx) {
     if (parent == kNoBox) return std::nullopt;
     if ((*tree)[parent].display == DisplayKind::Grid || (*tree)[parent].display == DisplayKind::InlineGrid)
@@ -232,6 +236,8 @@ std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const
     return basis;
 }
 
+namespace {
+
 // height, min-height and max-height, with the ratio that stands in for an
 // auto height. An out-of-flow box's containing block is not known here, so its
 // percentages get no basis rather than the wrong one: positioning has it.
@@ -241,6 +247,13 @@ const BoxModelMemo::HeightEntry& resolved_heights(BoxTree* tree, BoxId id, const
     const ComputedStyle* style = box.style;
     auto* memo = style->box_model_memo.get();
     if (memo && memo->version != style->version()) memo = nullptr;
+    if (memo && memo->auto_heights < 0)
+        memo->auto_heights = !style->contains(kId_height) && !style->contains(kId_min_height) &&
+                             !style->contains(kId_max_height) && !style->contains(kId_aspect_ratio);
+    if (memo && memo->auto_heights) {
+        static const BoxModelMemo::HeightEntry auto_heights;
+        return auto_heights;
+    }
     int8_t reads_parent = memo ? memo->reads_parent_height : -1;
     if (reads_parent < 0) {
         reads_parent = has_percentage(get(style, kId_height)) || has_percentage(get(style, kId_min_height)) ||
@@ -357,6 +370,8 @@ ResolvedSides resolve_box_sides_px(const ComputedStyle* style, int shorthand_id,
     r.left = sides.left == sides.right ? r.right : side(sides.left, sides.left_id, sides.left_part);
     r.right_raw = sides.right;
     r.left_raw = sides.left;
+    r.percentage = has_percentage(sides.top) || has_percentage(sides.right) ||
+                   has_percentage(sides.bottom) || has_percentage(sides.left);
     return r;
 }
 
@@ -445,7 +460,7 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
             memo.version = style->version();
             for (auto& entry : memo.entries) entry.valid = false;
             for (auto& entry : memo.heights) entry.valid = false;
-            memo.reads_parent_height = -1;
+            memo.reads_parent_height = memo.auto_heights = memo.width_keyword = -1;
         }
         const std::array<double, 8> key{width, fs, lh, ctx.viewport_width_px,
             ctx.viewport_height_px, ctx.root_font_size_px, ctx.root_line_height_px,
@@ -474,6 +489,8 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
     result->maximum = resolve_length(style, kId_max_width, ctx, fs, width, lh);
     static const int position = CssPropertyRegistry::instance().id_of("position");
     result->position = parse_position_type(style ? style->get(position) : std::string_view());
+    result->offset_reads_height = result->position == PositionType::Relative &&
+        (has_percentage(get(style, kId_top)) || has_percentage(get(style, kId_bottom)));
     result->border_box = is_border_box(style);
     result->ratio = 0;
     result->has_ratio = try_resolve_aspect_ratio(style, &result->ratio);
@@ -512,8 +529,12 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     box.margin_right = mar.right;
     box.margin_bottom = mar.bottom;
     box.margin_left = mar.left;
+    box.percentage_edges = pad.percentage || mar.percentage;
 
     box.position = inputs.position;
+    // Positioning wants the parent's height, so whoever stretches the parent
+    // has to say that its height is definite.
+    if (inputs.offset_reads_height) percentage_height_basis(tree, box.parent, ctx);
     // A top-layer box establishes its containing block at the document root.
     // Non-absolute/fixed author positions have absolute used positioning.
     const Element* top_host = box.element ? box.element : box.pseudo_host;
@@ -1316,10 +1337,15 @@ bool is_intrinsic_keyword(std::string_view raw) {
 
 bool BlockLayout::has_intrinsic_width_keyword(BoxId id) const {
     const ComputedStyle* style = (*tree_)[id].style;
+    auto* memo = style ? style->box_model_memo.get() : nullptr;
+    if (memo && memo->version == style->version() && memo->width_keyword >= 0) return memo->width_keyword == 1;
     // CSS Sizing L3 §5.2: the keywords as min-width / max-width need the same
     // probes as a keyword width, whatever the width itself says.
-    return is_intrinsic_keyword(get(style, kId_width)) || is_intrinsic_keyword(get(style, kId_min_width)) ||
-           is_intrinsic_keyword(get(style, kId_max_width));
+    const bool keyword = is_intrinsic_keyword(get(style, kId_width)) ||
+                         is_intrinsic_keyword(get(style, kId_min_width)) ||
+                         is_intrinsic_keyword(get(style, kId_max_width));
+    if (memo && memo->version == style->version()) memo->width_keyword = keyword;
+    return keyword;
 }
 
 double BlockLayout::shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,

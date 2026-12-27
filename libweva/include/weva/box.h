@@ -326,6 +326,12 @@ struct Box {
     // for it; negative until the grid has been sized once.
     double grid_min_content = -1;
     double grid_max_content = -1;
+    // On a relatively positioned grid item: its grid area, which is what its
+    // percentage offsets are taken of.
+    double area_width = 0;
+    double area_height = 0;
+    // Whether a padding or a margin is a percentage of the container's width.
+    bool percentage_edges = false;
     // Immutable resolved track/contribution inputs; shared by speculative
     // copies and replaced atomically after a successful incremental proof.
     std::shared_ptr<const GridSizingInputs> grid_sizing_inputs;

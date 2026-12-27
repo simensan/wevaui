@@ -294,8 +294,9 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         return 0;
     }
 
-    // The items share out a definite height even when it equals theirs.
-    if (column && content_height < 0) (*tree)[container].height_missed = true;
+    // A percentage gap or basis, or an item whose contents asked for its
+    // height, changes with a definite height even when that equals this one.
+    bool height_missed = column && content_height < 0 && get(style, kId_row_gap).find('%') != std::string_view::npos;
 
     // §5.4: items are laid out in `order`, ties broken by document order.
     // The source index makes the ordering total, so stable_sort's temporary
@@ -431,6 +432,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             } else if (r.kind == LengthKind::Percent && definite_main) {
                 base = available_main * r.percent * 0.01;
             }
+            if (r.kind != LengthKind::Length) height_missed = height_missed || (column && content_height < 0);
             // flex-basis is a CONTENT size under content-box sizing, while
             // b.width/height are border-box, so the frame is added back.
             if (!is_border_box(is)) {
@@ -742,6 +744,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             if ((*tree)[it.box].retained_natural_measurement)
                 block->relayout_at(it.box, (*tree)[it.box].width);
             const Box& measured = (*tree)[it.box];
+            height_missed = height_missed || (column && content_height < 0 && measured.height_missed);
             const double outer = (column ? measured.width : measured.height) + it.cross_margins;
             if (!column && iequals(it.align, "baseline")) {
                 const double above = first_baseline(it.box) + measured.margin_top;
@@ -753,6 +756,8 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         }
         ln.cross = std::max(line_cross, baseline_above + baseline_below);
     }
+
+    if (height_missed) (*tree)[container].height_missed = true;
 
     // ---- Cross sizes of the lines (§9.4 step 8, §9.6 align-content) --------
     const double cross_gap = column ? gap_px(style, kId_column_gap, ctx, font_size, content_width)

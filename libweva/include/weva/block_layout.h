@@ -34,6 +34,7 @@ struct ResolvedSides {
     // keyword the resolved pixel value cannot represent.
     std::string_view right_raw = "0";
     std::string_view left_raw = "0";
+    bool percentage = false;   // whether any side is one, alone or in a calc()
 };
 
 // Percentage padding and margin resolve against the containing block's WIDTH on
@@ -107,6 +108,10 @@ bool is_out_of_flow(const Box& b);
 // `content`, a content-box height, within the box's own min- and max-height.
 double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
                               double content);
+
+// The height that a percentage on a child of `parent` is taken of (CSS 2.1
+// §10.5), if it is definite. If not, `parent` is marked as height_missed.
+std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const LayoutContext& ctx);
 
 // Auto margins of a flex or grid item on one axis share the free space around
 // it, and leave its self-alignment nothing to do (CSS Flexbox §8.1, CSS Grid

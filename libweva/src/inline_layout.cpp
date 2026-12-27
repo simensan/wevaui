@@ -288,8 +288,7 @@ const FontMetrics* metrics_for_style(const LayoutContext& ctx, const ComputedSty
     return v ? v : base;
 }
 
-// CSS 2.1 §9.4.3: left wins over right, and top over bottom. A percentage of
-// the container's height is left out, as it is for an auto height.
+// CSS 2.1 §9.4.3: left wins over right, and top over bottom.
 InlineItem::Relative relative_inside(BoxId box, const ComputedStyle* style, const LayoutContext& ctx,
                                      double font_size, InlineItem::Relative outer) {
     const PositionType position = parse_position_type(get(style, kId_position));
@@ -298,11 +297,11 @@ InlineItem::Relative relative_inside(BoxId box, const ComputedStyle* style, cons
     const auto add = [&](int property, double sign, double* pixels, double* share) {
         const ResolvedLength r = resolve_length(style, property, ctx, font_size, std::nullopt);
         if (r.kind == LengthKind::Length) *pixels += sign * r.pixels;
-        else if (r.kind == LengthKind::Percent && share) *share += sign * r.percent * 0.01;
+        else if (r.kind == LengthKind::Percent) *share += sign * r.percent * 0.01;
         return r.kind == LengthKind::Length || r.kind == LengthKind::Percent;
     };
     if (!add(kId_left, 1, &outer.x, &outer.width_share)) add(kId_right, -1, &outer.x, &outer.width_share);
-    if (!add(kId_top, 1, &outer.y, nullptr)) add(kId_bottom, -1, &outer.y, nullptr);
+    if (!add(kId_top, 1, &outer.y, &outer.height_share)) add(kId_bottom, -1, &outer.y, &outer.height_share);
     return outer;
 }
 
@@ -1012,17 +1011,21 @@ double layout_inline_items(BoxTree* tree, BoxId container,
     // line keeps the room where it was. Later fragments have no opening item.
     bool has_out_of_flow = false;
     std::map<BoxId, InlineItem::Relative> moved_boxes;
+    double container_height = 0;
     std::unordered_map<BoxId, BoxId> inline_parents;
     for (const InlineItem& it : items) {
         has_out_of_flow |= it.is_out_of_flow();
         if (it.is_inline_start() && it.inline_parent != kNoBox)
             inline_parents[it.inline_box_start] = it.inline_parent;
-        if (it.is_inline_start() && it.relative.moves())
+        if (it.is_inline_start() && it.relative.moves()) {
             moved_boxes[it.inline_box_start] = it.relative;
+            if (it.relative.height_share != 0)
+                container_height = percentage_height_basis(tree, container, ctx).value_or(0);
+        }
     }
     const auto move = [&](BoxId box, const InlineItem::Relative& by) {
         (*tree)[box].x += by.x + by.width_share * available_width;
-        (*tree)[box].y += by.y;
+        (*tree)[box].y += by.y + by.height_share * container_height;
     };
 
     const ComputedStyle* const indent_style = indent_style_of(*tree, container);
@@ -2071,11 +2074,11 @@ double specified_flex_item_width(const BoxTree& tree, const Box& b, const Layout
                                  double used) {
     if (!ctx || !b.style || b.parent == kNoBox) return used;
     const DisplayKind parent = tree[b.parent].display;
-    if (parent != DisplayKind::Flex && parent != DisplayKind::InlineFlex) return used;
+    if (parent != DisplayKind::Flex && parent != DisplayKind::InlineFlex && !b.percentage_edges) return used;
     const double fs = b.font_size > 0 ? b.font_size : ctx->root_font_size_px;
     const ResolvedLength width = resolve_length(b.style, kId_width, *ctx, fs, std::nullopt);
     if (width.kind != LengthKind::Length) return used;
-    const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
+    const double frame = contributed_inline_edges(b, *ctx).frame;
     const double extra = is_border_box(b.style) ? 0 : frame;
     double outer = width.pixels + extra;
     const ResolvedLength max_w = resolve_length(b.style, kId_max_width, *ctx, fs, std::nullopt);
@@ -2126,14 +2129,20 @@ IntrinsicWidths block_child_contribution_uncached(const BoxTree& tree, BoxId c,
     const std::string_view width_raw = get(b.style, kId_width);
     const bool explicit_width = !width_raw.empty() && !iequals(width_raw, "auto") &&
                                 width_raw.find('%') == std::string_view::npos;
+    const LayoutContext fallback;
+    const auto [frame, margins] = contributed_inline_edges(b, ctx ? *ctx : fallback);
     IntrinsicWidths w;
-    if (explicit_width) {
+    const bool max_content = explicit_width && iequals(width_raw, "max-content");
+    const bool min_content = explicit_width && iequals(width_raw, "min-content");
+    if (explicit_width && !max_content && !min_content) {
         const double outer = specified_flex_item_width(tree, b, ctx, b.width);
         if constexpr (Minimum) w.minimum = outer;
         if constexpr (Maximum) w.maximum = outer;
     } else {
-        const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
-        w = intrinsic_widths<Minimum, Maximum>(tree, c, ctx);
+        // The box may have shrunk in its line since such a width was measured.
+        if (max_content) w.minimum = w.maximum = intrinsic_widths<false, true>(tree, c, ctx).maximum;
+        else if (min_content) w.minimum = w.maximum = intrinsic_widths<true, false>(tree, c, ctx).minimum;
+        else w = intrinsic_widths<Minimum, Maximum>(tree, c, ctx);
         if constexpr (Minimum) w.minimum += frame;
         if constexpr (Maximum) w.maximum += frame;
         if (ctx && b.style) {
@@ -2151,15 +2160,7 @@ IntrinsicWidths block_child_contribution_uncached(const BoxTree& tree, BoxId c,
             }
         }
     }
-    // `margin: auto` is resolved by the box's container (centring, or a flex
-    // line's free space) and holds whatever was left over at the last layout;
-    // it is not content. Counting it made a card with an auto-margin-pushed
-    // item as wide as the line it was last laid out in, and it then could not
-    // share a line with anything.
-    const std::string_view ml = get(b.style, kId_margin_left);
-    const std::string_view mr = get(b.style, kId_margin_right);
-    const double margins = (iequals(ml, "auto") ? 0.0 : b.margin_left) +
-                           (iequals(mr, "auto") ? 0.0 : b.margin_right);
+    if (is_compressible(b)) w.minimum = 0;
     if constexpr (Minimum) w.minimum += margins;
     if constexpr (Maximum) w.maximum += margins;
     return w;
@@ -2427,6 +2428,31 @@ ParentLayoutInput measure_parent_layout_input(const BoxTree& tree, BoxId id,
                                               double available_width, const LayoutContext& ctx) {
     const IntrinsicWidths widths = intrinsic_widths<true, true>(tree, id, &ctx);
     return {available_width, tree[id].width, tree[id].height, widths.minimum, widths.maximum, -1};
+}
+
+ContributedEdges contributed_inline_edges(const Box& b, const LayoutContext& ctx) {
+    double padding = b.padding_left + b.padding_right;
+    double margin_left = b.margin_left, margin_right = b.margin_right;
+    if (b.percentage_edges) {
+        const double fs = b.font_size > 0 ? b.font_size : ctx.root_font_size_px;
+        const double lh = line_height_px(b.style, fs, ctx);
+        const ResolvedSides pad = resolve_box_sides_px(b.style, kId_padding, ctx, fs, 0, lh);
+        const ResolvedSides margin = resolve_box_sides_px(b.style, kId_margin, ctx, fs, 0, lh);
+        padding = pad.left + pad.right;
+        margin_left = margin.left;
+        margin_right = margin.right;
+    }
+    // Counting an auto margin made a card with an auto-margin-pushed item as
+    // wide as the line it was last laid out in, and it then could not share a
+    // line with anything.
+    if (iequals(get(b.style, kId_margin_left), "auto")) margin_left = 0;
+    if (iequals(get(b.style, kId_margin_right), "auto")) margin_right = 0;
+    return {padding + b.border_left + b.border_right, margin_left + margin_right};
+}
+
+bool is_compressible(const Box& b) {
+    return b.intrinsic_height > 0 && (get(b.style, kId_width).find('%') != std::string_view::npos ||
+                                      get(b.style, kId_max_width).find('%') != std::string_view::npos);
 }
 
 std::pair<double, double> block_intrinsic_contributions(const BoxTree& tree, BoxId id,

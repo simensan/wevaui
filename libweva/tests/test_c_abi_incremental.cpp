@@ -3530,6 +3530,22 @@ void test_abi_incremental_out_of_flow_sizes() {
         }
 }
 
+// Percentage edges and maxima inside boxes that are as wide as their contents.
+void test_abi_incremental_percentages_in_fitted_boxes() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* container : {"", "display:grid", "display:flex", "display:grid;grid-template-columns:auto 1fr"}) {
+        for (const char* item : {"padding:2%", "margin:0 10%", "max-width:60%", "padding:3px 5%;width:30px"}) {
+            const std::string html = std::string("<div class=f><div><div style='") + container + "'><div class=o style='" + item +
+                "'><div id=t></div></div><i id=u></i></div></div><i></i></div>" + rest;
+            check_steps_match_fresh((std::string(container) + " / " + item).c_str(), html.c_str(),
+                ".f{display:flex;width:300px}#t{background:#345;height:9px}.o{background:#123}i{display:block;width:7px;height:7px;background:#fff}",
+                {{"#t", "style", "padding-left:11px"}, {"#t", "style", "width:67px"}, {"#u", "style", "width:90px"},
+                 {"#t", nullptr, "aaaa aaaa"}, {"#t", "style", ""}, {"#t", nullptr, ""}});
+        }
+    }
+}
+
 // Percentages of a size that a row or an area took from its contents.
 void test_abi_incremental_percentage_of_content() {
     check_steps_match_fresh("width", "<div class=f><div class=f><div style='width:80%'><div id=t></div></div></div></div>",
@@ -3544,6 +3560,17 @@ void test_abi_incremental_percentage_of_content() {
 void test_abi_incremental_empty_inline_box() {
     check_steps_match_fresh("empty inline box", "<div></div><span id=t></span>", "#t{background:#123}",
         {{"#t", "style", "color:#123"}, {"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:9px"}});
+}
+
+// An item as wide as its contents, shrunk in its line, in a track that holds it.
+void test_abi_incremental_shrunk_max_content_item() {
+    check_steps_match_fresh("shrunk max-content item",
+        "<div class=row><div style='display:grid;width:120px'><div><p></p><div class=row>aaaa<div class=row style='width:max-content'>"
+        "<div style='height:100%'>aaaa aaaa aaaa aa aaaa</div>aaaa<span id=t></span></div></div></div></div></div>"
+        "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+        "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>",
+        "body{margin:0;font:16px/20px monospace}.row{display:flex}",
+        {{"#t", "style", "width:37px"}, {"#t", "style", "padding-left:12px"}, {"#t", "style", "width:90px"}, {"#t", "style", ""}});
 }
 
 // Vertical text beside something that changes, laid out twice at one size.
@@ -3567,6 +3594,36 @@ void test_abi_incremental_automatic_minimum() {
             {{"#t", "style", "height:50px"}, {"#u", "style", "height:75px"}, {"#t", "style", "height:10px"},
              {"#t", "style", "height:95px"}, {"#u", nullptr, "aaaa aaaa aaaa aaaa aaaa"}, {"#w", "style", "height:300px"},
              {"#t", "style", "height:60px"}, {"#w", "style", ""}});
+    }
+}
+
+// Offsets and gaps that are percentages of a height that changes.
+void test_abi_incremental_percentage_offsets() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    const std::string moved = "<b class=r id=r></b><p id=t style='height:20px'>a</p>";
+    const std::string beside = "<p id=u style='height:30px'>a</p>";
+    const std::pair<const char*, std::string> parents[] = {
+        {"fixed", "<div style='height:90px'>" + moved + "</div>" + beside},
+        {"auto", "<div>" + moved + "</div>" + beside},
+        {"flex row", "<div style='display:flex'><div>" + moved + "</div>" + beside + "</div>"},
+        {"flex column", "<div style='display:flex;flex-direction:column;height:90px'><div style='flex:1'>" + moved +
+                        "</div>" + beside + "</div>"},
+        {"grid", "<div style='display:grid;grid-template-columns:1fr 1fr'><div>" + moved + "</div>" + beside +
+                 "<b class=r></b></div>"},
+        {"grid items", "<div style='display:grid;row-gap:20%'>" + moved + beside + "</div>"},
+        {"insets", "<div style='position:absolute;inset:10px 50px'>" + moved + "</div>" + beside},
+        {"text", "<div style='height:90px'>aa <span class=r>aa</span>" + moved + "</div>" + beside},
+        {"text in a row", "<div style='display:flex'><div>aa <span class=r>aa</span></div>" + moved + beside + "</div>"},
+    };
+    for (const auto& parent : parents) {
+        const std::string html = "<div id=w>" + parent.second + "</div>" + rest;
+        check_steps_match_fresh(parent.first, html.c_str(),
+            "p{margin:0;background:#345}#w{width:300px}.r{display:block;position:relative;top:50%;left:10%;"
+            "width:20px;height:10px;background:#fff}span.r{display:inline}",
+            {{"#t", "style", "height:50px"}, {"#u", "style", "height:75px"}, {"#t", "style", "height:10px"},
+             {"#r", "style", "top:25%"}, {"#t", nullptr, "aaaa aaaa"}, {"#r", "style", "bottom:10%;top:auto"},
+             {"#u", "style", "height:5px"}, {"#r", "style", "padding-top:7px"}, {"#w", "style", "width:200px"}});
     }
 }
 

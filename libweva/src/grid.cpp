@@ -303,6 +303,13 @@ bool is_function(std::string_view text, std::string_view name) {
            text.back() == ')';
 }
 
+// repeat(auto-fill, …) or repeat(auto-fit, …).
+bool is_auto_repeat(std::string_view token) {
+    if (!is_function(token, "repeat")) return false;
+    const std::string_view count = trim_track(token.substr(7, token.find(',') - 7));
+    return iequals(count, "auto-fill") || iequals(count, "auto-fit");
+}
+
 Sizing parse_sizing(std::string_view text, const LayoutContext& ctx, double font_size,
                     double basis, bool allow_flex) {
     text = trim_track(text);
@@ -376,7 +383,22 @@ std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& c
     if (names) names->resize(1);
     raw = trim_track(raw);
     if (nesting > 1 || raw.empty() || iequals(raw, "none")) return tracks;
-    for (std::string_view token : split_tracks(raw)) {
+    const std::vector<std::string_view> tokens = split_tracks(raw);
+    // What the tracks beside an auto-repeat take, with the gap after each.
+    const auto size_beside_auto_repeat = [&] {
+        double size = 0;
+        size_t count = 0;
+        for (std::string_view token : tokens) {
+            if (count >= static_cast<size_t>(kMaxGridLine)) break;
+            if (is_auto_repeat(token)) continue;
+            for (const Track& t : parse_track_list(token, ctx, font_size, basis, gap, nullptr, nesting)) {
+                size += counting_size(t) + gap;
+                ++count;
+            }
+        }
+        return size;
+    };
+    for (std::string_view token : tokens) {
         if (token.size() >= 2 && token.front() == '[' && token.back() == ']') {
             if (names) for (auto name : split_tracks(token.substr(1, token.size() - 2)))
                 names->back().emplace_back(name);
@@ -401,7 +423,8 @@ std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& c
                     double pattern = gap * static_cast<double>(body.size());
                     for (const Track& t : body) pattern += counting_size(t);
                     if (pattern > 0) {
-                        count = std::max(1, static_cast<int>(std::floor((basis + gap) / pattern + 1e-9)));
+                        const double room = basis + gap - size_beside_auto_repeat();
+                        count = std::max(1, static_cast<int>(std::floor(room / pattern + 1e-9)));
                     }
                 }
             } else {
@@ -1133,35 +1156,34 @@ void distribute_content(std::vector<Track>* tracks, double available, double gap
     }
 }
 
-Contribution inline_contribution(const Box& b, const LayoutContext& ctx,
-                                 double content_width, double font_size) {
-    const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
-    const double margins = (get(b.style, kId_margin_left) == "auto" ? 0 : b.margin_left) +
-                           (get(b.style, kId_margin_right) == "auto" ? 0 : b.margin_right);
+// Percentages in it are of the track being sized, and do not count.
+Contribution inline_contribution(const Box& b, const LayoutContext& ctx, double font_size) {
+    const auto [frame, margins] = contributed_inline_edges(b, ctx);
     Contribution c;
     const std::string_view width_raw = get(b.style, kId_width);
     const bool explicit_width = !width_raw.empty() && !iequals(width_raw, "auto") &&
                                 width_raw.find('%') == std::string_view::npos;
     if (explicit_width) {
-        c.min_c = c.max_c = b.width + margins;
+        const double used = b.padding_left + b.padding_right + b.border_left + b.border_right;
+        c.min_c = c.max_c = b.width - (is_border_box(b.style) ? 0 : used - frame) + margins;
     } else {
         double min_c = b.parent_layout_input.min_content + frame;
         double max_c = b.parent_layout_input.max_content + frame;
         const double item_fs = b.font_size > 0 ? b.font_size : font_size;
         const double minmax_frame = is_border_box(b.style) ? 0 : frame;
         const ResolvedLength min_w =
-            resolve_length(b.style, kId_min_width, ctx, item_fs, content_width);
+            resolve_length(b.style, kId_min_width, ctx, item_fs, std::nullopt);
         if (min_w.kind == LengthKind::Length) {
             min_c = std::max(min_c, min_w.pixels + minmax_frame);
             max_c = std::max(max_c, min_w.pixels + minmax_frame);
         }
         const ResolvedLength max_w =
-            resolve_length(b.style, kId_max_width, ctx, item_fs, content_width);
+            resolve_length(b.style, kId_max_width, ctx, item_fs, std::nullopt);
         if (max_w.kind == LengthKind::Length) {
             min_c = std::min(min_c, max_w.pixels + minmax_frame);
             max_c = std::min(max_c, max_w.pixels + minmax_frame);
         }
-        if (clips_overflow(b.style) && min_w.kind != LengthKind::Length) min_c = 0;
+        if ((clips_overflow(b.style) && min_w.kind != LengthKind::Length) || is_compressible(b)) min_c = 0;
         c.min_c = min_c + margins;
         c.max_c = std::max(min_c, max_c) + margins;
     }
@@ -1649,7 +1671,7 @@ bool probe_grid_item_exports(const Box& parent, const Box& measured_item,
     while (index < old.items.size() && old.items[index].first != measured_item.element) ++index;
     if (index == old.items.size() || !old.items[index].second) return false;
     auto next = std::make_shared<GridSizingInputs>(old);
-    Contribution contribution = inline_contribution(measured_item, ctx, old.content_width, old.font_size);
+    Contribution contribution = inline_contribution(measured_item, ctx, old.font_size);
     contribution.start = old.contributions[index].start;
     contribution.span = old.contributions[index].span;
     next->contributions[index] = contribution;
@@ -1669,18 +1691,14 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     const double font_size =
         (*tree)[container].font_size > 0 ? (*tree)[container].font_size : ctx.root_font_size_px;
 
-    const double own_column_gap = [&] {
-        const std::string_view raw = get(style, kId_column_gap);
+    const auto gap_in = [&](int property, double basis) {
+        const std::string_view raw = get(style, property);
         if (raw.empty() || iequals(raw, "normal")) return 0.0;
-        const ResolvedLength r = resolve_length(style, kId_column_gap, ctx, font_size, content_width);
+        const ResolvedLength r = resolve_length(style, property, ctx, font_size, basis);
         return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
-    }();
-    const double own_row_gap = [&] {
-        const std::string_view raw = get(style, kId_row_gap);
-        if (raw.empty() || iequals(raw, "normal")) return 0.0;
-        const ResolvedLength r = resolve_length(style, kId_row_gap, ctx, font_size, content_width);
-        return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0.0;
-    }();
+    };
+    const double own_column_gap = gap_in(kId_column_gap, content_width);
+    const double own_row_gap = gap_in(kId_row_gap, std::max(0.0, content_height));
 
     // The longhands win; the shorthands are consulted only when NEITHER was
     // set, which is what makes `grid-template-columns` after `grid-template`
@@ -1707,14 +1725,17 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     }
     auto placement = place_grid_items(tree, container, style, ctx, font_size, columns_raw,
         rows_raw, content_width, content_height, own_column_gap, own_row_gap);
+    const bool percent_row_gap = get(style, kId_row_gap).find('%') != std::string_view::npos &&
+                                 !wants_subgrid(style, kId_grid_template_rows);
     // Rows that are a part of a definite height, or that share it out.
-    if (content_height < 0 && (rows_raw.find('%') != std::string_view::npos ||
+    if (content_height < 0 && (percent_row_gap || rows_raw.find('%') != std::string_view::npos ||
                                rows_raw.find("fr") != std::string_view::npos))
         (*tree)[container].height_missed = true;
     auto& columns = placement.columns;
     auto& rows = placement.rows;
     auto& items = placement.items;
-    const double column_gap = placement.column_gap, row_gap = placement.row_gap;
+    const double column_gap = placement.column_gap;
+    double row_gap = placement.row_gap;
     const bool auto_repeat_columns = std::any_of(columns.begin(), columns.end(),
         [](const Track& track) { return track.auto_repeated; });
 
@@ -1762,7 +1783,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     column_contributions.reserve(items.size());
     for (const Placement& p : items) {
         const Box& b = (*tree)[p.box];
-        Contribution c = inline_contribution(b, ctx, content_width, font_size);
+        Contribution c = inline_contribution(b, ctx, font_size);
         c.start = p.column;
         c.span = p.column_span;
         column_contributions.push_back(c);
@@ -1770,19 +1791,21 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     // The grid's own intrinsic inline sizes, for whoever shrink-fits it: the
     // tracks under a max-content constraint, and again with every item's
     // max-content pinned to its min-content for the min side.
-    auto extents = intrinsic_track_extents(columns, column_gap, column_contributions);
+    const double intrinsic_gap = get(style, kId_column_gap).find('%') == std::string_view::npos
+        ? column_gap : gap_in(kId_column_gap, 0);
+    auto extents = intrinsic_track_extents(columns, intrinsic_gap, column_contributions);
     if (auto_repeat_columns) {
         const auto intrinsic = place_grid_items(tree, container, style, ctx, font_size,
             columns_raw, rows_raw, -1, content_height, own_column_gap, own_row_gap);
         std::vector<Contribution> intrinsic_contributions;
         intrinsic_contributions.reserve(intrinsic.items.size());
         for (const Placement& item : intrinsic.items) {
-            Contribution contribution = inline_contribution((*tree)[item.box], ctx, content_width, font_size);
+            Contribution contribution = inline_contribution((*tree)[item.box], ctx, font_size);
             contribution.start = item.column;
             contribution.span = item.column_span;
             intrinsic_contributions.push_back(contribution);
         }
-        extents = intrinsic_track_extents(intrinsic.columns, intrinsic.column_gap, intrinsic_contributions);
+        extents = intrinsic_track_extents(intrinsic.columns, intrinsic_gap, intrinsic_contributions);
     }
     SubgridHandoff::consume(tree, container);
     (*tree)[container].grid_min_content = extents.first;
@@ -1805,7 +1828,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         auto inputs = std::make_shared<GridSizingInputs>();
         inputs->columns = columns;
         inputs->contributions = column_contributions;
-        inputs->gap = column_gap;
+        inputs->gap = intrinsic_gap;
         inputs->content_width = content_width;
         inputs->font_size = font_size;
         const auto width_dependent = [](std::string_view value) {
@@ -1921,18 +1944,18 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     const auto size_inline = [&](const Placement& p, bool initial_pass = false) {
         const double w = span_size(columns, p.column, p.column_span, column_gap);
         const auto subgrid = hand_over(p, false);
-        const Box& b = (*tree)[p.box];
-        const std::string_view width_raw = get(b.style, kId_width);
+        const std::string_view width_raw = get((*tree)[p.box].style, kId_width);
         const bool auto_width = width_raw.empty() || iequals(width_raw, "auto");
-        if (!auto_width) {
-            if (!initial_pass || subgrid || p.measured_inline_width != w)
-                block->layout_block(p.box, w, style);
-            return;
-        }
+        // The area is the containing block of percentage edges as well.
+        if ((!auto_width || (*tree)[p.box].percentage_edges) &&
+            (!initial_pass || subgrid || p.measured_inline_width != w))
+            block->layout_block(p.box, w, style);
+        if (!auto_width) return;
         if (subgrid) {
             block->relayout_at(p.box, w);
             return;
         }
+        const Box& b = (*tree)[p.box];
         const double target_w = stretch_size(b, w, false);
         const std::string_view height_raw = get(b.style, kId_height);
         const bool auto_height = height_raw.empty() || iequals(height_raw, "auto");
@@ -1980,12 +2003,15 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     // puts the second row at 110, not 40.
     double rows_available = content_height;
     size_tracks(&rows, rows_available, row_gap, row_contributions, get(style, kId_align_content));
+    double natural = 0;
     if (rows_available < 0 && !rows.empty()) {
-        double natural = 0;
         for (size_t r = 0; r < rows.size(); ++r) natural += rows[r].size + gap_after(rows, r, row_gap);
         const double clamped = bounded_content_height(tree, container, ctx, font_size, natural);
-        if (std::fabs(clamped - natural) > 1e-9) {
+        if (percent_row_gap || std::fabs(clamped - natural) > 1e-9) {
             rows_available = clamped;
+            // A percentage gap adds nothing to the height it is taken of
+            // (CSS Box Alignment §8.3).
+            if (percent_row_gap) row_gap = gap_in(kId_row_gap, clamped);
             size_tracks(&rows, rows_available, row_gap, row_contributions,
                         get(style, kId_align_content));
         }
@@ -1997,7 +2023,8 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     double initial_row_extent = 0;
     for (const Track& row : rows)
         if (!row.collapsed) initial_row_extent = std::max(initial_row_extent, row.position + row.size);
-    bool preserve_auto_block_size = false;
+    bool preserve_auto_block_size = percent_row_gap && content_height < 0 && !rows.empty();
+    if (preserve_auto_block_size) initial_row_extent = natural;
 
     // ---- §12.1 steps 3 and 4: the rows can feed back into the columns -------
     // An aspect-ratio item that will be stretched to a now-definite row takes
@@ -2046,7 +2073,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
             }
         }
         if (columns_changed) {
-            preserve_auto_block_size = rows_available < 0;
+            preserve_auto_block_size |= rows_available < 0;
             size_tracks(&columns, content_width, column_gap, column_contributions,
                         get(style, kId_justify_content));
             distribute_content(&columns, content_width, column_gap, get(style, kId_justify_content));
@@ -2149,6 +2176,10 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
                 block->relayout_at_size(p.box, before.width, size, definite);
         }
         Box& b = (*tree)[p.box];
+        if (b.position == PositionType::Relative) {
+            b.area_width = w;
+            b.area_height = h;
+        }
         if (has_auto_margin(b.style, false)) share_out_auto_margins(&b, false, w);
         if (has_auto_margin(b.style, true)) share_out_auto_margins(&b, true, h);
         const double outer_w = b.width + b.margin_left + b.margin_right;
