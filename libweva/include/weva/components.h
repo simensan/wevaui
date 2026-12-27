@@ -37,9 +37,10 @@ struct ComponentStylesheet {
 // expanded marker is left alone, which is also what stops a template whose body
 // root repeats the host's tag from recursing into itself.
 //
-// `max_depth` bounds template cycles. On overflow the offending host is left
-// un-expanded rather than throwing, since this runs inside a layout pipeline
-// that has no error channel to the author.
+// `max_depth` bounds template cycles; 100,000 cloned nodes a document and a
+// tree 512 deep bound templates that multiply or stack. Past a bound, hosts
+// are left un-expanded rather than throwing, since this runs inside a layout
+// pipeline that has no error channel to the author.
 void expand_components(Document* doc, int max_depth = 32);
 
 // The same, also reporting each registered template's scoped stylesheet

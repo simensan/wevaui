@@ -30,7 +30,16 @@ bool is_tag(const Node* n, const char* tag) {
     return lower_ascii(static_cast<const Element*>(n)->tag_name()) == tag;
 }
 
-Ref<Node> clone_node(const Node* src) {
+// The parser's own depth limit, which every recursive walk of the tree relies
+// on: expansion must not build past it either.
+constexpr int kMaxTreeDepth = 512;
+// Nodes cloned for one document. `max_depth` bounds how deep templates use each
+// other, not how often: two instances in a template's body are 2^32 clones.
+constexpr int kMaxClonedNodes = 100000;
+
+Ref<Node> clone_node(const Node* src, int* budget) {
+    if (*budget <= 0) return nullptr;
+    --*budget;
     if (src->node_type() == NodeType::Text) {
         const auto* t = static_cast<const TextNode*>(src);
         Ref<TextNode> copy = make_ref<TextNode>(t->data());
@@ -45,16 +54,28 @@ Ref<Node> clone_node(const Node* src) {
         copy->set_attribute(attrs.name_at(i), attrs.value_at(i));
     }
     for (const Ref<Node>& c : e->children()) {
-        if (Ref<Node> cc = clone_node(c.get())) copy->append_child(cc.get());
+        if (Ref<Node> cc = clone_node(c.get(), budget)) copy->append_child(cc.get());
     }
     return Ref<Node>::retain(copy.get());
 }
 
+int subtree_height(const Node* node) {
+    int below = 0;
+    for (const Ref<Node>& c : node->children()) below = std::max(below, subtree_height(c.get()));
+    return below + 1;
+}
+
+struct Template {
+    const Element* element = nullptr;
+    int height = 0;   // levels its content adds under a host
+};
+
 struct Registry {
     // Tag name (lowercased) -> the `<template>` element that renders it.
-    std::unordered_map<std::string, const Element*> templates;
+    std::unordered_map<std::string, Template> templates;
     // Tag name -> scope id, for the templates that carry a `<style>`.
     std::unordered_map<std::string, std::string> scope_ids;
+    int clone_budget = kMaxClonedNodes;
 };
 
 // The text of every `<style>` under `node`, nested templates excluded.
@@ -100,7 +121,7 @@ void walk_and_register(Node* node, bool in_template, Registry* reg,
                 const std::string_view id = e->get_attribute("id");
                 if (!id.empty()) {
                     const std::string tag = lower_ascii(id);
-                    reg->templates[tag] = e;
+                    reg->templates[tag] = {e, subtree_height(e) - 1};
                     std::string css;
                     collect_style_text(e, &css);
                     if (!css.empty()) {
@@ -164,7 +185,7 @@ void replace_slot_with(Element* slot, const std::vector<Ref<Node>>& nodes) {
 // that name, everything else to the unnamed slot. A slot with nothing to show
 // falls back to its own children; a slot with neither disappears.
 void project_slots(const std::vector<Ref<Node>>& cloned_roots,
-                   const std::vector<Ref<Node>>& light_dom) {
+                   const std::vector<Ref<Node>>& light_dom, int* clone_budget) {
     std::vector<Ref<Node>> default_children;
     std::unordered_map<std::string, std::vector<Ref<Node>>> named_children;
     for (const Ref<Node>& child : light_dom) {
@@ -209,7 +230,7 @@ void project_slots(const std::vector<Ref<Node>>& cloned_roots,
             for (const Ref<Node>& c : payload) slot->remove_child(c.get());
         } else if (needs_clone) {
             for (const Ref<Node>& c : *source) {
-                if (Ref<Node> cc = clone_node(c.get())) payload.push_back(cc);
+                if (Ref<Node> cc = clone_node(c.get(), clone_budget)) payload.push_back(cc);
             }
         } else {
             payload = *source;
@@ -223,29 +244,34 @@ void project_slots(const std::vector<Ref<Node>>& cloned_roots,
     }
 }
 
-void expand_node(Node* node, const Registry& reg, int depth, int max_depth);
+// `height` bounds the depth of the tree with every expansion around `node`: the
+// document's own, plus the template of each host being expanded.
+void expand_node(Node* node, Registry& reg, int height, int depth, int max_depth);
 
-void expand_children(Node* node, const Registry& reg, int depth, int max_depth) {
+void expand_children(Node* node, Registry& reg, int height, int depth, int max_depth) {
     // Snapshot, because expanding a child rewrites this child list.
     std::vector<Ref<Node>> kids(node->children());
     for (const Ref<Node>& child : kids) {
-        expand_node(child.get(), reg, depth, max_depth);
+        expand_node(child.get(), reg, height, depth, max_depth);
     }
 }
 
-void expand_host(Element* host, const Element* tmpl, const Registry& reg, int depth,
+void expand_host(Element* host, const Template& tmpl, Registry& reg, int height, int depth,
                  int max_depth) {
-    if (depth >= max_depth) return;  // template cycle; leave the host alone
+    height += tmpl.height;
+    // A template cycle, or templates that multiply; leave the host alone.
+    if (depth >= max_depth || height > kMaxTreeDepth || reg.clone_budget <= 0) return;
 
     std::vector<Ref<Node>> light_dom(host->children());
-    for (const Ref<Node>& c : light_dom) host->remove_child(c.get());
+    // Last first: taking the first of many moves all the others up.
+    for (auto c = light_dom.rbegin(); c != light_dom.rend(); ++c) host->remove_child(c->get());
 
     std::vector<Ref<Node>> cloned_roots;
-    for (const Ref<Node>& c : tmpl->children()) {
+    for (const Ref<Node>& c : tmpl.element->children()) {
         // A `<style>` at the template's top level is the component's sheet,
         // read once at registration; an instance does not carry a copy.
         if (is_tag(c.get(), "style")) continue;
-        if (Ref<Node> cc = clone_node(c.get())) cloned_roots.push_back(cc);
+        if (Ref<Node> cc = clone_node(c.get(), &reg.clone_budget)) cloned_roots.push_back(cc);
     }
 
     // Decided BEFORE projection mutates the clones: a template whose body root
@@ -272,7 +298,7 @@ void expand_host(Element* host, const Element* tmpl, const Registry& reg, int de
         for (const Ref<Node>& r : cloned_roots) stamp_scope(r.get(), scope->second);
     }
 
-    project_slots(cloned_roots, light_dom);
+    project_slots(cloned_roots, light_dom, &reg.clone_budget);
 
     for (const Ref<Node>& n : cloned_roots) host->append_child(n.get());
     host->set_attribute(kExpandedAttribute, "1");
@@ -282,11 +308,11 @@ void expand_host(Element* host, const Element* tmpl, const Registry& reg, int de
     }
 
     for (const Ref<Node>& n : cloned_roots) {
-        expand_node(n.get(), reg, depth + 1, max_depth);
+        expand_node(n.get(), reg, height, depth + 1, max_depth);
     }
 }
 
-void expand_node(Node* node, const Registry& reg, int depth, int max_depth) {
+void expand_node(Node* node, Registry& reg, int height, int depth, int max_depth) {
     if (node->node_type() == NodeType::Element) {
         auto* e = static_cast<Element*>(node);
         const std::string tag = lower_ascii(e->tag_name());
@@ -294,11 +320,11 @@ void expand_node(Node* node, const Registry& reg, int depth, int max_depth) {
         if (tag == "template") return;
         auto it = reg.templates.find(tag);
         if (it != reg.templates.end() && !e->has_attribute(kExpandedAttribute)) {
-            expand_host(e, it->second, reg, depth, max_depth);
+            expand_host(e, it->second, reg, height, depth, max_depth);
             return;
         }
     }
-    expand_children(node, reg, depth, max_depth);
+    expand_children(node, reg, height, depth, max_depth);
 }
 
 } // namespace
@@ -325,7 +351,7 @@ void expand_components(Document* doc, std::vector<ComponentStylesheet>* sheets, 
         parent->append_child(t);
     }
 
-    expand_children(doc, reg, 0, max_depth);
+    expand_children(doc, reg, subtree_height(doc) - 1, 0, max_depth);
 }
 
 } // namespace weva

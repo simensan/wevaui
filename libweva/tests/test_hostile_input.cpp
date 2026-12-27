@@ -1,5 +1,6 @@
 #include "check.h"
 #include "weva/at_import.h"
+#include "weva/components.h"
 #include "weva/css_rule.h"
 #include "weva/dom.h"
 #include "weva/html.h"
@@ -197,6 +198,43 @@ void test_hostile_nth_coefficients() {
     CHECK(!extreme.matches(1));
     const NthExpression largest{2147483647, 1};
     CHECK(largest.matches(1));
+}
+
+// Two instances in a template's own body ask for 2^32 clones, two templates
+// that use each other do the same past the self-reference check, and so do
+// two slots that each copy the page's children. A template 500 deep added 500
+// levels per expansion, past the depth every recursive walk of the tree relies on.
+void test_hostile_component_expansion() {
+    std::string tall = "<template id=x>";
+    for (int i = 0; i < 480; ++i) tall += "<div>";
+    tall += "<x></x>";
+    for (int i = 0; i < 480; ++i) tall += "</div>";
+    tall += "</template><x></x>";
+    const std::string cases[] = {
+        "<template id=x><x></x><x></x></template><x></x>",
+        "<template id=a><b2></b2><b2></b2></template><template id=b2><a></a><a></a></template><a></a>",
+        "<template id=c1><c2><slot></slot><slot></slot></c2></template>"
+        "<template id=c2><c1><slot></slot><slot></slot></c1></template><c1>text</c1>",
+        tall};
+    for (const std::string& html : cases) {
+        SymbolTable symbols;
+        ParseOptions opts;
+        opts.strict = false;
+        HtmlParseError err;
+        Ref<Document> doc = parse_html(html, &symbols, opts, &err);
+        CHECK(static_cast<bool>(doc));
+        expand_components(doc.get());
+        size_t nodes = 0;
+        std::vector<const Node*> stack{doc.get()};
+        while (!stack.empty()) {
+            const Node* n = stack.back();
+            stack.pop_back();
+            ++nodes;
+            for (const auto& c : n->children()) stack.push_back(c.get());
+        }
+        CHECK(nodes < 200000);
+        CHECK(tree_depth(*doc) <= 515);
+    }
 }
 
 // A DEFLATE stream of long back-references stops at the caller's limit.

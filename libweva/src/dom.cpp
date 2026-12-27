@@ -82,8 +82,10 @@ Ref<Element> Element::clone_attributes() const {
 }
 
 int Node::index_of(const Node* child) const {
-    for (std::size_t i = 0; i < children_.size(); ++i) {
+    // From both ends at once: long lists are filled and emptied at one of them.
+    for (std::size_t i = 0, j = children_.size(); i < j; ++i) {
         if (children_[i].get() == child) return static_cast<int>(i);
+        if (children_[--j].get() == child) return static_cast<int>(j);
     }
     return -1;
 }
