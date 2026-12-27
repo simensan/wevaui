@@ -458,3 +458,41 @@ void test_decorations_reach_into_a_clip() {
     CHECK(p.near(270, 45, 255, 0, 0));
     CHECK(p.near(20, 35, 255, 255, 255));
 }
+
+// A position may give its offsets from the far sides, and a percentage inside
+// calc() is of the space the tile leaves, as a plain one is.
+void test_background_position_offsets() {
+    const struct { const char* position; int left, top; } cases[] = {
+        {"right 12px center", 168, 10},      {"right 10px bottom 5px", 170, 15}, {"bottom 5px left 30px", 30, 15},
+        {"center right 12px", 168, 10},      {"right 10% top", 162, 0},          {"left 10px top 5px", 10, 5},
+        {"calc(100% - 12px) 50%", 168, 10},  {"calc(50% + 4px) 0", 94, 0},
+    };
+    for (const auto& c : cases) {
+        const Page p("<div style='width:200px;height:40px;background:linear-gradient(#f00,#f00) no-repeat;"
+                     "background-size:20px 20px;background-position:" + std::string(c.position) + "'></div>", 200, 40);
+        CHECK(p.near(c.left, c.top, 255, 0, 0) && p.near(c.left + 19, c.top + 19, 255, 0, 0));
+        CHECK(p.near(c.left - 1, c.top + 5, 255, 255, 255) && p.near(c.left + 20, c.top + 5, 255, 255, 255));
+    }
+    const Page p("<div style='width:200px;height:40px;"
+                 "background:radial-gradient(circle at right 30px top 10px,#f00 8px,#00f 8px)'></div>", 200, 40);
+    CHECK(p.near(164, 10, 255, 0, 0) && p.near(176, 10, 255, 0, 0));
+    CHECK(p.near(159, 10, 0, 0, 255) && p.near(180, 10, 0, 0, 255) && p.near(170, 20, 0, 0, 255));
+
+    // clip-path and object-position read positions the same way.
+    const Page q("<style>div,img{position:absolute;left:0;width:100px;height:40px;background:#f00}"
+                 "img{object-fit:none;background:none}</style>"
+                 "<div style='top:0;clip-path:circle(10px at top right)'></div>"
+                 "<div style='top:40px;clip-path:circle(5px at right 10px top 10px)'></div>"
+                 "<div style='top:80px;clip-path:ellipse(10px 5px at bottom)'></div>"
+                 "<div style='top:120px;clip-path:circle(5px at 20px)'></div>"
+                 "<img src=quad.png style='top:160px;object-position:right 10px bottom 5px'>"
+                 "<img src=quad.png style='top:200px;object-position:top right'>"
+                 "<img src=quad.png style='top:240px;object-position:bottom'>");
+    CHECK(q.near(97, 3, 255, 0, 0) && q.near(3, 3, 255, 255, 255));
+    CHECK(q.near(90, 50, 255, 0, 0) && q.near(80, 50, 255, 255, 255));
+    CHECK(q.near(50, 118, 255, 0, 0) && q.near(50, 100, 255, 255, 255));
+    CHECK(q.near(20, 140, 255, 0, 0) && q.near(20, 130, 255, 255, 255));
+    CHECK(q.near(88, 193, 255, 0, 0) && q.near(89, 193, 0, 255, 0) && q.near(88, 194, 0, 0, 255));
+    CHECK(q.near(98, 200, 255, 0, 0) && q.near(98, 201, 0, 0, 255));
+    CHECK(q.near(49, 278, 255, 0, 0) && q.near(49, 279, 0, 0, 255));
+}

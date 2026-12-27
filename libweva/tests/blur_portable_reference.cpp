@@ -16,6 +16,7 @@ void portable_parallel_ranges(int count, int, long long, long long, Fn&& fn) {
 #define resolve_background_layers portable_resolve_background_layers
 #define background_texture_side portable_background_texture_side
 #define image_texture_side portable_image_texture_side
+#define split_position portable_split_position
 #define background_size_independent portable_background_size_independent
 #define apply_background_attachment portable_apply_background_attachment
 #define rasterize_background portable_rasterize_background

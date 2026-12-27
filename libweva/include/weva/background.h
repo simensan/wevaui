@@ -278,6 +278,10 @@ ReducedBlur reduced_blur_grid(int inner_w, int inner_h, double sigma);
 void upsample_blurred(const std::vector<uint8_t>& coarse, const ReducedBlur& grid, int tex_w,
                       int tex_h, int pad, std::vector<uint8_t>* out_rgba);
 
+// A `<position>` as a raw horizontal and vertical component, whatever order
+// and form it was written in.
+void split_position(std::string_view position, std::string* x, std::string* y);
+
 // The colour of `g` at (x, y) inside a `width` x `height` gradient box, as
 // straight-alpha sRGB in [0, 1]. Exposed for tests.
 void sample_gradient(const Gradient& g, double x, double y, double width, double height,

@@ -398,9 +398,9 @@ double resolve_position(std::string_view raw, double area, double tile, bool hor
     const ResolvedLength percent = resolve_length(raw, ctx, font_size, std::nullopt);
     if (percent.kind == LengthKind::Percent) return (area - tile) * percent.percent * 0.01;
 
-    // Anything else -- a length, a calc() that needs the basis to become one
-    // at all -- resolves against the area as before.
-    const ResolvedLength r = resolve_length(raw, ctx, font_size, area);
+    // Anything else is a length, or a calc() whose percentages are of the
+    // same space the plain ones are.
+    const ResolvedLength r = resolve_length(raw, ctx, font_size, area - tile);
     if (r.kind == LengthKind::Percent) return (area - tile) * r.percent * 0.01;
     if (r.kind == LengthKind::Length) return r.pixels;
     return 0;
@@ -421,7 +421,8 @@ double resolve_size_component(std::string_view raw, double extent, const LayoutC
 }
 
 // `<position>` as two raw components; one value means the other is centred,
-// and a vertical keyword first swaps the axes.
+// and a vertical keyword first swaps the axes. Three or four values name a
+// side and the distance from it: `right 12px center`.
 void split_position(const std::vector<std::string_view>& toks, size_t from, size_t to, std::string* x,
                     std::string* y) {
     std::vector<std::string_view> p(toks.begin() + static_cast<long>(from),
@@ -430,6 +431,21 @@ void split_position(const std::vector<std::string_view>& toks, size_t from, size
     if (p.size() == 1) {
         if (iequals(p[0], "top") || iequals(p[0], "bottom")) { *x = "50%"; *y = std::string(p[0]); }
         else { *x = std::string(p[0]); *y = "50%"; }
+        return;
+    }
+    if (p.size() > 2) {
+        *x = *y = "50%";
+        for (size_t i = 0; i < p.size(); ++i) {
+            const bool far = iequals(p[i], "right") || iequals(p[i], "bottom");
+            if (!far && !iequals(p[i], "left") && !iequals(p[i], "top")) continue;   // `center`
+            std::string& out = iequals(p[i], "left") || iequals(p[i], "right") ? *x : *y;
+            const std::string_view next = i + 1 < p.size() ? p[i + 1] : std::string_view("center");
+            const bool distance = !iequals(next, "center") && !iequals(next, "left") && !iequals(next, "right") &&
+                                  !iequals(next, "top") && !iequals(next, "bottom");
+            if (!distance) out = std::string(p[i]);
+            else if (far) out = "calc(100% - " + std::string(next) + ")";
+            else out = std::string(next);
+        }
         return;
     }
     std::string_view a = p[0], b = p[1];
@@ -1079,6 +1095,11 @@ bool has_sharp_step(const Gradient& g, double w, double h, double texel_w, doubl
 }
 
 }   // namespace
+
+void split_position(std::string_view position, std::string* x, std::string* y) {
+    const std::vector<std::string_view> toks = split_top_level(position, ' ');
+    split_position(toks, 0, toks.size(), x, y);
+}
 
 int image_texture_side(double width, double height) {
     constexpr double kSide = 4096, kTexels = 4096.0 * 2304.0;

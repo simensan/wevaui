@@ -1980,9 +1980,10 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         }
         double cx = box.width * 0.5, cy = box.height * 0.5;
         if (!pos.empty()) {
-            const std::vector<std::string_view> p = split_ws(pos);
-            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width, &valid);
-            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height, &valid);
+            std::string px, py;
+            split_position(pos, &px, &py);
+            cx = position_component(px, ctx, font_size, box.width, &valid);
+            cy = position_component(py, ctx, font_size, box.height, &valid);
         }
         // Distances to the box's sides from a centre that may lie outside it.
         const double left = std::fabs(cx), right = std::fabs(box.width - cx);
@@ -3127,21 +3128,7 @@ std::vector<BackgroundLayer> replaced_layer(const Box& b, const PaintContext& pa
     // The other difference: object-position centres by default where
     // background-position starts at the top left. It is what makes `cover`
     // crop evenly instead of off the bottom right.
-    layer.pos_x = "50%";
-    layer.pos_y = "50%";
-    const std::string_view pos = get(b.style, WEVA_PROP("object-position"));
-    if (!pos.empty()) {
-        const std::string_view trimmed = trim_view(pos);
-        const size_t space = trimmed.find(' ');
-        if (space == std::string_view::npos) {
-            // One value sets the horizontal position; the vertical stays
-            // centred, per CSS Images L3.
-            layer.pos_x = std::string(trimmed);
-        } else {
-            layer.pos_x = std::string(trim_view(trimmed.substr(0, space)));
-            layer.pos_y = std::string(trim_view(trimmed.substr(space + 1)));
-        }
-    }
+    split_position(get(b.style, WEVA_PROP("object-position")), &layer.pos_x, &layer.pos_y);
     return {layer};
 }
 
