@@ -82,11 +82,16 @@ if(WEVA_UNITY_STATIC)
     endif()
 endif()
 if(DEFINED WEVA_UNITY_BIN)
+    # A DLL's import library stays in the build: Unity would import it.
+    set(WEVA_UNITY_ARCHIVES "${WEVA_UNITY_BIN}")
+    if(NOT WEVA_UNITY_STATIC)
+        set(WEVA_UNITY_ARCHIVES "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
     set_target_properties(${weva_output_targets} PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${WEVA_UNITY_BIN}" RUNTIME_OUTPUT_DIRECTORY "${WEVA_UNITY_BIN}"
-        ARCHIVE_OUTPUT_DIRECTORY "${WEVA_UNITY_BIN}"
+        ARCHIVE_OUTPUT_DIRECTORY "${WEVA_UNITY_ARCHIVES}"
         LIBRARY_OUTPUT_DIRECTORY_RELEASE "${WEVA_UNITY_BIN}" RUNTIME_OUTPUT_DIRECTORY_RELEASE "${WEVA_UNITY_BIN}"
-        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${WEVA_UNITY_BIN}")
+        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${WEVA_UNITY_ARCHIVES}")
 endif()
 
 # The same fingerprint the Godot packager verifies: library digest, source
