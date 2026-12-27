@@ -3687,6 +3687,21 @@ bool paints_apart(const BoxTree& tree, const Box& b, const LayoutContext& ctx) {
 
 // `apart`: the layers under this box are painted by a box around it. With
 // `layers`, nothing is painted: they are only collected.
+// Whether nothing but text is painted in a box. A drop-shadow() follows what is
+// painted; here it is a shadow of the border box, which text does not fill.
+bool paints_only_text(const BoxTree& tree, BoxId id, const PaintContext& paint) {
+    const Box& b = tree[id];
+    if (b.kind != BoxKind::Line && b.kind != BoxKind::Text && b.kind != BoxKind::AnonymousBlock &&
+        b.kind != BoxKind::AnonymousInline && b.style) {
+        if (b.border_top > 0 || b.border_right > 0 || b.border_bottom > 0 || b.border_left > 0 || is_form_control(b) ||
+            resolve_color(b.style, "background-color").a > 0 || has_paintable_layer(layers_of(b, paint)) ||
+            !replaced_layer(b, paint).empty()) return false;
+    }
+    for (const BoxId c : tree.children(id))
+        if (!paints_only_text(tree, c, paint)) return false;
+    return true;
+}
+
 // What paint_recursive() needs only while it is at one box is in functions of
 // its own that are never inlined: a page can nest 512 boxes, and a host may
 // paint it on a thread with a small stack.
@@ -3811,7 +3826,7 @@ WEVA_OUT_OF_LINE bool paint_own_box(const BoxTree& tree, BoxId id, const LayoutC
     std::vector<Shadow> shadows;
     if (decorated && b.style && !hidden && !blurred && b.width > 0 && b.height > 0) {
         shadows = parse_box_shadows(b.style, ctx, fs, resolve_color(b.style, "color"));
-        if (!drop_shadows.empty()) {
+        if (!drop_shadows.empty() && !paints_only_text(tree, id, paint)) {
             paint_outer_shadows(drop_shadows, border_box, radii, ctx, fs, paint, state.opacity, xf,
                                 state.clip.get(), state.filter.get());
         }

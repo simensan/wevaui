@@ -67,7 +67,8 @@ including fractional border widths.
   `saturate()`, `hue-rotate()`, `invert()`, `sepia()`, `drop-shadow()`.
   Color filters apply through the subtree. Blur currently affects the box's
   background, leaves its children sharp, and omits the box's border/shadows.
-  Drop shadows use the border-box shape rather than the content's alpha shape.
+  Drop shadows use the border-box shape rather than the content's alpha shape;
+  an element that paints nothing but text has none (use `text-shadow`).
   SVG `url(#id)` filter references are not implemented.
 - `backdrop-filter`: blurs/adjusts the content behind the element. The backdrop
   copy is refreshed from the current color target before each composite so it

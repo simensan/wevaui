@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Pages with many nested flex, grid or table containers, huge grid line numbers or
   dash counts load at once instead of hanging or running out of memory.
+- `drop-shadow()` no longer draws a rectangle around an element that paints
+  nothing but text.
 - Images follow `min-width`, `max-width`, `min-height`, `max-height` and
   `aspect-ratio` everywhere and keep their proportions, so `max-width: 100%`
   shrinks one in a paragraph too. `margin: auto` centres them, and an image or a

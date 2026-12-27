@@ -551,8 +551,13 @@ void test_filter_arguments() {
         "<div style='left:20px;top:20px;filter:drop-shadow(red 30px 0)'></div>"
         "<div style='left:100px;top:20px;filter:drop-shadow(30px 0)'></div>"
         "<div style='left:180px;top:20px;filter:drop-shadow(calc(10px + 1em) 0 0 rgb(255 0 0))'></div>"
-        "<div style='left:20px;top:80px;filter:blur(calc(2px * 2))'></div>");
+        "<div style='left:20px;top:80px;filter:blur(calc(2px * 2))'></div>"
+        "<style>div.a{background:none;filter:drop-shadow(red 30px 0)}p{margin:0;width:20px;height:20px}</style>"
+        "<div class=a style='left:100px;top:80px'><b>i</b></div>"
+        "<div class=a style='left:180px;top:80px'><p style='background:#00f'></p></div>");
     CHECK(p.near(60, 30, 255, 0, 0) && p.near(140, 30, 0, 255, 0) && p.near(216, 30, 255, 0, 0));
+    CHECK(p.near(145, 95, 255, 255, 255));   // no rectangle around an icon that is a letter
+    CHECK(p.near(220, 90, 255, 0, 0));
     CHECK(p.near(18, 90, 166, 166, 255, 12));
 }
 
