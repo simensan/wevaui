@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -285,6 +286,43 @@ void test_hostile_condition_nesting() {
     // Realistic nesting still evaluates.
     CHECK(evaluate_media_query("(((min-width: 1px) and (min-height: 1px)))", media));
     CHECK(evaluate_supports("(((color: red) and (not (nonsense: 1))))"));
+}
+
+// A progressive JPEG whose refinement scans carry no data: ten bytes a scan,
+// and each visits every block of the picture. A header alone made the decoder
+// allocate the whole picture.
+void test_hostile_jpeg_scans() {
+    const auto word = [](std::vector<uint8_t>* out, int v) {
+        out->push_back(static_cast<uint8_t>(v >> 8));
+        out->push_back(static_cast<uint8_t>(v));
+    };
+    const auto jpeg = [&](int side, int scans, size_t padding) {
+        std::vector<uint8_t> b = {0xFF, 0xD8, 0xFF, 0xDB};
+        word(&b, 67);
+        b.push_back(0);
+        b.insert(b.end(), 64, 1);
+        b.insert(b.end(), {0xFF, 0xC2, 0, 11, 8});
+        word(&b, side);
+        word(&b, side);
+        b.insert(b.end(), {1, 1, 0x11, 0});
+        // An application segment, to make the file as long as wanted.
+        for (; padding > 0; padding -= std::min<size_t>(padding, 60000)) {
+            const size_t n = std::min<size_t>(padding, 60000);
+            b.insert(b.end(), {0xFF, 0xEF});
+            word(&b, static_cast<int>(n) + 2);
+            b.insert(b.end(), n, 0);
+        }
+        for (int i = 0; i < scans; ++i) b.insert(b.end(), {0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0x10});
+        b.insert(b.end(), {0xFF, 0xD9});
+        return b;
+    };
+    const auto many = jpeg(8192, 5000, 200000);
+    CHECK(!decode_jpeg(many.data(), many.size()).valid());
+    const auto header = jpeg(8192, 1, 0);
+    CHECK(!decode_jpeg(header.data(), header.size()).valid());
+    // The same construction decodes at a size and scan count a file can have.
+    const auto fine = jpeg(64, 10, 0);
+    CHECK(decode_jpeg(fine.data(), fine.size()).valid());
 }
 
 // A DEFLATE stream of long back-references stops at the caller's limit.
