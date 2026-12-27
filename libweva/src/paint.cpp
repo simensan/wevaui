@@ -1871,10 +1871,12 @@ void push_clip(PaintState* state, std::vector<ClipPoint> polygon, BoxId overflow
 
 bool ci_equal(std::string_view a, std::string_view b);   // defined with the form controls below
 
-double clip_len(std::string_view raw, const LayoutContext& ctx, double font_size, double basis) {
+// Clears `valid` for anything but a length or percentage.
+double clip_len(std::string_view raw, const LayoutContext& ctx, double font_size, double basis, bool* valid) {
     const ResolvedLength r = resolve_length(raw, ctx, font_size, basis);
     if (r.kind == LengthKind::Length) return r.pixels;
     if (r.kind == LengthKind::Percent) return basis * r.percent * 0.01;
+    *valid = false;
     return 0;
 }
 
@@ -1906,11 +1908,11 @@ std::vector<std::string_view> split_ws(std::string_view s) {
 
 // A <position> component: keyword or length-percentage, against `basis`.
 double position_component(std::string_view raw, const LayoutContext& ctx, double font_size,
-                          double basis) {
+                          double basis, bool* valid) {
     if (ci_equal(raw, "left") || ci_equal(raw, "top")) return 0;
     if (ci_equal(raw, "center")) return basis * 0.5;
     if (ci_equal(raw, "right") || ci_equal(raw, "bottom")) return basis;
-    return clip_len(raw, ctx, font_size, basis);
+    return clip_len(raw, ctx, font_size, basis, valid);
 }
 
 void ellipse_points(double cx, double cy, double rx, double ry, std::vector<ClipPoint>* out) {
@@ -1921,6 +1923,9 @@ void ellipse_points(double cx, double cy, double rx, double ry, std::vector<Clip
     }
 }
 
+// False when there is no clip, which is also what an invalid value means. True
+// with fewer than three points is a shape without an area -- `circle(0)`, the
+// start of a reveal -- and clips everything.
 bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
                      const Rect& box, std::vector<ClipPoint>* out) {
     const std::string_view raw = trim_view(get(style, WEVA_PROP("clip-path")));
@@ -1932,6 +1937,7 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
     for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const std::string_view inner = trim_view(raw.substr(open + 1, close - open - 1));
     out->clear();
+    bool valid = true;
 
     if (name == "polygon") {
         size_t i = 0;
@@ -1946,10 +1952,10 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
             first = false;
             const std::vector<std::string_view> parts = split_ws(seg);
             if (parts.size() < 2) return false;
-            out->push_back({box.x + clip_len(parts[0], ctx, font_size, box.width),
-                            box.y + clip_len(parts[1], ctx, font_size, box.height)});
+            out->push_back({box.x + clip_len(parts[0], ctx, font_size, box.width, &valid),
+                            box.y + clip_len(parts[1], ctx, font_size, box.height, &valid)});
         }
-        return out->size() >= 3;
+        return valid && !out->empty();
     }
 
     // circle( [<radius>]? [at <position>]? ), ellipse( [rx ry]? [at ...]? )
@@ -1966,15 +1972,23 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         double cx = box.width * 0.5, cy = box.height * 0.5;
         if (!pos.empty()) {
             const std::vector<std::string_view> p = split_ws(pos);
-            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width);
-            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height);
+            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width, &valid);
+            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height, &valid);
         }
+        // Distances to the box's sides from a centre that may lie outside it.
+        const double left = std::fabs(cx), right = std::fabs(box.width - cx);
+        const double top = std::fabs(cy), bottom = std::fabs(box.height - cy);
+        // A negative radius is invalid; a calc() that comes out negative is 0.
+        const auto radius = [&](std::string_view r, double basis) {
+            const double v = clip_len(r, ctx, font_size, basis, &valid);
+            if (v < 0 && r.find('(') == std::string_view::npos) valid = false;
+            return std::max(0.0, v);
+        };
         const auto side_radius = [&](std::string_view r, double along_basis, bool horizontal) {
-            const double d0 = horizontal ? cx : cy;
-            const double d1 = (horizontal ? box.width : box.height) - d0;
+            const double d0 = horizontal ? left : top, d1 = horizontal ? right : bottom;
             if (r.empty() || ci_equal(r, "closest-side")) return std::min(d0, d1);
             if (ci_equal(r, "farthest-side")) return std::max(d0, d1);
-            return clip_len(r, ctx, font_size, along_basis);
+            return radius(r, along_basis);
         };
         double rx = 0, ry = 0;
         const std::vector<std::string_view> rs = split_ws(shape);
@@ -1982,19 +1996,18 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
             const double basis = std::sqrt(box.width * box.width + box.height * box.height) / std::sqrt(2.0);
             const std::string_view r = rs.empty() ? std::string_view() : rs[0];
             if (r.empty() || ci_equal(r, "closest-side")) {
-                rx = ry = std::min({cx, cy, box.width - cx, box.height - cy});
+                rx = ry = std::min({left, top, right, bottom});
             } else if (ci_equal(r, "farthest-side")) {
-                rx = ry = std::max({cx, cy, box.width - cx, box.height - cy});
+                rx = ry = std::max({left, top, right, bottom});
             } else {
-                rx = ry = clip_len(r, ctx, font_size, basis);
+                rx = ry = radius(r, basis);
             }
         } else {
             rx = side_radius(rs.empty() ? std::string_view() : rs[0], box.width, true);
             ry = side_radius(rs.size() > 1 ? rs[1] : std::string_view(), box.height, false);
         }
-        if (rx <= 0 || ry <= 0) return false;
-        ellipse_points(box.x + cx, box.y + cy, rx, ry, out);
-        return true;
+        if (rx > 0 && ry > 0) ellipse_points(box.x + cx, box.y + cy, rx, ry, out);
+        return valid;
     }
 
     // inset( <top> [<right> [<bottom> [<left>]]] [round <radius>] )
@@ -2007,24 +2020,24 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         }
         const std::vector<std::string_view> o = split_ws(offsets);
         if (o.empty()) return false;
-        const double t = clip_len(o[0], ctx, font_size, box.height);
-        const double rt = clip_len(o.size() > 1 ? o[1] : o[0], ctx, font_size, box.width);
-        const double bt = clip_len(o.size() > 2 ? o[2] : o[0], ctx, font_size, box.height);
-        const double lt = clip_len(o.size() > 3 ? o[3] : (o.size() > 1 ? o[1] : o[0]), ctx, font_size, box.width);
+        const double t = clip_len(o[0], ctx, font_size, box.height, &valid);
+        const double rt = clip_len(o.size() > 1 ? o[1] : o[0], ctx, font_size, box.width, &valid);
+        const double bt = clip_len(o.size() > 2 ? o[2] : o[0], ctx, font_size, box.height, &valid);
+        const double lt = clip_len(o.size() > 3 ? o[3] : (o.size() > 1 ? o[1] : o[0]), ctx, font_size, box.width, &valid);
         const Rect inset(box.x + lt, box.y + t, box.width - lt - rt, box.height - t - bt);
-        if (inset.width <= 0 || inset.height <= 0) return false;
+        if (inset.width <= 0 || inset.height <= 0) return valid;
         BorderRadii radii;
         if (!round.empty()) {
             const std::vector<std::string_view> rr = split_ws(round);
             const auto cr = [&](size_t i) {
                 const std::string_view v = rr[std::min(i, rr.size() - 1)];
-                return CornerRadius(clip_len(v, ctx, font_size, inset.width),
-                                    clip_len(v, ctx, font_size, inset.height));
+                return CornerRadius(clip_len(v, ctx, font_size, inset.width, &valid),
+                                    clip_len(v, ctx, font_size, inset.height, &valid));
             };
             radii = BorderRadii(cr(0), cr(1), cr(2), cr(3));
         }
         *out = rounded_rect_outline(inset, radii);
-        return out->size() >= 3;
+        return valid;
     }
     return false;
 }
@@ -3778,7 +3791,10 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // `clip-path` clips the box's own paint and everything below it.
     if (decorated && b.style && b.width > 0 && b.height > 0) {
         std::vector<ClipPoint> poly;
-        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) push_clip(&state, std::move(poly));
+        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) {
+            if (poly.size() < 3) return;
+            push_clip(&state, std::move(poly));
+        }
     }
 
     // `filter`'s colour functions apply to the box and its subtree, composed

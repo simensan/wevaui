@@ -227,3 +227,32 @@ void test_column_rules_between_filled_columns() {
     CHECK(p.near(100, 110, 255, 0, 0) && p.near(210, 110, 255, 0, 0));
     CHECK(p.near(110, 160, 255, 0, 0));
 }
+
+// A clip-path whose shape is empty clips everything, which is how a reveal
+// starts; one that does not parse clips nothing.
+void test_empty_clip_path_paints_nothing() {
+    for (const char* shape : {"circle(0)", "inset(50%)", "inset(0 100% 0 0)", "inset(0 60%)", "ellipse(0 50%)",
+                              "polygon(0 0,100% 0)", "polygon(0 0,100% 0,50% 0)", "inset(0 60% round 4px)",
+                              "circle(calc(5px - 10px))"}) {
+        const Page p("<div style='width:40px;height:40px;background:#f00;box-shadow:0 0 0 5px #00f;clip-path:" +
+                     std::string(shape) + "'>x<p style='position:fixed;left:0;top:0;margin:0;width:20px;"
+                     "height:20px;background:#0f0'></p></div>");
+        CHECK(p.near(30, 30, 255, 255, 255));
+        CHECK(p.near(10, 10, 255, 255, 255));
+    }
+    for (const char* shape : {"circle(-5px)", "garbage(1)", "polygon(foo)", "circle(foo)", "inset(foo)",
+                              "polygon(a b,c d,e f)", "circle(farthest-side at 200% 50%)"}) {
+        const Page p("<div style='width:40px;height:40px;background:#f00;clip-path:" + std::string(shape) + "'></div>");
+        CHECK(p.near(30, 30, 255, 0, 0));
+    }
+    // Shown again when the shape opens, and gone again when it closes.
+    Page p("<div id=a style='width:40px;height:40px;background:#f00;clip-path:circle(0)'></div>");
+    const weva_element_t a = weva_document_query(p.doc, "#a");
+    CHECK(p.near(20, 20, 255, 255, 255));
+    weva_element_set_attribute(p.doc, a, "style", "width:40px;height:40px;background:#f00;clip-path:circle(50%)");
+    p.render();
+    CHECK(p.near(20, 20, 255, 0, 0));
+    weva_element_set_attribute(p.doc, a, "style", "width:40px;height:40px;background:#f00;clip-path:circle(0)");
+    p.render();
+    CHECK(p.near(20, 20, 255, 255, 255));
+}
