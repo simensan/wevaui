@@ -111,6 +111,10 @@ namespace Weva.EditorTools {
             } else {
                 EditorGUILayout.HelpBox("HTML parsed cleanly.", MessageType.Info);
             }
+            string css = doc.Document.CssDiagnostics;
+            if (!string.IsNullOrEmpty(css)) EditorGUILayout.HelpBox("CSS not used:\n" + css, MessageType.Warning);
+            string missing = doc.Document.MissingAssets;
+            if (!string.IsNullOrEmpty(missing)) EditorGUILayout.HelpBox("Images not found:\n" + missing, MessageType.Warning);
         }
     }
 }

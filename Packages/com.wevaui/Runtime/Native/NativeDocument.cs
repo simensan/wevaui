@@ -73,7 +73,15 @@ namespace Weva.Native
         private static void RequireCompatibleAbi()
         {
             if (_abiChecked) return;
-            (int major, int minor) = AbiVersion();
+            int major, minor;
+            try { (major, minor) = AbiVersion(); }
+            catch (DllNotFoundException)
+            {
+                throw new NativeException(
+                    "The native plugin weva_core is not in the package. A Git checkout or Git URL does not include it: " +
+                    "build it from hosts/unity (see its README) into Runtime/Native/Plugins.",
+                    (int)weva_status.WEVA_ERR_INVALID_ARGUMENT);
+            }
             if (major != WevaNative.WEVA_ABI_VERSION_MAJOR || minor < WevaNative.WEVA_ABI_VERSION_MINOR)
             {
                 throw new NativeException(
@@ -394,6 +402,18 @@ namespace Weva.Native
         public string HtmlDiagnostics
         {
             get { return ReadString((buffer, capacity) => WevaNative.weva_document_html_diagnostics(Handle, buffer, capacity)); }
+        }
+
+        /// <summary>Unsupported at-rules and stylesheets that could not be read, one per line; empty when there are none.</summary>
+        public string CssDiagnostics
+        {
+            get { return ReadString((buffer, capacity) => WevaNative.weva_document_css_diagnostics(Handle, buffer, capacity)); }
+        }
+
+        /// <summary>The images the page asked for that could not be read, one path per line.</summary>
+        public string MissingAssets
+        {
+            get { return ReadString((buffer, capacity) => WevaNative.weva_document_missing_assets(Handle, buffer, capacity)); }
         }
 
         /// <summary>

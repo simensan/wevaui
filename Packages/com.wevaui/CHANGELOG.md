@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-development test players pass the rendering/asset/binding suite.
 
 ### Added (2.0 API surface)
+- The inspector lists stylesheet rules that were not used and images that were
+  not found, and says so when the native plugin is missing.
 - `WevaDocument.TargetCamera`: the one camera that draws the document.
 - `WevaDocument.PrepareRenderer()` prepares CPU paint, textures, meshes and
   materials during loading, including while hidden. It does not draw or prewarm

@@ -11,12 +11,24 @@ document on screen.
 - **URP** — the package's render pass is a URP `ScriptableRendererFeature`.
 - **Input System** — the document reads the mouse, keyboard, touch, gamepad
   and IME through it (pulled in as a package dependency).
-- The native plugin ships for **Windows x64**; other platforms are unverified.
+- The native plugin runs on **Windows x64**; other platforms are unverified. It
+  is not in the Git repository: build it once, as below.
 - Scripting backend: IL2CPP-compatible. Binding is reflection over public
   members (no `Reflection.Emit`); keep `[UIBind]` members and handler methods
   out of managed code stripping (they are looked up by name).
 
 ## Install
+
+A checkout holds the plugin's sources, not its binary. Build it first, with
+CMake, Ninja and Visual Studio's C++ tools, from the root of the checkout:
+
+```
+cmake -S hosts/unity -B build-unity -G Ninja -DCMAKE_BUILD_TYPE=Release -DWEVA_UNITY_BIN=x86_64
+cmake --build build-unity
+```
+
+`hosts/unity/README.md` says where the result goes and how to test it. Without
+it the inspector reports that the native plugin is not in the package.
 
 For this checkout, use Package Manager → **Add package from disk** → select
 `Packages/com.wevaui/package.json`.
@@ -26,6 +38,10 @@ To install a remote revision instead, add the package to `Packages/manifest.json
 ```json
 "com.wevaui": "https://github.com/simensan/wevaui.git?path=Packages/com.wevaui"
 ```
+
+Unity keeps such a package read-only, so the plugin has to come from elsewhere:
+put a `weva_core.dll` built from the same revision under your project's
+`Assets/Plugins/x86_64`.
 
 This follows the remote default branch, which may differ from your local
 checkout. Use an existing tag or commit suffix to pin a revision; the package's

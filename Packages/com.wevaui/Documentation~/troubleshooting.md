@@ -24,8 +24,8 @@ Work down this list — it's ordered by how often each one is the cause:
      Weva.EditorTools.Setup.UrpFeatureSetup.ApplyNonInteractive`.
    See [Getting Started → URP render setup](getting-started.md).
 3. **The native plugin did not load.** The inspector shows the core's last
-   error; the plugin ships for Windows x64 (see the package README's status
-   for other platforms).
+   error; the plugin runs on Windows x64 and is not part of a Git
+   checkout: [build it once](getting-started.md).
 4. **The GameObject or component is disabled,** or there is no enabled camera
    rendering with the URP renderer that owns the feature. A camera that
    renders to a texture counts only as the document's `TargetCamera`.

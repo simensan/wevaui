@@ -23,5 +23,20 @@ namespace Weva.Tests.EditorTests.Native
                 Assert.That(doc.HtmlDiagnostics, Is.Empty);
             }
         }
+
+        [Test]
+        public void CssDiagnosticsAndMissingAssets_NameWhatWasNotUsed()
+        {
+            using (var doc = new NativeDocument(400, 300))
+            {
+                doc.LoadHtml("<style>@counter-style x { system: cyclic; }</style><img src=\"nowhere.png\">");
+                doc.Update(0);
+                Assert.That(doc.CssDiagnostics, Does.Contain("@counter-style"));
+                Assert.That(doc.MissingAssets, Does.Contain("nowhere.png"));
+                doc.LoadHtml("<p>fine</p>");
+                doc.Update(0);
+                Assert.That(doc.CssDiagnostics, Is.Empty);
+            }
+        }
     }
 }
