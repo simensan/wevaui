@@ -1,7 +1,7 @@
 // CSS Color 4 channel scales and the modern/legacy grammar.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {launch} = require('./chrome_test_browser.cjs');
+const {launch, SOFTWARE_RENDERER} = require('./chrome_test_browser.cjs');
 const valid = [
     ['rgb(255 50% 0)', [255,127.5,0,255]],
     ['rgb(50% 64 20%)', [127.5,64,51,255]],
@@ -27,7 +27,7 @@ const invalid = [
     'color(srgb,1,0,0)', 'color(srgb 1deg 0 0)',
 ];
 (async () => {
-    const browser = await launch({headless:true});
+    const browser = await launch({args: SOFTWARE_RENDERER, headless: true});
     try {
         const page = await browser.newPage();
         const rows = await page.evaluate(({valid, invalid}) => {

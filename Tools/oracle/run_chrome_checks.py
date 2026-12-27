@@ -49,6 +49,7 @@ import json
 import ntpath
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -139,6 +140,18 @@ def fingerprint(out_dir, name):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] if text else None
 
 
+def clear_outputs(out_dir, name):
+    """Remove what an earlier run of this script left in `out_dir`. Many scripts
+    refuse to write over a receipt, so without this a second attempt fails for
+    that reason and its log hides why the first one did."""
+    stem = os.path.join(glob.escape(out_dir), name.rsplit(".", 1)[0])
+    for path in glob.glob(stem + ".*") + glob.glob(stem + "-*"):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+
+
 def windows_path(path):
     """Translate one filesystem argument through WSL, without a shell."""
     if ntpath.splitdrive(path)[0]:
@@ -226,6 +239,7 @@ def main():
             recorded = json.load(f)
 
     def run(path):
+        clear_outputs(a.out, os.path.basename(path))
         t0 = time.time()
         r = subprocess.run(argv_for(path, chrome, a.out, a.no_sandbox), cwd=a.out, env=child_env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace")

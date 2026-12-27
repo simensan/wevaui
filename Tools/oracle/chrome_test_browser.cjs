@@ -3,6 +3,12 @@
 // executablePath or use the browser installed by the root package-lock.json.
 const puppeteer = require('puppeteer');
 
+// For scripts that read blended colors back: Chrome's own software renderer,
+// whatever the machine has. Graphics cards round differently by one step, and
+// without a card Chrome falls back to a renderer that composites opacity groups
+// up to 65 steps off. Not for all scripts: its repaints also differ by a step.
+const SOFTWARE_RENDERER = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+
 function launch(options = {}) {
     const args = [...(options.args || [])];
     if (process.env.WEVA_CHROME_NO_SANDBOX === '1' && !args.includes('--no-sandbox'))
@@ -12,7 +18,7 @@ function launch(options = {}) {
         args});
 }
 
-module.exports = {launch};
+module.exports = {launch, SOFTWARE_RENDERER};
 
 // The Python oracles build HTML fixtures, then use this same launcher to
 // capture their DOM. Chrome's direct --dump-dom startup with a fresh profile

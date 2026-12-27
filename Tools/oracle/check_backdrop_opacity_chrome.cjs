@@ -1,13 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {launch} = require('./chrome_test_browser.cjs');
+const {launch, SOFTWARE_RENDERER} = require('./chrome_test_browser.cjs');
 
 (async () => {
     const receipt = process.argv[2];
     if (!receipt || fs.existsSync(receipt)) throw new Error('Expected new receipt path');
     const output = receipt.replace(/\.json$/, '') + '-captures';
     fs.mkdirSync(output, {recursive: true});
-    const browser = await launch({headless: true});
+    const browser = await launch({args: SOFTWARE_RENDERER, headless: true});
     try {
         const page = await browser.newPage();
         await page.setViewport({width: 200, height: 100, deviceScaleFactor: 1});

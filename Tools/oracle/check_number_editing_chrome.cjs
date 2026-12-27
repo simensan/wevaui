@@ -7,7 +7,9 @@ const {launch} = require('./chrome_test_browser.cjs');
 (async () => {
     const fixture = JSON.parse(fs.readFileSync(path.join(__dirname,
         '../../hosts/godot/project/form_validation_numbers.json'), 'utf8'));
-    const browser = await launch({headless: true, executablePath: process.argv[2]});
+    // The fixture was recorded with a decimal comma. Chrome takes that sign from
+    // the machine's regional settings unless its language is a different one.
+    const browser = await launch({headless: true, executablePath: process.argv[2], args: ['--lang=de']});
     const results = [];
     try {
         const page = await browser.newPage();
