@@ -2111,12 +2111,17 @@ IntrinsicWidths block_child_contribution_uncached(const BoxTree& tree, BoxId c,
     const LayoutContext fallback;
     const auto [frame, margins] = contributed_inline_edges(b, ctx ? *ctx : fallback);
     IntrinsicWidths w;
-    if (explicit_width) {
+    const bool max_content = explicit_width && iequals(width_raw, "max-content");
+    const bool min_content = explicit_width && iequals(width_raw, "min-content");
+    if (explicit_width && !max_content && !min_content) {
         const double outer = specified_flex_item_width(tree, b, ctx, b.width);
         if constexpr (Minimum) w.minimum = outer;
         if constexpr (Maximum) w.maximum = outer;
     } else {
-        w = intrinsic_widths<Minimum, Maximum>(tree, c, ctx);
+        // The box may have shrunk in its line since such a width was measured.
+        if (max_content) w.minimum = w.maximum = intrinsic_widths<false, true>(tree, c, ctx).maximum;
+        else if (min_content) w.minimum = w.maximum = intrinsic_widths<true, false>(tree, c, ctx).minimum;
+        else w = intrinsic_widths<Minimum, Maximum>(tree, c, ctx);
         if constexpr (Minimum) w.minimum += frame;
         if constexpr (Maximum) w.maximum += frame;
         if (ctx && b.style) {

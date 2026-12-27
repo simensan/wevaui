@@ -3601,6 +3601,17 @@ void test_abi_incremental_empty_inline_box() {
         {{"#t", "style", "color:#123"}, {"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:9px"}});
 }
 
+// An item as wide as its contents, shrunk in its line, in a track that holds it.
+void test_abi_incremental_shrunk_max_content_item() {
+    check_steps_match_fresh("shrunk max-content item",
+        "<div class=row><div style='display:grid;width:120px'><div><p></p><div class=row>aaaa<div class=row style='width:max-content'>"
+        "<div style='height:100%'>aaaa aaaa aaaa aa aaaa</div>aaaa<span id=t></span></div></div></div></div></div>"
+        "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+        "<section>aaaa</section><section>aaaa</section><section>aaaa</section><section>aaaa</section>",
+        "body{margin:0;font:16px/20px monospace}.row{display:flex}",
+        {{"#t", "style", "width:37px"}, {"#t", "style", "padding-left:12px"}, {"#t", "style", "width:90px"}, {"#t", "style", ""}});
+}
+
 // Vertical text beside something that changes, laid out twice at one size.
 void test_abi_incremental_vertical_grid_item() {
     check_steps_match_fresh("vertical grid item",

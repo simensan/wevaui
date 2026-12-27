@@ -341,6 +341,20 @@ void test_automatic_minimum_of_flex_items() {
                 "</div></div>", {{"a", 0, 0, 200, 30}});
 }
 
+// `width: max-content` is what an item asks for, also after its line shrank it.
+void test_keyword_widths_of_flex_items() {
+    const std::string item = "<div style='display:flex'><div id=b style='width:";
+    const std::string text = "'>aaaa aaaa aaaa</div></div></div></div>";
+    for (const char* outer : {"display:grid", "display:flex", "display:flow-root"}) {
+        const std::string box = std::string("<div style='width:60px;") + outer + "'><div id=a" +
+                                (std::string_view(outer) == "display:flow-root" ? " style='float:left'>" : ">");
+        check_boxes(outer, box + item + "max-content" + text, {{"a", 0, 0, 140, 20}, {"b", 0, 0, 140, 20}});
+        check_boxes(outer, box + item + "fit-content" + text, {{"a", 0, 0, 60, 60}, {"b", 0, 0, 60, 60}});
+    }
+    check_boxes("min-content", "<div style='width:300px;display:flex'><div id=a>" + item + "min-content" + text,
+                {{"a", 0, 0, 40, 60}, {"b", 0, 0, 40, 60}});
+}
+
 // A relative box moves by percentages of its containing block's content box, and
 // not at all by a percentage of a height that its contents decide.
 void test_relative_percentage_offsets() {
