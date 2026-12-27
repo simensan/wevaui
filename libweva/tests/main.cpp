@@ -312,6 +312,7 @@
     X(test_glyph_atlas) \
     X(test_text_geometry) \
     X(test_blurred_text_shadow_is_one_blurred_run) \
+    X(test_gradient_corner_angles) \
     X(test_column_rules_between_filled_columns) \
     X(test_abi_version_and_lifecycle) \
     X(test_abi_stylesheet_replacement) \

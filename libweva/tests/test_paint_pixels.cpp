@@ -95,6 +95,26 @@ struct Page {
 
 } // namespace
 
+// `to <corner>`: the 50% line runs through the two neighbouring corners.
+void test_gradient_corner_angles() {
+    const Page p("<style>div{width:200px;height:50px;position:absolute;left:0}</style>"
+                 "<div style='top:0;background:linear-gradient(to bottom right,#f00,#00f)'></div>"
+                 "<div style='top:60px;background:linear-gradient(to top right,#f00,#00f)'></div>"
+                 "<div style='top:120px;background:linear-gradient(to bottom left,#f00,#00f)'></div>"
+                 "<div style='top:180px;background:linear-gradient(to top left,#f00,#00f)'></div>");
+    CHECK(p.near(1, 1, 250, 0, 5));
+    CHECK(p.near(198, 1, 125, 0, 130));
+    CHECK(p.near(1, 48, 130, 0, 124));
+    CHECK(p.near(198, 48, 4, 0, 250));
+    CHECK(p.near(50, 25, 158, 0, 97));
+    CHECK(p.near(1, 61, 131, 0, 125));
+    CHECK(p.near(198, 61, 5, 0, 250));
+    CHECK(p.near(1, 121, 125, 0, 131));
+    CHECK(p.near(198, 121, 250, 0, 5));
+    CHECK(p.near(1, 181, 5, 0, 250));
+    CHECK(p.near(1, 228, 124, 0, 130));
+}
+
 // A column rule stands between two columns that both have content, including
 // columns past the count, and nowhere else.
 void test_column_rules_between_filled_columns() {

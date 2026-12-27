@@ -2144,8 +2144,9 @@ void test_background_size_independence() {
         {"radial-gradient(circle closest-side at 50% 50%, #fff, #000)", false, true},
         // Off the axes, the iso-lines are only at that angle on a square box.
         {"linear-gradient(135deg, #36c2ff, #5b8cff)", false, true},
-        // The magic corners ARE an aspect-dependent angle.
-        {"linear-gradient(to bottom right, #36c2ff, #5b8cff)", false, true},
+        // The magic corners put the same colours in the corners of any box, but
+        // through an angle that depends on the box, so only to within rounding.
+        {"linear-gradient(to bottom right, #36c2ff, #5b8cff)", false, false},
         // Angles around a centre distort with the aspect ratio.
         {"conic-gradient(from 0deg at 50% 50%, #f00, #0f0, #00f, #f00)", false, true},
         // A px stop sits a different fraction along the line on every width.

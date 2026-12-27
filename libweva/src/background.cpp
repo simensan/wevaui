@@ -529,7 +529,8 @@ void parse_conic_prefix(std::string_view arg, Gradient* g) {
 // neighbouring corners.
 double linear_angle_for(const Gradient& g, double w, double h) {
     if (!g.corner) return g.angle_deg;
-    const double a = std::atan2(w, h) * 180.0 / kPi;   // "to top right"
+    // Along the other diagonal's normal, (h, w): not towards the corner itself.
+    const double a = std::atan2(h, w) * 180.0 / kPi;   // "to top right"
     switch (g.corner) {
         case 2 | 4: return a;              // top right
         case 2 | 8: return 180 - a;        // bottom right
@@ -970,8 +971,9 @@ bool proportional(std::string_view raw) {
 bool aspect_invariant(const Gradient& g) {
     switch (g.kind) {
         case Gradient::Kind::Linear: {
-            // A corner keyword IS an aspect-dependent angle -- that is the
-            // whole point of the magic corners (Images L3 3.1.1).
+            // The magic corners (Images L3 3.1.1) do give every box the same
+            // colours at the same fractions, but through an angle that depends
+            // on the box, so not to the byte.
             if (g.corner != 0) return false;
             const double a = std::fmod(std::fmod(g.angle_deg, 90.0) + 90.0, 90.0);
             return a < 1e-9;
