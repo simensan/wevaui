@@ -820,13 +820,15 @@ RID WevaDocument::acquire_item(const RID& parent) {
         rs->canvas_item_clear(item);
         rs->canvas_item_set_material(item, RID());
         rs->canvas_item_set_copy_to_backbuffer(item, false, Rect2());
-        rs->canvas_item_set_z_index(item, 0);
     } else {
         item = rs->canvas_item_create();
         layer_items_.push_back(item);
     }
     rs->canvas_item_set_parent(item, parent);
-    rs->canvas_item_set_draw_index(item, static_cast<int32_t>(items_used_));
+    // Draw index, never z: Godot sorts z across the whole canvas, which put a
+    // layered page above the nodes after it. The negative range keeps the
+    // layers below the document's own child nodes, as the retained path does.
+    rs->canvas_item_set_draw_index(item, -2147483647 + static_cast<int32_t>(items_used_));
     ++items_used_;
     return item;
 }
@@ -3802,20 +3804,15 @@ void WevaDocument::draw_layered(const weva_draw* draws, size_t count, const uint
     RenderingServer* rs = RenderingServer::get_singleton();
 
     // One item per run of ordinary geometry, and one per backdrop filter,
-    // blended run or SDF rounded rect, in z order. The node's own item draws
+    // blended run or SDF rounded rect, in paint order. The node's own item draws
     // nothing: children render after their parent's commands, so anything
     // left on it would land under everything. A blended run or rounded rect
     // on a child of the node's item painted over whatever came after it.
-    struct ActiveGroup { size_t surface; float opacity; int32_t z = 0; bool filter = false; };
+    struct ActiveGroup { size_t surface; float opacity; bool filter = false; };
     std::vector<ActiveGroup> groups;
-    int32_t root_z = 0;
     const auto parent_viewport = [&]() { return groups.empty() ? get_viewport()->get_viewport_rid() : opacity_surfaces_[groups.back().surface].viewport; };
     const auto new_layer = [&]() {
-        const RID parent = groups.empty() ? get_canvas_item() : opacity_surfaces_[groups.back().surface].root;
-        int32_t& z = groups.empty() ? root_z : groups.back().z;
-        const RID item = acquire_item(parent);
-        rs->canvas_item_set_z_index(item, z++);
-        return item;
+        return acquire_item(groups.empty() ? get_canvas_item() : opacity_surfaces_[groups.back().surface].root);
     };
 
     RID current = new_layer();

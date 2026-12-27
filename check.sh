@@ -968,12 +968,13 @@ if [ -x "$GODOT" ]; then
     scene_step "gallery hover" gallery_hover_test.tscn "godot gallery hover:"
 
     # A handler that reloads mid-delivery must not write through the stale
-    # handle, and a normal element painted after a blended one must be on
-    # top of it. The pixel half needs a renderer, like the gates above.
+    # handle, a normal element painted after a blended one must be on top of
+    # it, and so must the nodes after the page. The pixel half needs a
+    # renderer, like the gates above.
     step "layer order and reload delivery"
     if ( cd "$ROOT/hosts/godot/project" && GODOT_SILENCE_ROOT_WARNING=1 timeout 300 \
             "$GODOT" --rendering-driver opengl3 --path . layer_order_tests.tscn ) > $LOGS/layer-order.log 2>&1 &&
-       grep 'godot layer order:' $LOGS/layer-order.log | tail -1 | grep -q '4 checks, 0 failures' &&
+       grep 'godot layer order:' $LOGS/layer-order.log | tail -1 | grep -q '17 checks, 0 failures' &&
        ! grep -q 'SCRIPT ERROR:' $LOGS/layer-order.log; then
         grep 'godot layer order:' $LOGS/layer-order.log | tail -1
     else
