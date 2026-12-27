@@ -339,6 +339,9 @@
     X(test_color_filters_on_every_paint_path) \
     X(test_color_filters_on_color_glyphs) \
     X(test_gradient_stop_units) \
+    X(test_background_position_offsets) \
+    X(test_decorations_reach_into_a_clip) \
+    X(test_text_decoration_layers) \
     X(test_background_clip_text_reaches_nested_text) \
     X(test_clips_agree_between_paint_and_hits) \
     X(test_text_shadows_follow_the_font) \

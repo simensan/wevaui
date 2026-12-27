@@ -700,7 +700,7 @@ double decoration_reach(const ComputedStyle* style, const LayoutContext& ctx) {
     // itself, and both fade out over three.
     if (box_shadow) reach += lengths(kId_box_shadow) * 1.5;
     if (text_shadow) reach += lengths(kId_text_shadow) * 1.5;
-    if (outline) reach += lengths(kId_outline_width) + lengths(kId_outline_offset) + 4;
+    if (outline) reach += lengths(kId_outline_width) + lengths(kId_outline_offset) + 5;   // `thick`
     if (filter) reach += lengths(kId_filter) * 3;
     return reach;
 }

@@ -1980,9 +1980,10 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         }
         double cx = box.width * 0.5, cy = box.height * 0.5;
         if (!pos.empty()) {
-            const std::vector<std::string_view> p = split_ws(pos);
-            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width, &valid);
-            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height, &valid);
+            std::string px, py;
+            split_position(pos, &px, &py);
+            cx = position_component(px, ctx, font_size, box.width, &valid);
+            cy = position_component(py, ctx, font_size, box.height, &valid);
         }
         // Distances to the box's sides from a centre that may lie outside it.
         const double left = std::fabs(cx), right = std::fabs(box.width - cx);
@@ -2682,6 +2683,11 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
             for (const Vertex& v : text.vertices)
                 run_w = std::max<double>(run_w, v.position.x - text_left);
         }
+        const auto rules = [&](int flags) {
+            paint_text_decorations(flags, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
+                                   state.opacity, xf, &clip, text_clip, state.filter.get());
+        };
+        rules(deco & ~kLineThrough);
         draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, text_clip);
         if (!t.placeholder && paint.caret.element == &e &&
             paint.caret.composition_to > paint.caret.composition_from) {
@@ -2692,10 +2698,7 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
                             color, &underline, false);
             draw_mesh(std::move(underline), paint.backend, {}, state.opacity, xf, text_clip, state.filter.get());
         }
-        if (deco) {
-            paint_text_decorations(deco, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
-                                   state.opacity, xf, &clip, text_clip, state.filter.get());
-        }
+        rules(deco & kLineThrough);
 
         // The caret, at the character the cursor sits before. Its x is the
         // width of the text up to that point, measured the same way the run
@@ -3125,21 +3128,7 @@ std::vector<BackgroundLayer> replaced_layer(const Box& b, const PaintContext& pa
     // The other difference: object-position centres by default where
     // background-position starts at the top left. It is what makes `cover`
     // crop evenly instead of off the bottom right.
-    layer.pos_x = "50%";
-    layer.pos_y = "50%";
-    const std::string_view pos = get(b.style, WEVA_PROP("object-position"));
-    if (!pos.empty()) {
-        const std::string_view trimmed = trim_view(pos);
-        const size_t space = trimmed.find(' ');
-        if (space == std::string_view::npos) {
-            // One value sets the horizontal position; the vertical stays
-            // centred, per CSS Images L3.
-            layer.pos_x = std::string(trimmed);
-        } else {
-            layer.pos_x = std::string(trim_view(trimmed.substr(0, space)));
-            layer.pos_y = std::string(trim_view(trimmed.substr(space + 1)));
-        }
-    }
+    split_position(get(b.style, WEVA_PROP("object-position")), &layer.pos_x, &layer.pos_y);
     return {layer};
 }
 
@@ -4274,22 +4263,26 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
         if (clip_owner != kNoBox && text_color.a < 1)
             color_text_from_background(tree, clip_owner, clip_area, text_color, ctx, paint, &text);
-        // The rules over the glyphs, so a line-through reads as struck rather
-        // than as a rule the text happens to sit near.
-        if (const int deco = decoration_flags_of(b.style)) {
+        const int deco = decoration_flags_of(b.style);
+        double dascent = 0, run_w = 0;
+        if (deco) {
             const FontMetrics* dm = control_metrics(ctx, b.style);
-            const double dascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
-            double run_w = 0;
+            dascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
             for (const Vertex& v : text.vertices) run_w = std::max<double>(run_w, v.position.x - x);
             if (run_w <= 0) run_w = b.width;
-            paint_text_decorations(deco, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
+        }
+        const auto rules = [&](int flags) {
+            paint_text_decorations(flags, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
                                    text_color, paint, state.opacity, xf,
                                    state.scissor ? &*state.scissor : nullptr, state.clip.get(),
                                    state.filter.get());
-        }
+        };
+        // A line-through strikes the glyphs; the other rules lie under them.
+        rules(deco & ~kLineThrough);
         // The handle from the single up-front upload, never a fresh one: see
         // prepare_glyphs.
         draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
+        rules(deco & kLineThrough);
     }
 
     // A preserved tab has no glyph ink, but text decoration spans its advance.
