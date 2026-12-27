@@ -1903,6 +1903,28 @@ template<bool Minimum, bool Maximum>
 IntrinsicWidths block_child_contribution_uncached(const BoxTree& tree, BoxId c,
                                                   const LayoutContext* ctx);
 
+// The outer width a flex item's own `width` asks for. A line that is too short
+// or too long writes the size it settled on over it, and that size is no
+// contribution: a pill whose dots had shrunk once could not find its way back
+// to the room they need. Any other box carries its width as it was resolved.
+double specified_flex_item_width(const BoxTree& tree, const Box& b, const LayoutContext* ctx,
+                                 double used) {
+    if (!ctx || !b.style || b.parent == kNoBox) return used;
+    const DisplayKind parent = tree[b.parent].display;
+    if (parent != DisplayKind::Flex && parent != DisplayKind::InlineFlex) return used;
+    const double fs = b.font_size > 0 ? b.font_size : ctx->root_font_size_px;
+    const ResolvedLength width = resolve_length(b.style, kId_width, *ctx, fs, std::nullopt);
+    if (width.kind != LengthKind::Length) return used;
+    const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
+    const double extra = is_border_box(b.style) ? 0 : frame;
+    double outer = width.pixels + extra;
+    const ResolvedLength max_w = resolve_length(b.style, kId_max_width, *ctx, fs, std::nullopt);
+    if (max_w.kind == LengthKind::Length) outer = std::min(outer, max_w.pixels + extra);
+    const ResolvedLength min_w = resolve_length(b.style, kId_min_width, *ctx, fs, std::nullopt);
+    if (min_w.kind == LengthKind::Length) outer = std::max(outer, min_w.pixels + extra);
+    return std::max(outer, frame);
+}
+
 // A block-level child's outer max-content contribution: its explicit width
 // when it has one (already resolved onto the box), otherwise its content plus
 // its own frame, bounded by its min-/max-width — plus margins either way.
@@ -1946,8 +1968,9 @@ IntrinsicWidths block_child_contribution_uncached(const BoxTree& tree, BoxId c,
                                 width_raw.find('%') == std::string_view::npos;
     IntrinsicWidths w;
     if (explicit_width) {
-        if constexpr (Minimum) w.minimum = b.width;
-        if constexpr (Maximum) w.maximum = b.width;
+        const double outer = specified_flex_item_width(tree, b, ctx, b.width);
+        if constexpr (Minimum) w.minimum = outer;
+        if constexpr (Maximum) w.maximum = outer;
     } else {
         const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
         w = intrinsic_widths<Minimum, Maximum>(tree, c, ctx);

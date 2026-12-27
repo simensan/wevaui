@@ -50,6 +50,7 @@
     X(test_abi_incremental_block_margins) \
     X(test_abi_hidden_subtree_restyle) \
     X(test_abi_incremental_positioned_subtree) \
+    X(test_abi_incremental_shrunk_item_contribution) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
     X(test_abi_incremental_collapsed_table_borders) \

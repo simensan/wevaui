@@ -3450,3 +3450,50 @@ void test_abi_incremental_positioned_subtree() {
     }
     weva_document_destroy(live);
 }
+
+namespace {
+struct RetainedStep { const char* target; const char* attribute; const char* value; };
+// After every step the live document must equal a fresh one given the same
+// state up front: the draws and the bounds of every element.
+void check_steps_match_fresh(const char* name, const char* html, const char* css,
+                             const std::vector<RetainedStep>& steps) {
+    const auto c = config();
+    const auto live = weva_document_create(&c);
+    weva_document_add_css(live, css, std::strlen(css));
+    weva_document_load_html(live, html, std::strlen(html));
+    CHECK(weva_document_update(live, 0) == WEVA_OK);
+    for (size_t n = 0; n < steps.size(); ++n) {
+        CHECK(weva_element_set_attribute(live, weva_document_query(live, steps[n].target),
+                                         steps[n].attribute, steps[n].value) == WEVA_OK);
+        CHECK(weva_document_update(live, 0) == WEVA_OK);
+        const Frame expected = build(html, css, [&](weva_document_t fresh) {
+            for (size_t i = 0; i <= n; ++i)
+                weva_element_set_attribute(fresh, weva_document_query(fresh, steps[i].target),
+                                           steps[i].attribute, steps[i].value);
+        });
+        const Frame actual = capture(live);
+        if (actual != expected)
+            std::printf("%s step %zu: %s\n", name, n, actual.diff(expected).c_str());
+        CHECK(actual == expected);
+    }
+    weva_document_destroy(live);
+}
+} // namespace
+
+// An item that a short line shrank keeps the width its style asks for as its
+// contribution. The size the line settled on hid the growth of a neighbour, so
+// the pill around them kept the old width.
+void test_abi_incremental_shrunk_item_contribution() {
+    check_steps_match_fresh("shrunk item",
+        "<div id=bar><div id=centre><div id=pill><span id=a></span><span id=b></span>"
+        "<span id=c></span></div><p>line below</p></div></div><section>rest of the page</section>"
+        "<section>rest of the page</section><section>rest of the page</section>",
+        "body{margin:0}#bar{display:flex;justify-content:space-between;background:#123}"
+        "#centre{display:flex;flex-direction:column;align-items:center}"
+        "#pill{display:flex;gap:8px;padding:6px 14px;border:1px solid #fff;background:#345}"
+        "#pill span{width:40px;height:10px;background:#fff}p{margin:0;font-size:6px}",
+        {{"#a", "style", "padding-left:11px"}, {"#a", "style", "width:67px"},
+         {"#a", "style", "padding-left:3px"}, {"#b", "style", "width:90px;padding-right:9px"},
+         {"#b", "style", ""}, {"#c", "style", "min-width:55px"}, {"#c", "style", "max-width:12px"},
+         {"#c", "style", "flex-grow:1"}, {"#a", "style", ""}});
+}
