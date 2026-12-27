@@ -366,3 +366,36 @@ void test_text_shadows_follow_the_font() {
     p.render();
     CHECK(p.near(90, 10, 255, 0, 0) && p.near(110, 10, 255, 255, 255) && p.near(130, 10, 255, 0, 0));
 }
+
+// What a clip cuts away is neither seen nor clicked, turned boxes included.
+void test_clips_agree_between_paint_and_hits() {
+    const Page p("<style>section{position:absolute;width:100px;height:100px;background:#f00}"
+                 "section p{margin:0;position:absolute;background:#00f}"
+                 "#back{position:absolute;left:0;top:0;width:400px;height:300px;background:#0f0}</style><div id=back></div>"
+                 "<section id=hex style='left:0;top:0;clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%)'></section>"
+                 "<section id=none style='left:100px;top:0;clip-path:circle(0)'>"
+                 "<p id=in style='position:fixed;left:110px;top:10px;width:20px;height:20px'></p></section>"
+                 "<section id=half style='left:200px;top:0;clip-path:inset(0 50% 0 0)'>"
+                 "<p id=out style='left:20px;top:0;width:150px;height:50px'></p></section>"
+                 "<section id=bad style='left:300px;top:0;clip-path:circle(-5px)'></section>"
+                 "<section id=turned style='left:20px;top:120px;transform:rotate(45deg);clip-path:ellipse(50% 20%)'></section>"
+                 "<section id=box style='left:170px;top:130px;transform:rotate(45deg);overflow:hidden'>"
+                 "<p id=big style='left:-50px;top:-50px;width:200px;height:200px'></p></section>"
+                 "<section id=skew style='left:300px;top:200px;height:50px;width:60px;transform:skewX(45deg);overflow:hidden'>"
+                 "<p id=wide style='left:-50px;top:-50px;width:200px;height:200px'></p></section>");
+    const struct { int x, y; const char* id; } points[] = {
+        {5, 5, "back"}, {50, 50, "hex"}, {10, 50, "hex"}, {95, 95, "back"}, {150, 50, "back"}, {115, 15, "back"},
+        {225, 60, "half"}, {225, 20, "out"}, {260, 20, "back"}, {330, 10, "bad"}, {305, 5, "bad"}, {70, 170, "turned"},
+        {40, 140, "turned"}, {95, 145, "back"}, {100, 200, "turned"}, {155, 115, "back"}, {220, 180, "big"},
+        {180, 140, "back"}, {285, 245, "back"}, {170, 240, "back"}, {155, 180, "big"}, {285, 180, "big"},
+        {300, 205, "wide"}, {330, 225, "wide"}, {350, 245, "wide"}, {370, 205, "back"}, {300, 245, "back"},
+    };
+    for (const auto& point : points) {
+        const std::string id = point.id;
+        const weva_element_t hit = weva_document_element_at(p.doc, point.x + 0.5, point.y + 0.5);
+        if (hit != weva_document_query(p.doc, ("#" + id).c_str())) std::printf("     %d,%d should hit %s\n", point.x, point.y, point.id);
+        CHECK(hit == weva_document_query(p.doc, ("#" + id).c_str()));
+        const bool blue = id == "out" || id == "big" || id == "wide";
+        CHECK(id == "back" ? p.near(point.x, point.y, 0, 255, 0) : p.near(point.x, point.y, blue ? 0 : 255, 0, blue ? 255 : 0));
+    }
+}

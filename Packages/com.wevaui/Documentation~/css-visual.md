@@ -76,7 +76,8 @@ including fractional border widths.
   isolated surface. The Unity host supports these nested roots; consult the
   Godot host guide for its renderer-specific dependency limits.
 - `clip-path`: `inset()`, `circle()`, `ellipse()`, and `polygon()` clip the
-  element and its descendants through core geometry. `xywh()`, `path()`,
+  element and its descendants through core geometry, and what is cut away takes
+  no pointer events. An empty shape hides the element. `xywh()`, `path()`,
   `shape()`, and SVG references are not implemented. Polygon fill-rule keywords
   are not distinguished, and rounded inset parsing supports only simple forms.
 - `mask-image`: gradient and decoded URL layers can mask the background

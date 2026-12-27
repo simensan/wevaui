@@ -4290,9 +4290,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const double px1 = x + b.width - b.border_right, py1 = y + b.height - b.border_bottom;
         double cx0 = px0, cy0 = py0, cx1 = px1, cy1 = py1;
         if (xf) {
-            // The clip follows the transform as the bounding box of the
-            // transformed padding box: exact for translation and scale, a
-            // superset under rotation.
+            // The scissor follows the transform as the bounding box of the
+            // transformed padding box: exact for translation and scale. A
+            // box turned or skewed off the axes is cut geometrically below.
             const double xs[4] = {px0, px1, px1, px0}, ys[4] = {py0, py0, py1, py1};
             cx0 = cy0 = 1e300;
             cx1 = cy1 = -1e300;
@@ -4313,9 +4313,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         // A rounded scroller clips to its rounded padding box (§11.1.1 with
         // Backgrounds §5.3): the corners are cut geometrically, since the
         // scissor is only the bounding rectangle.
+        const bool slanted = xf && std::fabs(xf->a) + std::fabs(xf->d) > 1e-5 &&
+                             std::fabs(xf->b) + std::fabs(xf->c) > 1e-5;
         const BorderRadii inner =
             inset_radii(clamp_radii_to_rect(radii, b.width, b.height), b.border_top, b.border_right, b.border_bottom, b.border_left);
-        if (!inner.top_left.is_zero() || !inner.top_right.is_zero() ||
+        if (slanted || !inner.top_left.is_zero() || !inner.top_right.is_zero() ||
             !inner.bottom_right.is_zero() || !inner.bottom_left.is_zero()) {
             push_clip(&state, rounded_rect_outline(Rect(px0, py0, px1 - px0, py1 - py0), inner), id, b.element);
         }
@@ -4532,6 +4534,11 @@ LinearColor resolve_color(const ComputedStyle* style, std::string_view property)
 bool resolve_transform(const ComputedStyle* style, const LayoutContext& ctx,
                        double font_size, double width, double height, Transform2D* out) {
     return parse_transform(style, ctx, font_size, width, height, out);
+}
+
+bool resolve_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
+                       const Rect& box, std::vector<ClipPoint>* out) {
+    return parse_clip_path(style, ctx, font_size, box, out);
 }
 
 bool has_transform_property(const ComputedStyle* style) {

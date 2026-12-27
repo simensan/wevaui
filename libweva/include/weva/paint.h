@@ -46,6 +46,11 @@ bool resolve_transform(const ComputedStyle* style, const LayoutContext& ctx,
 // `scale` properties is set to something other than none.
 bool has_transform_property(const ComputedStyle* style);
 
+// The polygon `clip-path` leaves of a box whose border box is `box`. False when
+// it does not clip. Fewer than three points is an empty shape: all is cut away.
+bool resolve_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
+                       const Rect& box, std::vector<ClipPoint>* out);
+
 // Paints `root` and its subtree. Boxes are walked in tree order, which is
 // document order — stacking contexts and z-index ordering are a later slice, so
 // a positive z-index does not yet lift a box above a later sibling.

@@ -80,6 +80,29 @@ bool rounded_box_contains(const BoxTree& tree, BoxId id, const LayoutContext& ct
            corner(br, left + width - br.x_radius, top + height - br.y_radius, x > left + width - br.x_radius && y > top + height - br.y_radius);
 }
 
+bool outside_clip_path(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double bx, double by,
+                       double x, double y) {
+    const Box& b = tree[id];
+    if (!b.style || b.width <= 0 || b.height <= 0 || b.kind == BoxKind::Text || b.kind == BoxKind::Line ||
+        b.kind == BoxKind::AnonymousBlock || b.kind == BoxKind::AnonymousInline) return false;
+    const std::string_view raw = get(b.style, WEVA_PROP("clip-path"));
+    if (raw.empty() || raw == "none") return false;
+    const auto* parent = b.parent == kNoBox ? nullptr : tree[b.parent].style;
+    std::vector<ClipPoint> shape;
+    if (!resolve_clip_path(b.style, ctx, font_size_px(b.style, parent, ctx), Rect(bx, by, b.width, b.height), &shape))
+        return false;
+    // The winding number: how often the outline goes round the point.
+    int winding = 0;
+    for (size_t i = 0; i < shape.size(); ++i) {
+        const ClipPoint& p = shape[i];
+        const ClipPoint& q = shape[(i + 1) % shape.size()];
+        if ((p.y <= y) == (q.y <= y)) continue;
+        const double side = (q.x - p.x) * (y - p.y) - (x - p.x) * (q.y - p.y);
+        if (q.y > p.y ? side > 0 : side < 0) winding += q.y > p.y ? 1 : -1;
+    }
+    return winding == 0;
+}
+
 struct Search {
     const BoxTree& tree;
     const LayoutContext& ctx;
@@ -151,6 +174,9 @@ struct Search {
             if (!unapply(local, &x, &y)) return kNoBox;
             x += bx; y += by;
         }
+        // Nothing below the box gets out of its clip-path, wherever it is
+        // positioned.
+        if (outside_clip_path(tree, id, ctx, bx, by, x, y)) return kNoBox;
         const bool ignore = options.ignore_pointer_events ? false : (b.style ? ignores_pointer(b.style) : blocked);
         const bool clipped_self = overflow && overflow->any_outside;
         if (clipped_self && !subtree_has_overflow_escape(tree, id)) return kNoBox;
