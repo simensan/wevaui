@@ -266,6 +266,12 @@ void test_relative_inline_boxes() {
                 "<b id=b>cccc</b></a> <b id=c>e</b></div>", {{"b", -3, 43, 40, 24}, {"c", 50, 38, 10, 24}});
 }
 
+// An inline box has a fragment on every line that a box inside it reaches.
+void test_nested_inline_boxes_over_lines() {
+    check_boxes("three lines", "<div style='width:60px'>aa <a id=a>bbbb <b id=b>cccc dddd eeee</b></a> <b id=c>f</b></div>",
+                {{"a", 0, 18, 40, 84}, {"b", 0, 38, 40, 64}, {"c", 50, 78, 10, 24}});
+}
+
 // Text cut short by an ellipsis or a line clamp still asks for all its width.
 void test_cut_text_keeps_its_width() {
     const std::string cut = " style='min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>";

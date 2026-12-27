@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <unordered_map>
 
 namespace weva {
 
@@ -1008,8 +1009,11 @@ double layout_inline_items(BoxTree* tree, BoxId container,
     // line keeps the room where it was. Later fragments have no opening item.
     bool has_out_of_flow = false;
     std::map<BoxId, InlineItem::Relative> moved_boxes;
+    std::unordered_map<BoxId, BoxId> inline_parents;
     for (const InlineItem& it : items) {
         has_out_of_flow |= it.is_out_of_flow();
+        if (it.is_inline_start() && it.inline_parent != kNoBox)
+            inline_parents[it.inline_box_start] = it.inline_parent;
         if (it.is_inline_start() && it.relative.moves())
             moved_boxes[it.inline_box_start] = it.relative;
     }
@@ -1312,13 +1316,16 @@ double layout_inline_items(BoxTree* tree, BoxId container,
 
         // CSS 2.1 §9.4.2: each inline box covering this line gets a fragment.
         // Spans are accumulated over the inline ANCESTOR chain, so a nested
-        // `<a><b>x</b></a>` gives both a box. The chain is walked through the
-        // tree because it is still intact here — clear_children runs once, at
-        // the very end, and only detaches the container's direct children.
+        // `<a><b>x</b></a>` gives both a box. The chain comes from the items:
+        // in the tree, a box's fragment on an earlier line has left its parent.
         std::vector<Span>& spans = scratch.spans;
         spans.clear();
         const auto contribute = [&](BoxId from, double x0, double x1, bool content) {
-            for (BoxId b = from; b != kNoBox && b != container; b = (*tree)[b].parent) {
+            const auto outside = [&](BoxId b) {
+                const auto it = inline_parents.find(b);
+                return it == inline_parents.end() ? kNoBox : it->second;
+            };
+            for (BoxId b = from; b != kNoBox; b = outside(b)) {
                 if ((*tree)[b].kind != BoxKind::Inline) break;
                 bool found = false;
                 for (Span& sp : spans) {
@@ -1334,11 +1341,6 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             }
         };
 
-        // Two passes, and the split is load-bearing. `contribute` walks an
-        // item's inline ANCESTORS through the tree, and attaching a fragment
-        // REPARENTS it onto the line box — so doing both in one pass severed
-        // the chain for every fragment after the first, and an outer
-        // `<a><b>x</b></a>` stopped enclosing its inner box.
         for (const Fragment& f : line) {
             // A marker-only line earns no fragment: an inline box covers
             // content on the line, or it covers nothing.

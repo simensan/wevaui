@@ -234,6 +234,7 @@
     X(test_out_of_flow_boxes_in_text) \
     X(test_relative_inline_boxes) \
     X(test_cut_text_keeps_its_width) \
+    X(test_nested_inline_boxes_over_lines) \
     X(test_spaces_collapse_across_inline_boxes) \
     X(test_border_box_floors_at_its_own_frame) \
     X(test_aspect_ratio_height_respects_box_sizing) \
