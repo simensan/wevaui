@@ -33,6 +33,7 @@ void portable_parallel_ranges(int count, int, long long, long long, Fn&& fn) {
 #define ReducedBlur portable_ReducedBlur
 #define blur_flat_rgba portable_blur_flat_rgba
 #define sample_gradient portable_sample_gradient
+#define blend_colors portable_blend_colors
 #define sample_image portable_sample_image
 #define blur_impl portable_blur_impl
 #define blur_planes portable_blur_planes

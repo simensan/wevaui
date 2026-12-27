@@ -299,6 +299,7 @@ int main(int argc, char** argv) {
             continue;
         }
         const weva::GeometryHandle geometry = renderer.compile_geometry(vertices, indices);
+        renderer.set_blend_mode(static_cast<weva::BlendMode>(d.blend_mode));
         renderer.render_geometry(geometry, {0, 0}, texture);
         renderer.release_geometry(geometry);
     }

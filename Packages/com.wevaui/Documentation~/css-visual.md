@@ -18,11 +18,8 @@ and masks.
   `display: inline-block` to run it through the text.
   Other background origin/clip boxes are not implemented beyond the default
   border-box behavior.
-- `background-blend-mode`: `normal`, `multiply`, `screen`, `overlay`,
-  `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`,
-  `difference`, and `exclusion`. Layers blend in sRGB against lower image
+- `background-blend-mode`: every mode. Layers blend in sRGB against lower image
   layers and the element's background color. Short mode lists repeat.
-  `hue`, `saturation`, `color`, and `luminosity` currently fall back to normal.
 - Gradient interpolation uses premultiplied **sRGB**. An `in oklab` or other
   interpolation clause is parsed but does not change the gradient's space.
 - `background-attachment: fixed` positions against the viewport;
@@ -97,8 +94,9 @@ including fractional border widths.
 - Unity's `mix-blend-mode` provides GPU states for multiply, screen, darken and
   lighten; other modes draw normally. Godot uses multiply or additive
   approximations for a few modes. Neither host provides full Chrome blend-mode
-  parity or isolated blend groups. This is separate from background blending,
-  which the shared core rasterizes.
+  parity or isolated blend groups. An element with both a mode and an `opacity`
+  fades draw by draw, so shapes that overlap within it show through each other.
+  This is separate from background blending, which the shared core rasterizes.
 
 ---
 

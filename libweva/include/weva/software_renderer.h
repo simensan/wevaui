@@ -41,6 +41,7 @@ public:
     void set_transform(const Transform2D* transform) override;
     void begin_opacity_group(float opacity) override;
     void end_opacity_group() override;
+    void set_blend_mode(BlendMode mode) override { blend_mode_ = mode; }
 
     void filter_backdrop(const std::vector<Vertex>& vertices,
                          const std::vector<uint32_t>& indices,
@@ -95,6 +96,7 @@ private:
     uint64_t next_id_ = 1;
     std::optional<Recti> scissor_;
     Transform2D transform_;
+    BlendMode blend_mode_ = BlendMode::Normal;
 };
 
 } // namespace weva

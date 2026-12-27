@@ -130,6 +130,8 @@ void apply_background_attachment(std::vector<BackgroundLayer>* layers, const Box
 // CSS Compositing 1 §11 <blend-mode> keywords, in the specification's order;
 // anything else is normal.
 BlendMode blend_mode_from_keyword(std::string_view raw);
+// CSS Compositing 1 §10, B(Cb, Cs) of straight sRGB colours.
+void blend_colors(BlendMode mode, const float backdrop[3], const float source[3], float out[3]);
 
 // The box's `background-image` layers with their position/size/repeat and
 // blend mode, top layer first as in the property, followed by its

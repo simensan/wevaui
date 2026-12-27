@@ -422,6 +422,8 @@
     X(test_c_abi_binding_boolean_attributes) \
     X(test_c_abi_opacity_group_backend_contract) \
     X(test_opacity_groups_only_where_shapes_overlap) \
+    X(test_opacity_and_blend_mode_on_one_element) \
+    X(test_blend_modes_of_whole_colours) \
     X(test_abi_binding_classes) \
     X(test_abi_binding_without_a_source) \
     X(test_abi_template_content_is_inert) \

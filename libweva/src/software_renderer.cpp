@@ -150,7 +150,7 @@ void SoftwareRenderer::set_transform(const Transform2D* transform) {
     transform_ = transform ? *transform : Transform2D::identity();
 }
 
-void SoftwareRenderer::blend(int x, int y, const LinearColor& src) {
+void SoftwareRenderer::blend(int x, int y, const LinearColor& color) {
     if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
     if (scissor_) {
         if (x < scissor_->x || y < scissor_->y || x >= scissor_->x + scissor_->width ||
@@ -171,12 +171,21 @@ void SoftwareRenderer::blend(int x, int y, const LinearColor& src) {
             y >= coverage_rect_.y + coverage_rect_.height) {
             return;
         }
-        (void)src;
         (*coverage_)[static_cast<size_t>(y - coverage_rect_.y) * coverage_rect_.width +
                      (x - coverage_rect_.x)] = 1.0f;
         return;
     }
     LinearColor& dst = pixels_[static_cast<size_t>(y) * width_ + x];
+    LinearColor src = color;
+    if (blend_mode_ != BlendMode::Normal && dst.a > 0) {
+        // CSS Compositing 1 §5.1: mixed with the backdrop where there is one.
+        const float below[3] = {dst.r / dst.a, dst.g / dst.a, dst.b / dst.a}, own[3] = {src.r, src.g, src.b};
+        float mixed[3];
+        blend_colors(blend_mode_, below, own, mixed);
+        src.r += dst.a * (mixed[0] - src.r);
+        src.g += dst.a * (mixed[1] - src.g);
+        src.b += dst.a * (mixed[2] - src.b);
+    }
     // Source-over onto a PREMULTIPLIED destination, in the ENCODED space —
     // `src` arrives encoded and straight-alpha from raster_triangle, and
     // multiplying it by its own alpha here is what premultiplies it. See the

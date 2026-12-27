@@ -3688,12 +3688,6 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // final alpha is zero. Capture an empty subtree so a later opacity change
     // invalidates/repaints it through the normal retained-paint path.
     if (own_opacity <= 0) return;
-    const bool isolated = own_opacity < 1.0;
-    struct OpacityGroupScope {
-        RenderInterface* backend;
-        ~OpacityGroupScope() { if (backend) backend->end_opacity_group(); }
-    } opacity_group{isolated ? paint.backend : nullptr};
-    if (opacity_group.backend) opacity_group.backend->begin_opacity_group(static_cast<float>(own_opacity));
     // `mix-blend-mode`: told to the backend once per box, and again when the
     // box's subtree is done, so a sibling painted after it is back to the
     // parent's mode.
@@ -3702,6 +3696,15 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const BlendMode own = blend_mode_of(get(b.style, WEVA_PROP("mix-blend-mode")));
         if (own != BlendMode::Normal) state.blend = own;
     }
+    // A group's surface starts out empty, so a draw in it has nothing of the
+    // page to mix with. Where a mode is in effect each draw fades by itself.
+    const bool isolated = own_opacity < 1.0 && state.blend == BlendMode::Normal;
+    if (!isolated) state.opacity *= own_opacity;
+    struct OpacityGroupScope {
+        RenderInterface* backend;
+        ~OpacityGroupScope() { if (backend) backend->end_opacity_group(); }
+    } opacity_group{isolated ? paint.backend : nullptr};
+    if (opacity_group.backend) opacity_group.backend->begin_opacity_group(static_cast<float>(own_opacity));
     struct RestoreBlend {
         RenderInterface* backend;
         BlendMode before;

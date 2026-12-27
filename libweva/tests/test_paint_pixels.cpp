@@ -81,6 +81,7 @@ struct Page {
             }
             const Recti scissor{d.scissor_x, d.scissor_y, d.scissor_width, d.scissor_height};
             r.set_scissor(d.has_scissor ? &scissor : nullptr);
+            r.set_blend_mode(static_cast<BlendMode>(d.blend_mode));
             r.render_mesh(std::move(v), std::vector<uint32_t>(d.indices, d.indices + d.index_count), {0, 0},
                           d.texture_id ? ids[d.texture_id] : TextureHandle{});
         }
@@ -678,9 +679,51 @@ void test_opacity_groups_only_where_shapes_overlap() {
         CHECK(page.near(20, 20, 191, 191, 191));
     }
     {   // What reads or mixes with the surface below keeps its group.
-        Page page(css + "<div style='opacity:.5;background:#000;mix-blend-mode:multiply'></div>"
+        Page page(css + "<div style='opacity:.5;left:0'><div style='background:#000;mix-blend-mode:multiply'></div></div>"
                         "<div style='opacity:.5;backdrop-filter:blur(2px);left:100px'></div>");
         CHECK(count(page).groups == 2);
+    }
+}
+
+// An element that fades and blends still mixes with the page: its opacity is
+// that of the result, not a surface of its own to blend in.
+void test_opacity_and_blend_mode_on_one_element() {
+    const Page p("<style>div{position:absolute;width:40px;height:40px;top:0}</style>"
+                 "<div style='left:0;background:#0f0'></div><div style='left:0;background:#00f;mix-blend-mode:multiply;opacity:.5'></div>"
+                 "<div style='left:60px;background:#0f0'></div><div style='left:60px;background:#f00;mix-blend-mode:screen;opacity:.5'></div>"
+                 "<div style='left:120px;background:#8080ff'></div><div style='left:120px;background:#ff8080;mix-blend-mode:difference;opacity:.25'></div>"
+                 "<div style='left:180px;background:#0f0'></div><div style='left:180px;mix-blend-mode:multiply;opacity:.5'>"
+                 "<div style='background:#00f;width:20px'></div><div style='background:#f00;left:20px;width:20px'></div></div>"
+                 "<div style='left:240px;background:#0f0'></div><div style='left:240px;mix-blend-mode:multiply'><div style='background:#00f;opacity:.5'></div></div>");
+    CHECK(p.near(20, 20, 0, 127, 0));
+    CHECK(p.near(80, 20, 127, 255, 0));
+    CHECK(p.near(140, 20, 128, 96, 223));
+    CHECK(p.near(190, 20, 0, 127, 0) && p.near(210, 20, 0, 127, 0));
+    CHECK(p.near(260, 20, 0, 127, 0));
+}
+
+// The modes that take the whole colour, between background layers and between
+// elements. The colours are Chrome's.
+void test_blend_modes_of_whole_colours() {
+    const struct { const char* mode; int r, g, b; bool layers; } chrome[] = {
+        {"hue", 160, 56, 16, true}, {"saturation", 40, 79, 216, true}, {"color", 178, 50, 2, true},
+        {"luminosity", 94, 126, 238, true}, {"soft-light", 95, 66, 162, true}, {"color-burn", 19, 0, 0, true},
+        {"hue", 160, 56, 16, false}, {"saturation", 40, 79, 216, false}, {"color", 178, 50, 2, false},
+        {"luminosity", 94, 126, 238, false}, {"color-dodge", 255, 128, 237, false}};
+    std::string html = "<style>div{position:absolute;width:20px;height:40px;top:0}.l{background:linear-gradient(#e06030,#e06030),#3050c0}"
+                       ".a{background:#3050c0}.b{background:#e06030}</style>";
+    int x = 0;
+    for (const auto& c : chrome) {
+        const std::string left = "left:" + std::to_string(x) + "px", mode = std::string("blend-mode:") + c.mode;
+        html += c.layers ? "<div class=l style='" + left + ";background-" + mode + "'></div>"
+                         : "<div class=a style='" + left + "'></div><div class=b style='" + left + ";mix-" + mode + "'></div>";
+        x += 20;
+    }
+    const Page p(html);
+    x = 10;
+    for (const auto& c : chrome) {
+        CHECK(p.near(x, 20, c.r, c.g, c.b));
+        x += 20;
     }
 }
 

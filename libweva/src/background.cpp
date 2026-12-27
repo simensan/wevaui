@@ -1154,9 +1154,7 @@ void sample_gradient(const Gradient& g, double x, double y, double width, double
 
 namespace {
 
-// CSS Compositing 1 §10.1 separable blend modes, one channel, sRGB values
-// 0..1 as the layers are composited. The non-separable four fall back to
-// normal here; they need the whole colour and are rare on a background.
+// CSS Compositing 1 §10.1: the separable blend modes, one channel.
 float blend_channel(BlendMode mode, float cb, float cs) {
     const auto hard_light = [](float b, float s) {
         return s <= 0.5f ? b * 2 * s : (b + (2 * s - 1) - b * (2 * s - 1));
@@ -1181,6 +1179,24 @@ float blend_channel(BlendMode mode, float cb, float cs) {
     }
 }
 
+// §10.2: the four that need the whole colour.
+using Rgb = std::array<float, 3>;
+float luminosity(const Rgb& c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+float saturation(const Rgb& c) { return std::max({c[0], c[1], c[2]}) - std::min({c[0], c[1], c[2]}); }
+Rgb with_luminosity(Rgb c, float l) {
+    const float d = l - luminosity(c);
+    for (float& v : c) v += d;
+    const float lo = std::min({c[0], c[1], c[2]}), hi = std::max({c[0], c[1], c[2]});
+    if (lo < 0) for (float& v : c) v = l + (v - l) * l / (l - lo);
+    if (hi > 1) for (float& v : c) v = l + (v - l) * (1 - l) / (hi - l);
+    return c;
+}
+Rgb with_saturation(Rgb c, float s) {
+    const float lo = std::min({c[0], c[1], c[2]}), range = saturation(c);
+    for (float& v : c) v = range > 0 ? (v - lo) * s / range : 0;
+    return c;
+}
+
 // CSS Masking 1 §6.4 mask-mode: the coverage a mask sample contributes --
 // its alpha, or its luminance (of the linear-light colour) times its alpha.
 float mask_coverage(const Srgb& s, bool luminance) {
@@ -1193,6 +1209,19 @@ float mask_coverage(const Srgb& s, bool luminance) {
 }
 
 } // namespace
+
+void blend_colors(BlendMode mode, const float backdrop[3], const float source[3], float out[3]) {
+    const Rgb cb{backdrop[0], backdrop[1], backdrop[2]}, cs{source[0], source[1], source[2]};
+    Rgb c;
+    switch (mode) {
+        case BlendMode::Hue: c = with_luminosity(with_saturation(cs, saturation(cb)), luminosity(cb)); break;
+        case BlendMode::Saturation: c = with_luminosity(with_saturation(cb, saturation(cs)), luminosity(cb)); break;
+        case BlendMode::Color: c = with_luminosity(cs, luminosity(cb)); break;
+        case BlendMode::Luminosity: c = with_luminosity(cb, luminosity(cs)); break;
+        default: for (int i = 0; i < 3; ++i) c[i] = blend_channel(mode, cb[i], cs[i]);
+    }
+    for (int i = 0; i < 3; ++i) out[i] = c[i];
+}
 
 // CSS's default image sampling is smooth. Integrate the source footprint when
 // shrinking (a 1024px icon can occupy 27px), and interpolate texel centres when
@@ -1836,10 +1865,13 @@ void rasterize_background(const BackgroundPlan& prepared, std::vector<uint8_t>* 
                             } else {
                                 // CSS Compositing 1 §5.1: the source blended with
                                 // the backdrop where there is one, then source-over.
-                                const float cb_r = a > 0 ? r / a : 0, cb_g = a > 0 ? g / a : 0, cb_b = a > 0 ? b / a : 0;
-                                const float co_r = (1 - a) * s.r + a * blend_channel(t.blend, cb_r, s.r);
-                                const float co_g = (1 - a) * s.g + a * blend_channel(t.blend, cb_g, s.g);
-                                const float co_b = (1 - a) * s.b + a * blend_channel(t.blend, cb_b, s.b);
+                                const float cb[3] = {a > 0 ? r / a : 0, a > 0 ? g / a : 0, a > 0 ? b / a : 0};
+                                const float cs[3] = {s.r, s.g, s.b};
+                                float mixed[3];
+                                blend_colors(t.blend, cb, cs, mixed);
+                                const float co_r = (1 - a) * s.r + a * mixed[0];
+                                const float co_g = (1 - a) * s.g + a * mixed[1];
+                                const float co_b = (1 - a) * s.b + a * mixed[2];
                                 r = co_r * sa + r * (1 - sa);
                                 g = co_g * sa + g * (1 - sa);
                                 b = co_b * sa + b * (1 - sa);
