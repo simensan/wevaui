@@ -402,6 +402,9 @@ void test_hit_test_skips_only_what_cannot_be_hit() {
         {"negative margins and overflow", "#p{width:50px;height:20px;margin:20px}#c{width:120px;height:90px;margin:-10px 0 0 -15px}"
          "#d{position:relative;left:70px;top:-15px;width:30px;height:30px;z-index:3}",
          "<div id=p><div id=c><div id=d></div></div></div><div id=q style='height:60px'>text under it</div>"},
+        {"off with something on inside", "#p{pointer-events:none}#p>*{width:90px;height:20px}#c{pointer-events:auto;margin:3px 0 0 60px}"
+         "#d{position:absolute;pointer-events:auto;left:120px;top:120px}",
+         "<div id=p>loose text<div>off<div id=c>on</div></div><table><tr><td>off</table><div id=d></div></div>"},
         {"positioned cells", "td{padding:4px}#c{position:relative;left:80px;top:30px}#d{position:absolute;left:-20px;top:10px;width:60px;height:20px}",
          "<table><tr><td>a<td id=c>b<div id=d></div></table>"},
     };

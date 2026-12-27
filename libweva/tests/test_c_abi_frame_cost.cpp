@@ -5,6 +5,7 @@
 #include "frame_compare.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 
 namespace {
@@ -245,4 +246,59 @@ void test_abi_several_writes_restyle_only_their_elements() {
         weva_element_set_style(d, weva_document_query(d, "#side"), "opacity", "0.5");
         weva_element_set_attribute(d, weva_document_query(d, "#side s"), "style", "display:block;height:3px;background:red");
     }, false);
+}
+
+// The pointer search skips a branch in which everything ignores the pointer.
+// `pointer-events` inherits and only repaints, so whoever changes it, and
+// however, the answer has to follow in the same frame.
+void test_abi_pointer_events_change_is_felt_at_once() {
+    const std::string html = "<div id=hud><p id=panel><b id=slot></b></p><button id=button></button></div>";
+    const std::string css = "html,body{margin:0}#hud,.off{pointer-events:none}.on{pointer-events:auto}"
+        "#panel{margin:0;width:100px;height:40px}#slot{display:block;width:20px;height:20px}"
+        "#button{display:block;width:50px;height:20px}@keyframes wake{from,to{pointer-events:auto}}"
+        ".waking{animation:wake 1s 1}.later{transition:pointer-events 1s allow-discrete;pointer-events:auto}";
+    const auto c = config();
+    weva_document_t d = weva_document_create(&c);
+    weva_document_add_css(d, css.data(), css.size());
+    weva_document_load_html(d, html.data(), html.size());
+    const auto id = [&](const char* target) { return weva_document_query(d, target); };
+    // What lies under the slot and under the button, after `dt` seconds.
+    const auto expect = [&](const char* name, double dt, const char* slot, const char* button) {
+        CHECK(weva_document_update(d, dt) == WEVA_OK);
+        const auto at = [&](double x, double y, const char* want) {
+            const weva_element_t got = weva_document_element_at(d, x, y);
+            const bool same = *want ? got == id(want) : got != id("#slot") && got != id("#panel") && got != id("#button");
+            if (!same) std::printf("%s: element %u at %g,%g instead of '%s'\n", name, got, x, y, want);
+            CHECK(same);
+        };
+        at(5, 5, slot);
+        at(5, 45, button);
+    };
+    const auto put = [&](const char* target, const char* value) {
+        weva_element_set_attribute(d, id(target), "class", value);
+    };
+    expect("all off", 0, "", "");
+    put("#button", "on");
+    expect("the button on", 0, "", "#button");
+    weva_element_set_style(d, id("#panel"), "pointer-events", "auto");
+    expect("the panel on, its slot inherits", 0, "#slot", "#button");
+    put("#slot", "off");
+    expect("the slot off", 0, "#panel", "#button");
+    weva_element_set_style(d, id("#panel"), "pointer-events", "");
+    put("#slot", "");
+    expect("the panel off again", 0, "", "#button");
+    put("#hud", "on");
+    weva_element_set_style(d, id("#hud"), "pointer-events", "auto");
+    expect("the whole HUD on", 0, "#slot", "#button");
+    weva_element_set_style(d, id("#hud"), "pointer-events", "");
+    put("#hud", "");
+    expect("the whole HUD off", 0, "", "#button");
+    put("#panel", "waking");
+    expect("an animation turns it on", 0.1, "#slot", "#button");
+    expect("and it ends", 2, "", "#button");
+    // New boxes in a branch that was all off.
+    const char* more = "<b id=slot class=on></b>";
+    weva_element_set_html(d, id("#panel"), more, std::strlen(more));
+    expect("a new slot that is on", 0, "#slot", "#button");
+    weva_document_destroy(d);
 }

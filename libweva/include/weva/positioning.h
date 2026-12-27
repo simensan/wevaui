@@ -212,5 +212,8 @@ void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx
 // Re-union one box after its style or children changed, using the children's
 // caches. Returns whether anything a parent reads came out different.
 bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx);
+// Box::takes_pointer again for the whole subtree: `pointer-events` inherits, so
+// one style can change the answer for boxes whose own style is untouched.
+void update_pointer_targets(BoxTree* tree, BoxId root);
 
 } // namespace weva

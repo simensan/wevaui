@@ -49,6 +49,7 @@ const int kId_height = CssPropertyRegistry::instance().id_of("height");
 const int kId_contain = CssPropertyRegistry::instance().id_of("contain");
 const int kId_filter = CssPropertyRegistry::instance().id_of("filter");
 const int kId_margin = CssPropertyRegistry::instance().id_of("margin");
+const int kId_pointer_events = CssPropertyRegistry::instance().id_of("pointer-events");
 const int kId_outline_width = CssPropertyRegistry::instance().id_of("outline-width");
 const int kId_outline_offset = CssPropertyRegistry::instance().id_of("outline-offset");
 const int kId_outline_style = CssPropertyRegistry::instance().id_of("outline-style");
@@ -704,6 +705,20 @@ double decoration_reach(const ComputedStyle* style, const LayoutContext& ctx) {
     return reach;
 }
 
+static bool takes_pointer_itself(const Box& b) {
+    return b.style && b.style->get(kId_pointer_events) != "none";
+}
+
+void update_pointer_targets(BoxTree* tree, BoxId root) {
+    if (!tree || !tree->valid(root)) return;
+    bool any = takes_pointer_itself((*tree)[root]);
+    for (BoxId c : tree->children(root)) {
+        update_pointer_targets(tree, c);
+        any |= (*tree)[c].takes_pointer;
+    }
+    (*tree)[root].takes_pointer = any;
+}
+
 void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     if (!tree || !tree->valid(root)) return;
     for (BoxId c : tree->children(root)) compute_visual_overflow(tree, c, ctx);
@@ -722,11 +737,12 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     const double slack = decoration_reach(b.style, ctx);
     const bool clips = clips_overflow(b);
     const auto kept = [&b] {
-        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.vis_bounds_hits, b.subtree_known,
+        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.vis_bounds_hits, b.takes_pointer, b.subtree_known,
                                b.absolute_leaves, b.fixed_leaves, b.clip_escaped, b.has_sticky, b.reach_x, b.reach_y);
     };
     const auto before = kept();
     bool children_bounded = true;
+    b.takes_pointer = takes_pointer_itself(b);
     b.subtree_known = true;
     b.absolute_leaves = b.fixed_leaves = b.clip_escaped = false;
     b.has_sticky = b.position == PositionType::Sticky || b.sticky_offset_x != 0 || b.sticky_offset_y != 0;
@@ -737,6 +753,7 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
         b.fixed_leaves |= cb.fixed_leaves;
         b.clip_escaped |= cb.clip_escaped;
         children_bounded &= cb.vis_bounds_hits;
+        b.takes_pointer |= cb.takes_pointer;
         b.has_sticky |= cb.has_sticky;
         // The sums reach_of makes, one level at a time.
         if (cb.position != PositionType::Fixed) {

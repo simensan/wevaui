@@ -897,6 +897,15 @@ struct StyleMap : StyleProvider {
     // style diff cannot reach layout or paint. The ancestor's own display
     // change is noted as usual when it happens, and rebuilds the subtree then.
     bool inert_subtree = false;
+    // `pointer-events` changed on some element since the boxes were last asked.
+    bool pointer_events_changed = false;
+    // One property of `style` goes from one value to another.
+    void note_property(const ComputedStyle* style, int id, std::string_view before, std::string_view after,
+                       bool box_edges_only = false) {
+        static const int pointer_events = CssPropertyRegistry::instance().id_of("pointer-events");
+        if (id == pointer_events) pointer_events_changed = true;
+        note_change(style, value_invalidation(id, before, after), box_edges_only);
+    }
     void note_change(const ComputedStyle* style, Invalidation kind, bool box_edges_only = false) {
         if (inert_subtree) return;
         pending = worst(pending, kind);
@@ -1000,9 +1009,8 @@ struct StyleMap : StyleProvider {
         auto it = animation_saved.find(&e);
         if (it == animation_saved.end()) return;
         for (const auto& kv : it->second) {
-            const Invalidation kind = value_invalidation(kv.first, live->get(kv.first), kv.second);
+            note_property(live, kv.first, live->get(kv.first), kv.second);
             live->set(kv.first, kv.second);
-            note_change(live, kind);
         }
         animation_saved.erase(it);
     }
@@ -1205,12 +1213,11 @@ struct StyleMap : StyleProvider {
             auto& result = it->second;
             if (result.active) {
                 if (saved.find(id) == saved.end()) saved[id] = std::string(live->get(id));
-                const Invalidation kind = value_invalidation(id, live->get(id), result.pending);
-                live->set(id, result.pending);
                 if (result.shown != result.pending) {
+                    note_property(live, id, live->get(id), result.pending);
                     result.shown = result.pending;
-                    note_change(live, kind);
                 }
+                live->set(id, result.pending);
                 ++it;
             } else {
                 // Restore only properties no remaining effect supplies. Cascade
@@ -1221,7 +1228,7 @@ struct StyleMap : StyleProvider {
                     saved.erase(base);
                 }
                 if (result.shown != live->get(id)) {
-                    note_change(live, value_invalidation(id, result.shown, live->get(id)));
+                    note_property(live, id, result.shown, live->get(id));
                 }
                 it = composed.erase(it);
             }
@@ -1336,10 +1343,8 @@ struct StyleMap : StyleProvider {
             if (!animation_displayed(*kv.first)) {
                 for (const RunningTransition& transition : list) {
                     if (live->get(transition.property_id) != transition.to) {
-                        const Invalidation kind = value_invalidation(
-                            transition.property_id, live->get(transition.property_id), transition.to);
+                        note_property(live, transition.property_id, live->get(transition.property_id), transition.to);
                         live->set(transition.property_id, transition.to);
-                        note_change(live, kind);
                     }
                 }
                 list.clear();
@@ -1358,10 +1363,8 @@ struct StyleMap : StyleProvider {
                 // Delays and stepped timing can hold an unchanged value for
                 // many frames. Advance the clock without invalidating output.
                 if (live->get(list[i].property_id) != now) {
-                    const Invalidation kind =
-                        value_invalidation(list[i].property_id, live->get(list[i].property_id), now);
+                    note_property(live, list[i].property_id, live->get(list[i].property_id), now);
                     live->set(list[i].property_id, now);
-                    note_change(live, kind);
                 }
                 if (finished) list.erase(list.begin() + static_cast<long>(i));
                 else ++i;
@@ -1628,7 +1631,7 @@ struct StyleMap : StyleProvider {
             return;
         }
         for (const int id : changed) {
-            note_change(live, transform_aware_invalidation(id, *fresh, *live), only_box_edges);
+            note_property(live, id, fresh->get(id), live->get(id), only_box_edges);
             if (pending == Invalidation::Boxes) return;
         }
     }
@@ -1645,10 +1648,6 @@ struct StyleMap : StyleProvider {
     // the whole document each frame, and a card's entry keyframes on `scale`
     // and `translate` relaid it every frame of the animation. Every path that
     // writes a value -- cascade, keyframes, transitions, restores -- asks here.
-    static Invalidation transform_aware_invalidation(int id, const ComputedStyle& before,
-                                                     const ComputedStyle& after) {
-        return value_invalidation(id, before.get(id), after.get(id));
-    }
     static Invalidation value_invalidation(int id, std::string_view before, std::string_view after) {
         static const int transform_id = CssPropertyRegistry::instance().id_of("transform");
         static const int translate_id = CssPropertyRegistry::instance().id_of("translate");
@@ -5617,6 +5616,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
             for (BoxId p = id; p != kNoBox && update_visual_overflow(&doc->tree, p, doc->ctx);) p = doc->tree[p].parent;
         }
     }
+    if (doc->styles.pointer_events_changed) update_pointer_targets(&doc->tree, doc->root);
+    doc->styles.pointer_events_changed = false;
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,
                                doc->incremental_layout, subtree_layout);
     if (!publish_paint) {

@@ -182,6 +182,8 @@ struct Box {
     // at: nothing in it moves after layout (a transform, a sticky offset) or
     // is placed past a box that clips it. False until the pass has run.
     bool vis_bounds_hits = false;
+    // Whether a styled box here or below is not `pointer-events: none`.
+    bool takes_pointer = true;
     // Filled by the same pass, so that scrolling and culling ask one box
     // instead of walking everything under it. Unset until that pass has run.
     bool subtree_known = false;

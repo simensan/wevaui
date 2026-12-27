@@ -512,6 +512,7 @@
     X(test_abi_many_labels_change_at_once) \
     X(test_abi_new_letter_keeps_the_rest) \
     X(test_abi_several_writes_restyle_only_their_elements) \
+    X(test_abi_pointer_events_change_is_felt_at_once) \
     X(test_abi_key_repeat_edits_a_textarea) \
     X(test_abi_key_repeat_keeps_other_changes) \
     X(test_abi_key_repeat_stops_when_focus_moves) \

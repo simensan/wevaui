@@ -151,6 +151,9 @@ struct Search {
                 std::shared_ptr<const Overflow> overflow = {}, bool own_only = false,
                 std::vector<Positioned>* table_negative = nullptr) const {
         const Box& b = tree[id];
+        // Nothing here can be hit. A box without a style does as its parent.
+        if (!b.takes_pointer && (b.style || blocked) && !options.ignore_pointer_events && !options.exhaustive)
+            return kNoBox;
         // Outside everything the subtree covers. A scrolled or clipping
         // ancestor can place a positioned descendant elsewhere, so such a
         // branch is walked.
