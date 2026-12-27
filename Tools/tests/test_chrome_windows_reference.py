@@ -17,7 +17,7 @@ class WindowsReferenceTests(unittest.TestCase):
     def args(self, **overrides):
         fields = dict(windows_python='/mnt/c/Python/python.exe', chrome='C:/Chrome/chrome.exe',
                       out='/mnt/c/repo with spaces/results', known_failing='/mnt/c/repo/known.txt',
-                      only=None)
+                      only=None, jobs=3, strict=False)
         fields.update(overrides)
         return argparse.Namespace(**fields)
 
@@ -42,7 +42,7 @@ class WindowsReferenceTests(unittest.TestCase):
                 command = run.call_args.args[0]
                 self.assertEqual(command, ['/mnt/c/Python/python.exe', 'C:/shared/run_chrome_checks.py',
                                           '--chrome', 'C:/Chrome/chrome.exe', '--out', 'C:/shared/results',
-                                          '--known-failing', 'C:/shared/known.txt' if known else '', '--only', 'number_editing'])
+                                          '--known-failing', 'C:/shared/known.txt' if known else '', '--only', 'number_editing', '--jobs', '3'])
                 self.assertNotIn('shell', run.call_args.kwargs)
 
     def test_no_browser_or_non_wsl_cannot_fall_back_to_a_different_reference(self):

@@ -12,10 +12,13 @@ Both check.sh and CI invoke this runner. It runs every matching script and
 turns the results into one exit code:
 
   * Scripts that exit nonzero on a mismatch are gates here.
-  * Some .cjs only print what Chrome did. They are evidence, not verdicts; a
-    human read them into a C++ test once. Here they must at least run to
-    completion, and their output is kept as a receipt so a Chrome upgrade that
-    changes an answer is visible.
+  * Some .cjs only print what Chrome did; a human read them into a C++ test
+    once. What every script records is therefore compared with the fingerprint
+    in chrome-answers.json, and a script whose answer is no longer the recorded
+    one is listed as CHANGED: look at its receipt, and at the C++ test it backs.
+    --strict makes that a failure. --record writes the fingerprints.
+  * Scripts run side by side. One that fails there is run again on its own, and
+    that run counts: a few drive timers a busy machine disturbs.
 
     python Tools/oracle/run_chrome_checks.py [--only NAME] [--out DIR]
 
@@ -39,9 +42,13 @@ on Windows and propagates its exit code; it never substitutes saved receipts.
 WEVA_CHROME_NO_SANDBOX=1) applies to both the CJS and Python checks.
 """
 import argparse
+import concurrent.futures
 import glob
+import hashlib
+import json
 import ntpath
 import os
+import re
 import subprocess
 import sys
 import time
@@ -111,6 +118,27 @@ def read_known(path):
     return known
 
 
+def fingerprint(out_dir, name):
+    """A hash of what the script recorded, without the browser's version and
+    the receipt's own location. None when it recorded nothing."""
+    stem = name.rsplit(".", 1)[0]
+    receipts = sorted(glob.glob(os.path.join(out_dir, stem + ".json*"))
+                      + glob.glob(os.path.join(out_dir, stem + ".json", "**", "*.json"), recursive=True))
+    texts = []
+    for path in receipts:
+        if path.endswith(".json") and os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                texts.append(f.read())
+    if not texts:
+        with open(os.path.join(out_dir, name + ".log"), encoding="utf-8") as f:
+            texts.append(f.read().split("\n--- stderr ---\n")[0])
+    text = "\n".join(texts)
+    for spelling in (out_dir, out_dir.replace("\\", "\\\\"), out_dir.replace("\\", "/")):
+        text = text.replace(spelling, "")
+    text = re.sub(r"(Headless)?Chrome/[\d.]+", "Chrome", text).replace("\r\n", "\n").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] if text else None
+
+
 def windows_path(path):
     """Translate one filesystem argument through WSL, without a shell."""
     if ntpath.splitdrive(path)[0]:
@@ -135,6 +163,9 @@ def run_windows_reference(args):
                '--known-failing', windows_path(args.known_failing) if args.known_failing else '']
     if args.only:
         command += ['--only', args.only]
+    command += ['--jobs', str(args.jobs)]
+    if args.strict:
+        command += ['--strict']
     # The Windows child makes its own sandbox choice; Linux root's environment
     # flag does not require disabling the sandbox on the Windows reference.
     print('Running fresh Windows Chrome reference from WSL', flush=True)
@@ -148,9 +179,15 @@ def main():
                     help="directory for per-script output receipts")
     ap.add_argument("--known-failing", default=os.path.join(HERE, "known-gaps", "chrome-checks.txt"),
                     help="`script-name: reason` lines allowed to fail")
+    ap.add_argument("--jobs", type=int, default=min(6, max(1, (os.cpu_count() or 2) // 2)),
+                    help="scripts to run side by side (default: half the cores, at most 6)")
     ap.add_argument("--no-sandbox", action="store_true",
                     default=os.environ.get('WEVA_CHROME_NO_SANDBOX') == '1',
                     help="disable the Chrome sandbox for isolated CI/root environments")
+    ap.add_argument("--answers", default=os.path.join(HERE, "chrome-answers.json"),
+                    help="fingerprints of what each script recorded")
+    ap.add_argument("--record", action="store_true", help="write the fingerprints of this run")
+    ap.add_argument("--strict", action="store_true", help="fail when a recorded answer changed")
     ap.add_argument('--chrome', help='Explicit Chrome executable (overrides WEVA_CHROME)')
     ap.add_argument('--windows-python',
                     help='WSL path to Windows python.exe; runs the pinned Windows reference')
@@ -182,14 +219,26 @@ def main():
         child_env['WEVA_CHROME'] = chrome
     if a.no_sandbox:
         child_env['WEVA_CHROME_NO_SANDBOX'] = '1'
-    failed, excused, passed = [], [], 0
-    for path in scripts:
-        name = os.path.basename(path)
-        cmd = argv_for(path, chrome, a.out, a.no_sandbox)
+    failed, excused, passed, changed, answers = [], [], 0, [], {}
+    recorded = {}
+    if os.path.exists(a.answers):
+        with open(a.answers, encoding="utf-8") as f:
+            recorded = json.load(f)
+
+    def run(path):
         t0 = time.time()
-        r = subprocess.run(cmd, cwd=a.out, env=child_env, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-        dt = time.time() - t0
+        r = subprocess.run(argv_for(path, chrome, a.out, a.no_sandbox), cwd=a.out, env=child_env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return r, time.time() - t0
+
+    # Each script starts its own Chrome with its own profile, so they do not
+    # share anything but the machine. Results print in script order.
+    with concurrent.futures.ThreadPoolExecutor(max(1, a.jobs)) as pool:
+        results = list(pool.map(run, scripts))
+    for path, (r, dt) in zip(scripts, results):
+        name = os.path.basename(path)
+        if r.returncode != 0 and a.jobs > 1:
+            r, dt = run(path)
         with open(os.path.join(a.out, name + ".log"), "w", encoding="utf-8", newline="\n") as f:
             f.write(r.stdout)
             if r.stderr:
@@ -197,7 +246,11 @@ def main():
         last = (r.stdout.strip().splitlines() or [""])[-1][:100]
         if r.returncode == 0:
             passed += 1
-            print("ok    %-46s %5.1fs  %s" % (name, dt, last))
+            answers[name] = fingerprint(a.out, name)
+            same = recorded.get(name) == answers[name]
+            if not same:
+                changed.append(name)
+            print("%s %-46s %5.1fs  %s" % ("ok   " if same else "CHANGED", name, dt, last))
         elif name in known:
             excused.append(name)
             print("known %-46s %5.1fs  exit %d  %s" % (name, dt, r.returncode, known[name][:70]))
@@ -214,7 +267,15 @@ def main():
              os.path.relpath(a.out, ROOT)))
     for name in failed:
         print("FAIL", name)
-    return 1 if failed else 0
+    if a.record:
+        recorded.update(answers)
+        with open(a.answers, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(dict(sorted(recorded.items())), f, indent=2)
+            f.write("\n")
+        print("recorded %d answers" % len(answers))
+    elif changed:
+        print("%d recorded answers changed: %s" % (len(changed), ", ".join(changed)))
+    return 1 if failed or (a.strict and changed and not a.record) else 0
 
 
 if __name__ == "__main__":

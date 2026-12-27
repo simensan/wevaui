@@ -52,7 +52,11 @@ const assert = require('node:assert/strict');
             for (const action of ['blur', 'disable']) {
                 await reset(); await preview('日本'); await events();
                 if (action === 'blur') await page.focus('#other');
-                else await page.$eval('#field', f => { f.disabled = true; });
+                else await page.$eval('#field', f => new Promise(done => {
+                    // Chrome takes the focus off a disabled field when it next renders.
+                    f.disabled = true;
+                    requestAnimationFrame(() => requestAnimationFrame(done));
+                }));
                 check(await value(), 'a日本d');
                 check(await events(), [['compositionend', '日本'], ['change', null]]);
             }

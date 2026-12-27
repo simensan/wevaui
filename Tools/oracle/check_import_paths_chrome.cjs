@@ -47,7 +47,7 @@ const sheets = {
         await page.goto(`http://127.0.0.1:${server.address().port}/ui/index.html`, {waitUntil: 'networkidle0'});
         const widths = await page.evaluate(ids => ids.map(id => document.getElementById(id).getBoundingClientRect().width), ids);
         const expected = [101, 102, 103, 104, 105, 106, 107, 109];
-        fs.writeFileSync(process.argv[2], JSON.stringify({browser: await browser.version(), widths, expected, requests}, null, 2));
+        fs.writeFileSync(process.argv[2], JSON.stringify({browser: await browser.version(), widths, expected, requests: [...requests].sort()}, null, 2));
         assert.deepEqual(widths, expected);
         assert.deepEqual([...requests].sort(), Object.keys(sheets).sort());
         console.log('8 imported stylesheet paths and anonymous-layer priority passed');

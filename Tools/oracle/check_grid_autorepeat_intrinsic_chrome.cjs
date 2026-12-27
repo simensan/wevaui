@@ -3,8 +3,10 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {launch}=require('./chrome_test_browser.cjs');
 (async()=>{
-    const [receipt,dump]=process.argv.slice(2);
-    if(!receipt||!dump||fs.existsSync(receipt)) throw new Error('Expected new receipt path and weva_dump executable');
+    // weva_dump (argv[3] or WEVA_DUMP) is compared with Chrome where one is
+    // given; without it this records what Chrome does.
+    const [receipt,dump=process.env.WEVA_DUMP]=process.argv.slice(2);
+    if(!receipt) throw new Error('Expected a receipt path');
     const output=receipt.replace(/\.json$/,'')+'-cases';fs.mkdirSync(output,{recursive:true});
     const browser=await launch({headless:true});const rows=[];
     try{
@@ -16,6 +18,7 @@ const {launch}=require('./chrome_test_browser.cjs');
             const stem=path.join(output,name);fs.writeFileSync(stem+'.html',html);fs.writeFileSync(stem+'.css',css);
             await page.setViewport({width,height:600,deviceScaleFactor:1});await page.setContent(`<style>${css}</style>${html}`);
             const reference=await page.evaluate(()=>['outer','list','cards','details'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return{id,x:r.x,y:r.y,w:r.width,h:r.height};}));
+            if(!dump){rows.push({name,reference,passed:true,maxError:0});continue;}
             const result=spawnSync(dump,[stem+'.html',String(width),'600',stem+'.json',stem+'.css'],{encoding:'utf8'});
             if(result.status!==0) throw new Error(result.stderr||result.stdout);
             const actual=JSON.parse(fs.readFileSync(stem+'.json','utf8')).elements.filter(e=>e.id);
@@ -23,7 +26,7 @@ const {launch}=require('./chrome_test_browser.cjs');
             rows.push({name,reference,actual,maxError,passed:maxError<=1});
         }
         fs.writeFileSync(receipt,JSON.stringify({browser:await browser.version(),rows},null,2));
-        console.log(`${rows.filter(r=>r.passed).length}/${rows.length} passed; maximum error ${Math.max(...rows.map(r=>r.maxError))}px`);
+        console.log(`${dump?'':'Chrome only: '}${rows.filter(r=>r.passed).length}/${rows.length} passed; maximum error ${Math.max(...rows.map(r=>r.maxError))}px`);
         if(rows.some(r=>!r.passed))process.exitCode=1;
     }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

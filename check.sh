@@ -230,11 +230,14 @@ if [ -n "${WEVA_NO_CHROME:-}" ]; then
 elif command -v node > /dev/null && command -v python3 > /dev/null; then
     # A Windows-mounted output also lets WSL launch the canonical Windows
     # reference. Keep receipts in the checkout instead of ephemeral /tmp.
-    if ! python3 "$ROOT/Tools/oracle/run_chrome_checks.py" \
+    # A Windows browser cannot start this system's weva_dump.
+    if ! WEVA_DUMP=$([ -n "${WEVA_CHROME_WINDOWS:-}" ] || echo "$GCC/Tools/weva_dump/weva_dump") \
+            python3 "$ROOT/Tools/oracle/run_chrome_checks.py" \
             --out "${WEVA_CHROME_CHECKS_OUT:-$ROOT/.utmp/chrome-checks}" "${chrome_check_args[@]}" \
             > $LOGS/chrome-checks.log 2>&1; then
         fail "chrome behaviour checks; see $LOGS/chrome-checks.log"
     fi
+    grep -E "scripts:|recorded answers changed" $LOGS/chrome-checks.log
 else
     fail "chrome behaviour checks: needs node and python3 (set WEVA_NO_CHROME=1 to opt out)"
 fi

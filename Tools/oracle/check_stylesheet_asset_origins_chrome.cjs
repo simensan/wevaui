@@ -55,7 +55,7 @@ const expected = ['/ui/styles/tile.png', '/ui/styles/inline.png', '/ui/styles/in
         const urls = await page.evaluate(references => references.map(ref =>
             new URL(ref, 'https://example.test/ui/styles/theme.css?v=1#top').href), references);
         await page.screenshot({path: process.argv[2] + '.png'});
-        fs.writeFileSync(process.argv[2], JSON.stringify({browser: await browser.version(), actual, requests, urls}, null, 2));
+        fs.writeFileSync(process.argv[2], JSON.stringify({browser: await browser.version(), actual, requests: [...requests].sort(), urls}, null, 2));
         assert.deepEqual(actual, [...expected, '/ui/styles/inline.png']);
         assert(requests.includes('/ui/styles/font.woff2'));
         assert.equal(requests.filter(path => path === '/ui/styles/theme.css').length, 1);
