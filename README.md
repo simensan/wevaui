@@ -72,8 +72,8 @@ Read [AGENTS.md](AGENTS.md) before changing the engine or a host.
 [AI_REFERENCE.md](AI_REFERENCE.md) orients coding agents;
 [architecture](docs/ARCHITECTURE.md) documents the implementation.
 `check.sh` runs the local verification gate; the
-[latest review](docs/verification/review-three-days-20260915.md) records its
-configuration and results. CI configuration alone does not establish platform
+[setup it needs](docs/verification/review-three-days-20260915.md) and the
+[latest integration audit](docs/verification/deep-cleanup-20261208.md) are recorded. CI configuration alone does not establish platform
 or release readiness.
 
 ## License

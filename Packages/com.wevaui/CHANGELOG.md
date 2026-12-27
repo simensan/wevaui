@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cold open before. Up to 8x faster on paint-heavy screens. The cache is
   process-wide, 32 MiB by default, and set with the core's
   `weva_set_raster_cache_limit` (ABI minor 45). Rebuild the native plugin: the
-  generated bindings expect minor 45.
+  generated bindings expect minor 48.
 
 ### Performance
 - Reused styles memoize numeric box constraints and retain parsed declaration

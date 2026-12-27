@@ -38,7 +38,8 @@ game integration.
 ## Historical records
 
 The [port plan](PORT_PLAN.md), [original design](../PLAN.md),
-[C# conformance record](../CONFORMANCE.md), [old roadmap](../ROADMAP.md),
+[C# conformance record](../CONFORMANCE.md),
+[C# feature audit](../CSS_FEATURE_AUDIT.md), [old roadmap](../ROADMAP.md),
 [performance log](PERFORMANCE.md) and [readiness history](PRODUCT_READINESS_HISTORY.md)
 preserve earlier decisions and measurements. Their build numbers, pending work
 and old source paths describe those checkpoints. Use the current guides above

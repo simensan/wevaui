@@ -1,7 +1,7 @@
 # Godot release verification
 
-The addon remains a development preview. The
-[September 15 full gate](verification/review-three-days-20260915.md) passes with
+The addon remains a development preview. The last full release gate, the
+[September 15 one](verification/review-three-days-20260915.md) passes with
 the qualified patched Linux Godot editor, matching debug/release templates,
 Windows Chrome reference and a private display. That configuration is recorded
 with exact hashes; it does not qualify every platform or a published release.
