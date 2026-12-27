@@ -1,6 +1,6 @@
 # Full audit: core, hosts, tools and documents — 2026-12-27
 
-Nine reviews read the whole tree at `922a0457`: parsing, cascade, layout,
+Nine reviews read the whole tree at `017091c4`: parsing, cascade, layout,
 painting, text, the C ABI and updates, the hosts, the tools and tests, and the
 documents. Confirmed defects were fixed with a test that failed first; where that
 was not possible the commit says so. Each commit message states the cause.
@@ -20,7 +20,7 @@ Results below apply to this branch, compiler and machine only.
 
 ## What it costs now
 
-The baseline is `922a0457`, measured on the same machine.
+The baseline is `017091c4`, measured on the same machine.
 
 | Measurement | Before | After |
 |---|---|---|
