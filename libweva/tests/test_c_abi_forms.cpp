@@ -1429,6 +1429,30 @@ void test_abi_scroll_behavior_smooth() {
     CHECK(weva_document_is_animating(doc.d) == 0);
 }
 
+// A shorthand is expanded where it stands once its env() and attr() are known,
+// as with var(): a later longhand still wins, and inline styles do the same.
+void test_abi_shorthand_substitution() {
+    Doc doc("html, body { margin: 0 } div { width: 100px; height: 10px }"
+            "#a { padding: env(safe-area-inset-top) 12px } #b { padding: env(nope, 4px) 12px; padding-top: 1px }"
+            "#c { padding: attr(data-p length) 5px } #d { padding: calc(env(safe-area-inset-top) + var(--gap)); --gap: 2px }"
+            "#e { padding: 3px; margin-top: env(nope) }",
+            "<div id=a></div><div id=b></div><div id=c data-p=6px></div><div id=d></div><div id=e></div>"
+            "<div id=f style='padding: env(safe-area-inset-top) 9px'></div>");
+    const auto size = [&](const char* sel) {
+        double x = 0, y = 0, w = 0, h = 0;
+        CHECK(weva_element_bounds(doc.d, weva_document_query(doc.d, sel), &x, &y, &w, &h) == WEVA_OK);
+        return std::to_string(std::lround(w)) + "x" + std::to_string(std::lround(h));
+    };
+    weva_document_set_safe_area_insets(doc.d, 20, 0, 0, 0);
+    weva_document_update(doc.d, 0);
+    CHECK_EQ(size("#a"), "124x50");
+    CHECK_EQ(size("#b"), "124x15");
+    CHECK_EQ(size("#c"), "110x22");
+    CHECK_EQ(size("#d"), "144x54");
+    CHECK_EQ(size("#e"), "106x16");
+    CHECK_EQ(size("#f"), "118x50");
+}
+
 // Minor 36: the host's safe-area insets reach env().
 void test_abi_safe_area_insets() {
     Doc doc("html, body { margin: 0 } #p { padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left, 3px);"

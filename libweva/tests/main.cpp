@@ -150,6 +150,9 @@
     X(test_anchor_percentage) \
     X(test_anchor_registry) \
     X(test_shorthand_columns) \
+    X(test_shorthand_flex) \
+    X(test_shorthand_wide_keywords) \
+    X(test_shorthand_units) \
     X(test_shorthand_flex_flow) \
     X(test_shorthand_text_decoration) \
     X(test_shorthand_border) \
@@ -382,6 +385,7 @@
     X(test_abi_reload_html) \
     X(test_abi_mix_blend_mode) \
     X(test_abi_html_diagnostics) \
+    X(test_abi_shorthand_substitution) \
     X(test_abi_changed_elements) \
     X(test_abi_bidi_nested_spans) \
     X(test_abi_safe_area_insets) \

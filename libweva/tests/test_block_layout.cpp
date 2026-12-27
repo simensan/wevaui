@@ -207,13 +207,9 @@ void test_box_model_edges() {
     // em binds to the element's own font size.
     f.apply("em", 1000);
     CHECK(near(f.box("em").padding_top, 40));
-    // `padding: 1lh` gives NO padding. The shorthand expander's <length>
-    // validator predates `lh` and rejects the token, so the shorthand expands
-    // to nothing — and an unexpandable shorthand is still dropped, taking the
-    // declaration with it. Authored as a longhand (`padding-top: 1lh`) it
-    // resolves to 40px. Reference behaviour, pinned rather than tidied.
+    // lh is the element's own line height, in the shorthand as in the longhand.
     f.apply("lh", 1000);
-    CHECK(near(f.box("lh").padding_top, 0));
+    CHECK(near(f.box("lh").padding_top, 40));
     f.apply("lhlong", 1000);
     CHECK(near(f.box("lhlong").padding_top, 40));
 }

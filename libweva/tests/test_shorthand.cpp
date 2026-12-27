@@ -1,6 +1,7 @@
 #include "check.h"
 #include "weva/shorthand.h"
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace weva;
@@ -90,10 +91,7 @@ void test_shorthand_edges() {
     CHECK_EQ(expand("padding", "5"), "<none>");
     CHECK(expand("padding", "0") != "<none>");
 
-    // The <length> validator predates the newer units, so a token it does not
-    // recognise takes the whole shorthand down. Reference behaviour, pinned:
-    // `padding: 1lh` produces no padding at all.
-    CHECK_EQ(expand("padding", "1lh"), "<none>");
+    // A unit no longhand takes makes the whole shorthand invalid.
     CHECK_EQ(expand("padding", "1cqw"), "<none>");
     CHECK(expand("padding", "1rem") != "<none>");
 
@@ -193,14 +191,13 @@ void test_shorthand_radius_and_axes() {
 }
 
 void test_substitution_defers_expansion() {
-    // CSS Values L4 §6.2/§6.3: a value containing var() or attr() cannot be
-    // tokenised yet, so expansion is skipped and the declaration stays a
-    // shorthand. The reference never revisits it, which is why the layout side
-    // still has a raw-shorthand path at all.
+    // CSS Values L4 §6.2/§6.3: a value containing var(), attr() or env() cannot
+    // be tokenised yet, so expansion waits until the cascade has substituted it.
     CHECK(contains_substitution("var(--x)"));
     CHECK(contains_substitution("1px var(--x) 3px"));
     CHECK(contains_substitution("attr(data-p)"));
     CHECK(contains_substitution("VAR(--x)"));
+    CHECK(contains_substitution("1px env(safe-area-inset-top)"));
     // The '(' guard must not make a paren-free value look like a reference,
     // nor a similarly-named function.
     CHECK(!contains_substitution("1px 2px"));
@@ -321,4 +318,71 @@ void test_shorthand_text_decoration() {
     CHECK_EQ(expand("text-decoration", "underline 4px"), "<none>");
     // And a second of the same kind is not a valid pair.
     CHECK_EQ(expand("text-decoration", "dotted dashed"), "<none>");
+}
+
+// Expected values are Chrome's.
+void test_shorthand_flex() {
+    const std::pair<const char*, const char*> cases[] = {
+        {"1", "1 1 0%"}, {"0", "0 1 0%"}, {"2 2", "2 2 0%"}, {"1 200px", "1 1 200px"}, {"2 3 0", "2 3 0"},
+        {"none", "0 0 auto"}, {"initial", "initial initial initial"}, {"INHERIT", "INHERIT INHERIT INHERIT"},
+        // Only a basis: it grows, unlike the longhand's initial 0.
+        {"auto", "1 1 auto"}, {"200px", "1 1 200px"}, {"50%", "1 1 50%"}, {"0px", "1 1 0px"},
+        {"10dvh", "1 1 10dvh"}, {"content", "1 1 content"}, {"fit-content", "1 1 fit-content"},
+        {"calc(10px + 5%)", "1 1 calc(10px + 5%)"}, {"200px 2", "2 1 200px"}, {"auto 1 2", "1 2 auto"},
+        {"1 1 max-content", "1 1 max-content"},
+        // Neither number may be negative or stand on the other side of the basis.
+        {"-1", ""}, {"1 -1", ""}, {"-5px", ""}, {"1 auto 2", ""}, {"1 200px 0", ""}, {"1 2 3", ""},
+        {"auto auto", ""}, {"none 1", ""}, {"1 inherit", ""},
+    };
+    for (const auto& [value, expected] : cases) {
+        std::vector<ShorthandLonghand> out;
+        CHECK(expand_shorthand("flex", value, &out));
+        std::string got;
+        for (const ShorthandLonghand& lh : out) got += (got.empty() ? "" : " ") + lh.value;
+        CHECK_EQ(std::string(value) + " = " + got, std::string(value) + " = " + expected);
+    }
+}
+
+// A CSS-wide keyword alone is a value of every shorthand and goes to each
+// property it sets. Among other values it makes the declaration invalid.
+void test_shorthand_wide_keywords() {
+    const std::pair<const char*, const char*> samples[] = {
+        {"container", "card / size"}, {"margin", "1px"}, {"padding", "1px"}, {"scroll-padding", "1px"},
+        {"scroll-margin", "1px"}, {"inset", "1px"}, {"margin-inline", "1px"}, {"margin-block", "1px"},
+        {"padding-inline", "1px"}, {"padding-block", "1px"}, {"inset-inline", "1px"}, {"inset-block", "1px"},
+        {"border", "1px solid red"}, {"border-top", "1px"}, {"border-right", "1px"}, {"border-bottom", "1px"},
+        {"border-left", "1px"}, {"border-width", "1px"}, {"border-style", "solid"}, {"border-color", "red"},
+        {"border-radius", "1px"}, {"column-rule", "1px solid red"}, {"text-decoration", "underline"},
+        {"flex-flow", "row"}, {"columns", "2"}, {"flex", "1"}, {"background", "red"}, {"font", "12px serif"},
+        {"gap", "1px"}, {"overflow", "hidden"}, {"overscroll-behavior", "none"}, {"place-items", "center"},
+        {"place-content", "center"}, {"place-self", "center"}, {"transition", "opacity 1s"},
+        {"animation", "spin 1s"}, {"outline", "1px solid red"},
+    };
+    for (const auto& [name, sample] : samples) {
+        std::vector<ShorthandLonghand> sampled;
+        CHECK(expand_shorthand(name, sample, &sampled));
+        CHECK(!sampled.empty());
+        for (const char* keyword : {"inherit", "initial", " unset ", "revert", "Revert-Layer"}) {
+            std::string expected;
+            for (const ShorthandLonghand& lh : sampled) {
+                if (!expected.empty()) expected += ';';
+                expected += std::string(lh.property) + "=" + tokens(keyword);
+            }
+            CHECK_EQ(expand(name, keyword), expected);
+        }
+        CHECK_EQ(expand(name, std::string(sample) + " inherit"), "<none>");
+        CHECK_EQ(expand(name, std::string("inherit ") + sample), "<none>");
+    }
+}
+
+// The units a longhand takes, a shorthand takes.
+void test_shorthand_units() {
+    CHECK_EQ(expand("inset", "10dvh"), "top=10dvh;right=10dvh;bottom=10dvh;left=10dvh");
+    CHECK_EQ(expand("padding", "1lh 2RLH"),
+             "padding-top=1lh;padding-right=2RLH;padding-bottom=1lh;padding-left=2RLH");
+    CHECK_EQ(expand("gap", "1ic 2cap"), "row-gap=1ic;column-gap=2cap");
+    CHECK_EQ(expand("border-width", "1px 5svw 2lvh 1dvw"),
+             "border-top-width=1px;border-right-width=5svw;border-bottom-width=2lvh;border-left-width=1dvw");
+    CHECK_EQ(expand("columns", "3 10lh"), "column-width=10lh;column-count=3");
+    CHECK_EQ(expand("padding", "1foo"), "<none>");
 }

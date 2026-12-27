@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstring>
+#include <unordered_map>
 
 namespace weva {
 
@@ -41,12 +42,7 @@ bool is_number(std::string_view s) {
     return css_parse_double(s, &d);
 }
 
-// A <length> token, reproducing the reference's unit list EXACTLY — including
-// that it accepts `%` and omits the newer units (cap, ic, lh, rlh, sv*, lv*,
-// dv*, cq*). A `padding: 1lh` therefore fails validation, the shorthand does
-// not expand, and the layout side reads it through the raw-shorthand path
-// instead. Widening this list here would change which declarations reach the
-// longhands at all.
+// A <length> or a percentage, in any unit a longhand's value can have.
 bool is_length_token(std::string_view s) {
     if (s.empty()) return false;
     if (s == "0") return true;
@@ -63,13 +59,10 @@ bool is_length_token(std::string_view s) {
     if (!saw_digit) return false;
     if (i == s.size()) return false;   // a bare number is not a length
 
-    static const char* kUnits[] = {"px", "em", "rem", "%",  "vh", "vw", "vmin", "vmax",
-                                   "pt", "pc", "in",  "cm", "mm", "ch", "ex"};
-    const std::string_view unit = s.substr(i);
-    for (const char* u : kUnits) {
-        if (iequals(unit, u)) return true;
-    }
-    return false;
+    std::string unit(s.substr(i));
+    for (char& c : unit) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    CssLengthUnit parsed;
+    return unit == "%" || css_length_unit_from_string(unit, &parsed);
 }
 
 bool is_percentage_token(std::string_view s) {
@@ -349,38 +342,98 @@ std::vector<std::string_view> tokenize_shorthand(std::string_view v) {
 }
 
 bool contains_substitution(std::string_view value) {
-    // The '(' guard keeps the common case to one cheap scan.
-    if (value.find('(') == std::string_view::npos) return false;
-    for (size_t i = 0; i + 4 <= value.size(); ++i) {
-        if (iequals(value.substr(i, 4), "var(")) return true;
-    }
-    for (size_t i = 0; i + 5 <= value.size(); ++i) {
-        if (iequals(value.substr(i, 5), "attr(")) return true;
+    for (size_t at = value.find('('); at != std::string_view::npos; at = value.find('(', at + 1)) {
+        if (at >= 3 && (iequals(value.substr(at - 3, 3), "var") || iequals(value.substr(at - 3, 3), "env"))) return true;
+        if (at >= 4 && iequals(value.substr(at - 4, 4), "attr")) return true;
     }
     return false;
 }
 
-bool is_shorthand(std::string_view name) {
-    std::vector<ShorthandLonghand> scratch;
-    return expand_shorthand(name, "", &scratch);
+namespace {
+
+// Every shorthand, with the properties expand_shorthand sets for it.
+const std::vector<std::string_view>* longhands_of(std::string_view name) {
+    static const std::unordered_map<std::string_view, std::vector<std::string_view>> table = {
+        {"container", {"container-name", "container-type"}},
+        {"margin", {"margin-top", "margin-right", "margin-bottom", "margin-left"}},
+        {"padding", {"padding-top", "padding-right", "padding-bottom", "padding-left"}},
+        {"scroll-padding", {"scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"}},
+        {"scroll-margin", {"scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"}},
+        {"inset", {"top", "right", "bottom", "left"}},
+        {"margin-inline", {"margin-inline-start", "margin-inline-end"}},
+        {"margin-block", {"margin-block-start", "margin-block-end"}},
+        {"padding-inline", {"padding-inline-start", "padding-inline-end"}},
+        {"padding-block", {"padding-block-start", "padding-block-end"}},
+        {"inset-inline", {"inset-inline-start", "inset-inline-end"}},
+        {"inset-block", {"inset-block-start", "inset-block-end"}},
+        {"border", {"border-top-width", "border-top-style", "border-top-color",
+                    "border-right-width", "border-right-style", "border-right-color",
+                    "border-bottom-width", "border-bottom-style", "border-bottom-color",
+                    "border-left-width", "border-left-style", "border-left-color"}},
+        {"border-top", {"border-top-width", "border-top-style", "border-top-color"}},
+        {"border-right", {"border-right-width", "border-right-style", "border-right-color"}},
+        {"border-bottom", {"border-bottom-width", "border-bottom-style", "border-bottom-color"}},
+        {"border-left", {"border-left-width", "border-left-style", "border-left-color"}},
+        {"border-width", {"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"}},
+        {"border-style", {"border-top-style", "border-right-style", "border-bottom-style", "border-left-style"}},
+        {"border-color", {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"}},
+        {"border-radius", {"border-top-left-radius", "border-top-right-radius",
+                           "border-bottom-right-radius", "border-bottom-left-radius"}},
+        {"column-rule", {"column-rule-width", "column-rule-style", "column-rule-color"}},
+        {"text-decoration", {"text-decoration-line", "text-decoration-style", "text-decoration-color"}},
+        {"flex-flow", {"flex-direction", "flex-wrap"}},
+        {"columns", {"column-width", "column-count"}},
+        {"flex", {"flex-grow", "flex-shrink", "flex-basis"}},
+        {"background", {"background-color", "background-image", "background-position", "background-size",
+                        "background-repeat"}},
+        {"font", {"font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
+                  "font-family"}},
+        {"gap", {"row-gap", "column-gap"}},
+        {"overflow", {"overflow-x", "overflow-y"}},
+        {"overscroll-behavior", {"overscroll-behavior-x", "overscroll-behavior-y"}},
+        {"place-items", {"align-items", "justify-items"}},
+        {"place-content", {"align-content", "justify-content"}},
+        {"place-self", {"align-self", "justify-self"}},
+        {"transition", {"transition-property", "transition-duration", "transition-timing-function",
+                        "transition-delay"}},
+        {"animation", {"animation-name", "animation-duration", "animation-timing-function", "animation-delay",
+                       "animation-iteration-count", "animation-direction", "animation-fill-mode",
+                       "animation-play-state"}},
+        {"outline", {"outline-width", "outline-style", "outline-color"}},
+    };
+    const auto it = table.find(name);
+    return it == table.end() ? nullptr : &it->second;
 }
+
+} // namespace
+
+bool is_shorthand(std::string_view name) { return longhands_of(name) != nullptr; }
 
 bool expand_shorthand(std::string_view name, std::string_view value,
                       std::vector<ShorthandLonghand>* out) {
+    const std::vector<std::string_view>* longhands = longhands_of(name);
+    if (!longhands) return false;
     const std::vector<std::string_view> t = tokenize_shorthand(value);
+
+    // Alone, a CSS-wide keyword is every longhand's value. Among others it
+    // makes the declaration invalid.
+    for (std::string_view s : t) {
+        if (!is_css_wide_keyword(s)) continue;
+        if (t.size() == 1) {
+            for (std::string_view longhand : *longhands) emit(out, longhand, s);
+        }
+        return true;
+    }
 
     if (name == "container") {
         if (t.empty()) return true;
-        if (t.size()==1 && is_css_wide_keyword(t[0])) {
-            emit(out,"container-name",t[0]); emit(out,"container-type",t[0]); return true;
-        }
         std::string names;
         size_t i=0;
         for (;i<t.size() && t[i]!="/";++i) {
             CssParseError error;
             auto parsed=parse_css_value(t[i],&error);
             if (!parsed || (parsed->kind()!=CssValueKind::Keyword && parsed->kind()!=CssValueKind::Identifier) ||
-                is_css_wide_keyword(t[i]) || iequals(t[i],"default") || iequals(t[i],"and") ||
+                iequals(t[i],"default") || iequals(t[i],"and") ||
                 iequals(t[i],"or") || iequals(t[i],"not")) return true;
             if (iequals(t[i],"none") && (i!=0 || (t.size()>1 && t[1]!="/"))) return true;
             if (!names.empty()) names+=' ';
@@ -640,25 +693,21 @@ bool expand_shorthand(std::string_view name, std::string_view value,
             emit(out, "flex-basis", "auto");
             return true;
         }
-        if (t.size() == 1 && iequals(t[0], "initial")) {
-            emit(out, "flex-grow", "0");
-            emit(out, "flex-shrink", "1");
-            emit(out, "flex-basis", "auto");
-            return true;
-        }
         std::string_view grow, shrink, basis;
-        for (std::string_view v : t) {
+        for (size_t i = 0; i < t.size(); ++i) {
+            const std::string_view v = t[i];
+            if (v[0] == '-') return true;   // none of the three can be negative
             if (is_number(v) && grow.empty()) { grow = v; continue; }
-            if (is_number(v) && shrink.empty()) { shrink = v; continue; }
+            if (is_number(v) && shrink.empty() && is_number(t[i - 1])) { shrink = v; continue; }
             if (basis.empty() && (iequals(v, "auto") || iequals(v, "content") || v == "0" ||
-                                  is_length_or_percentage(v) || is_math_function(v))) {
+                                  iequals(v, "min-content") || iequals(v, "max-content") ||
+                                  iequals(v, "fit-content") || is_length_or_percentage(v) || is_math_function(v))) {
                 basis = v;
                 continue;
             }
             return true;   // unrecognised: the whole declaration is invalid
         }
-        if (grow.empty()) return true;
-        emit(out, "flex-grow", grow);
+        emit(out, "flex-grow", grow.empty() ? "1" : grow);
         emit(out, "flex-shrink", shrink.empty() ? "1" : shrink);
         // A one- or two-number form sets the basis to zero, NOT auto: this is
         // what makes `flex: 1` share space equally regardless of content.
@@ -677,13 +726,6 @@ bool expand_shorthand(std::string_view name, std::string_view value,
     // `transparent` — which is what makes `background: none` clear a box.
     if (name == "background") {
         if (t.empty()) return true;
-        if (t.size() == 1 && is_css_wide_keyword(t[0])) {
-            for (const char* p : {"background-color", "background-image", "background-position",
-                                  "background-size", "background-repeat"}) {
-                emit(out, p, t[0]);
-            }
-            return true;
-        }
         const auto is_repeat_word = [](std::string_view s) {
             return iequals(s, "repeat") || iequals(s, "no-repeat") || iequals(s, "repeat-x") ||
                    iequals(s, "repeat-y") || iequals(s, "space") || iequals(s, "round");
@@ -756,13 +798,6 @@ bool expand_shorthand(std::string_view name, std::string_view value,
 
     if (name == "font") {
         if (t.empty()) return true;
-        if (t.size() == 1 && is_css_wide_keyword(t[0])) {
-            for (const char* p : {"font-style", "font-variant", "font-weight", "font-stretch",
-                                  "font-size", "line-height", "font-family"}) {
-                emit(out, p, t[0]);
-            }
-            return true;
-        }
         std::string_view style, variant, weight, stretch, size, line_height;
         size_t i = 0;
         for (; i < t.size(); ++i) {
