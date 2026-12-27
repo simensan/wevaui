@@ -109,6 +109,8 @@
     X(test_easing_curves) \
     X(test_keyframes_parsing) \
     X(test_keyframe_sampling) \
+    X(test_keyframes_match_chrome) \
+    X(test_keyframes_follow_the_element) \
     X(test_keyframes_run) \
     X(test_time_parsing) \
     X(test_value_interpolation) \

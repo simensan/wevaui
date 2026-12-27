@@ -907,6 +907,9 @@ struct StyleMap : StyleProvider {
     struct AnimationClock {
         std::string name;
         double elapsed = 0;
+        // This element's frames, when they are not the same for all. walk()
+        // drops them, since it may have changed what they read.
+        std::optional<KeyframeAnimation> resolved;
     };
     struct AnimationClocks {
         std::string names;
@@ -1076,7 +1079,11 @@ struct StyleMap : StyleProvider {
             if (clock.name != name) {
                 clock.name = name;
                 clock.elapsed = 0;
+                clock.resolved.reset();
             }
+            if (it->second.per_element && !clock.resolved)
+                clock.resolved = engine.resolve_keyframes(it->second, e, *live);
+            const KeyframeAnimation& animation = clock.resolved ? *clock.resolved : it->second;
             const bool paused = nth(live->get("animation-play-state"), i) == "paused";
             if (!paused) clock.elapsed += dt;
             double duration = 0;
@@ -1130,20 +1137,28 @@ struct StyleMap : StyleProvider {
                 progress = 1 - progress;
             }
             if (active) {
-                const double eased = easing(progress);
-                for (const std::string& property : it->second.properties) {
-                    const int id = CssPropertyRegistry::instance().id_of(property);
-                    if (id < 0) continue;
-                    std::string value;
-                    if (!keyframe_value_at(it->second, property, eased, &value)) continue;
+                const auto declared = animation_saved.find(&e);
+                // The value below this animation: an earlier one's in the
+                // list, else what the cascade said.
+                const auto underlying = [&](int id, const AnimationValue& result) -> std::string_view {
+                    if (result.active) return result.pending;
+                    if (declared != animation_saved.end()) {
+                        const auto value = declared->second.find(id);
+                        if (value != declared->second.end()) return value->second;
+                    }
+                    return live->get(id);
+                };
+                for (const int id : animation.properties) {
                     auto& result = composed[id];
+                    std::string value;
+                    keyframe_value_at(animation, id, progress, easing, underlying(id, result), &value);
                     result.pending = std::move(value);
                     result.active = true;
                 }
             }
             if (!moves_transform && active && !paused && elapsed >= 0 && elapsed < iterations * duration) {
-                for (const std::string& property : it->second.properties)
-                    if (transform_family(CssPropertyRegistry::instance().id_of(property))) {
+                for (const int id : animation.properties)
+                    if (transform_family(id)) {
                         moves_transform = true;
                         break;
                     }
@@ -1700,8 +1715,14 @@ struct StyleMap : StyleProvider {
             form_input->second.styled_validity = engine.has_validity_selectors() ? form_validity_selector_state(e) : -2;
             form_input->second.styled_range = engine.has_range_selectors() ? form_range_selector_state(e) : -1;
         }
-        if (!animation.empty() && animation != "none") animated.insert(&e);
-        else animated.erase(&e);
+        if (!animation.empty() && animation != "none") {
+            animated.insert(&e);
+            const auto clocks = animation_clock.find(&e);
+            if (clocks != animation_clock.end())
+                for (AnimationClock& clock : clocks->second.entries) clock.resolved.reset();
+        } else {
+            animated.erase(&e);
+        }
 
         // `backdrop` alongside the two content pseudos: it is computed the
         // same way, cached the same way, and the box builder asks for it by

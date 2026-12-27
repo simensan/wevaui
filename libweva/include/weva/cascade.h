@@ -269,6 +269,11 @@ public:
                                 const ComputedStyle& host_style,
                                 ComputedStyle* out) const;
 
+    // `animation` with the values its frames have on `e`, whose own style is
+    // `style`. Only for one that is `per_element`.
+    KeyframeAnimation resolve_keyframes(const KeyframeAnimation& animation, const Element& e,
+                                        const ComputedStyle& style) const;
+
     // CSS 2.1 §12.2: a ::before/::after box exists only when `content`
     // resolves to something other than `none`/`normal`. v1 handles string
     // content; anything else (attr(), counter(), url()) reports false, which
@@ -350,8 +355,9 @@ private:
         return ordinal == kUnlayeredOrdinal ? ordinal : layer_ranks_[static_cast<size_t>(ordinal)];
     }
     void rank_layers();
-    // Turns sorted matches into a computed style, for an element and for a
-    // pseudo-element alike. `e` is the element attr() reads.
+    // Turns sorted matches into a computed style, for an element, a
+    // pseudo-element and a keyframe alike; resolve_standard_keywords finishes
+    // it. `e` is the element attr() reads.
     void apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,
                             const std::vector<Declaration>& inline_expanded, const ComputedStyle* parent,
                             CascadePhaseProfile& profile, ComputedStyle* out) const;

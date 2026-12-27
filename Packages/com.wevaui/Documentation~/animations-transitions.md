@@ -32,6 +32,15 @@ The `animation` shorthand and name, duration, delay, timing-function,
 iteration-count, direction, fill-mode and play-state longhands are supported.
 Additive/accumulating animation composition is not implemented.
 
+Easing runs between two frames, not over the whole iteration; a frame can set
+its own `animation-timing-function` for the interval after it. A missing `from`
+or `to` is the element's own value, so `@keyframes appear { from { opacity: 0; } }`
+fades in to whatever the element says. Frames accept shorthands, logical
+properties, `var()`, `attr()` and `env()`, which follow the element while the
+animation runs. As in a browser, `!important` declarations in a frame are
+ignored. A custom property set in a frame (`--glow: 4px`) is read by the
+`var()` calls of that frame only; it does not change the element's own `--glow`.
+
 ## Easing and interpolation limits
 
 Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`,

@@ -108,9 +108,6 @@ struct CascadePhaseProfile {
     size_t final_bucket;
     CascadePhaseProfile(CascadeEngine::WorkProfile& p, size_t final)
         : profile(nullptr), final_bucket(final) {
-        // The counts are kept always: they are the engine counters a host's
-        // stats window reads. Only the timings wait for WEVA_CASCADE_LOG.
-        if (final == 7) ++p.pseudos; else ++p.elements;
         static const bool enabled = std::getenv("WEVA_CASCADE_LOG") != nullptr;
         if (!enabled) return;
         profile = &p;
@@ -1729,6 +1726,9 @@ const std::vector<Declaration>& CascadeEngine::inline_declarations(std::string_v
 
 void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
                             const ComputedStyle* parent, ComputedStyle* out) const {
+    // Counted always: a host's stats window reads these. Only the timings wait
+    // for WEVA_CASCADE_LOG.
+    ++work_profile_.elements;
     CascadePhaseProfile profile(work_profile_, 6);
     // No subsequent operation collects matches again or mutates their storage.
     // Borrow the cached/uncached list through application and keyword rollback.
@@ -1739,6 +1739,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
                        e.has_attribute("style") ? inline_declarations(e.get_attribute("style"), &inline_scratch)
                                                 : inline_scratch,
                        parent, profile, out);
+    resolve_standard_keywords(out, parent, matches, cascade_generation_);
     // Top-layer positioning is a computed-value adjustment after the cascade.
     if (e.is_modal() || e.is_popover_open()) {
         const auto position = out->get("position");
@@ -1984,14 +1985,13 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     dropped_.clear();
 
     profile.lap(5);
-    // 5. CSS-wide keywords, LAST — after substitution, so `inherit` yields the
-    // parent's already-substituted computed value rather than the text
-    // `var(--x)`. `revert`/`revert-layer` first roll back to the appropriate
-    // lower-priority match. Font-size and line-height retain their inheritance
-    // source when no rollback target exists.
-    resolve_standard_keywords(out, parent, matches, gen);
 }
 
+// CSS-wide keywords, LAST — after substitution, so `inherit` yields the
+// parent's already-substituted computed value rather than the text
+// `var(--x)`. `revert`/`revert-layer` first roll back to the appropriate
+// lower-priority match. Font-size and line-height retain their inheritance
+// source when no rollback target exists.
 void CascadeEngine::resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                                const std::vector<MatchedDeclaration>& matches,
                                                uint64_t gen) const {
@@ -2103,6 +2103,7 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
                                            const ElementStateProvider& state,
                                            const ComputedStyle& host_style,
                                            ComputedStyle* out) const {
+    ++work_profile_.pseudos;
     CascadePhaseProfile profile(work_profile_, 7);
     auto it = pseudo_rules_.find(std::string(pseudo_name));
     if (it == pseudo_rules_.end() || it->second.empty()) return false;
@@ -2146,9 +2147,53 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
 
     // The host is the inheritance source, not the host's parent, and it is
     // what attr() reads.
-    static const std::vector<Declaration> no_inline;
-    apply_declarations(host, matches, no_inline, &host_style, profile, out);
+    apply_declarations(host, matches, {}, &host_style, profile, out);
+    resolve_standard_keywords(out, &host_style, matches, cascade_generation_);
     return true;
+}
+
+KeyframeAnimation CascadeEngine::resolve_keyframes(const KeyframeAnimation& animation, const Element& e,
+                                                   const ComputedStyle& style) const {
+    const auto& reg = CssPropertyRegistry::instance();
+    CascadePhaseProfile profile(work_profile_, 6);
+    // Each frame is cascaded as if below `style`, which is how var() and
+    // `direction` read the element's own values. A registered property that
+    // does not inherit has to be handed down.
+    std::vector<Declaration> own;
+    for (const auto& entry : property_registry_.all()) {
+        if (entry.second.inherits) continue;
+        own.emplace_back();
+        own.back().property = entry.first;
+        own.back().value_text = std::string(style.get(entry.first));
+    }
+    KeyframeAnimation resolved = animation;
+    ComputedStyle computed;
+    std::vector<MatchedDeclaration> matches;
+    for (Keyframe& frame : resolved.frames) {
+        matches.clear();
+        for (const std::vector<Declaration>* list : {&own, &frame.declarations}) {
+            for (const Declaration& d : *list) {
+                MatchedDeclaration m;
+                m.declaration = &d;
+                m.property_id = reg.id_of(d.property);
+                m.source_url = &frame.source_url;
+                m.in_rule_index = static_cast<int>(matches.size());
+                matches.push_back(m);
+            }
+        }
+        apply_declarations(e, matches, {}, &style, profile, &computed);
+        // A value whose var() has nothing behind it is `unset`, and the
+        // keywords mean the element's real parent.
+        for (const MatchedDeclaration& m : matches)
+            if (m.property_id != kCustomPropertyId && !computed.contains(m.property_id)) computed.set(m.property_id, "unset");
+        resolve_standard_keywords(&computed, style.inherit_parent(), matches, cascade_generation_);
+        frame.values.clear();
+        for (int id : computed.set_ids())
+            if (!is_logical_property(id) && !is_shorthand(reg.name_of(id)))
+                frame.values.push_back({id, std::string(computed.get(id))});
+    }
+    index_keyframe_properties(&resolved);
+    return resolved;
 }
 
 void CascadeEngine::report_work_profile() const {

@@ -29,6 +29,9 @@ struct LogicalAxes {
     static LogicalAxes from(std::string_view direction, std::string_view writing_mode);
 };
 
+// `margin-inline-start` and the like: a property that lands on a physical one.
+bool is_logical_property(int property_id);
+
 // Rewrites every logical declaration in `style` onto its physical equivalent.
 //
 // `winners` is a table of `count` cascade keys indexed by property id; a slot

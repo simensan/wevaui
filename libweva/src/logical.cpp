@@ -211,6 +211,11 @@ void alias(ComputedStyle* s, Table& w, int lid, int pid) {
 
 } // namespace
 
+bool is_logical_property(int property_id) {
+    const size_t id = static_cast<size_t>(property_id), word = id / 64;
+    const std::vector<uint64_t>& mask = logical_id_mask();
+    return word < mask.size() && ((mask[word] >> (id % 64)) & 1) != 0;
+}
 
 LogicalAxes LogicalAxes::from(std::string_view direction, std::string_view writing_mode) {
     const std::string dir = ascii_lower_trim(direction);
