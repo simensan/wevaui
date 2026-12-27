@@ -348,6 +348,9 @@
     X(test_tab_size) \
     X(test_break_word_keeps_words_whole_when_they_fit) \
     X(test_overflow_wrap_break_word) \
+    X(test_an_inline_edge_wider_than_the_line) \
+    X(test_lines_drop_below_floats_that_leave_too_little_room) \
+    X(test_text_indent_beside_blocks) \
     X(test_relative_positioning) \
     X(test_out_of_flow_relayout) \
     X(test_deferred_out_of_flow_layout_matches_full) \

@@ -262,6 +262,20 @@ double text_indent_px(const ComputedStyle* style, const LayoutContext& ctx, doub
     return 0;
 }
 
+// The style whose `text-indent` the first line of `id` takes. Text beside a
+// block sits in an anonymous box, which indents for its parent when it holds
+// the parent's first line (CSS 2.1 §16.1).
+const ComputedStyle* indent_style_of(const BoxTree& tree, BoxId id) {
+    if (!tree.valid(id)) return nullptr;
+    const Box& b = tree[id];
+    if (b.kind != BoxKind::AnonymousBlock || b.parent == kNoBox) return b.style;
+    for (BoxId sibling : tree.children(b.parent)) {
+        if (sibling == id) return tree[b.parent].style;
+        if (tree[sibling].float_type == FloatType::None && !is_out_of_flow(tree[sibling])) break;
+    }
+    return nullptr;
+}
+
 // The face a run measures with: the family's registered metrics, then the
 // weight/italic variant of it when the host provides one.
 const FontMetrics* metrics_for_style(const LayoutContext& ctx, const ComputedStyle* style) {
@@ -1011,38 +1025,30 @@ double layout_inline_items(BoxTree* tree, BoxId container,
         (*tree)[box].y += by.y;
     };
 
+    const ComputedStyle* const indent_style = indent_style_of(*tree, container);
+    const double indent = text_indent_px(indent_style, ctx, font_size_px(indent_style, nullptr, ctx),
+                                         available_width);
     double line_left = 0;
     double line_width = available_width;
     const auto begin_line_at = [&](double line_y) {
         line_left = 0;
         line_width = available_width;
-        if (!float_env || !float_env->floats) return;
-        const double bfc_y = float_env->bfc_content_top + (line_y - top_inner);
-        const double left_in = float_env->floats->left_extent_at(bfc_y);
-        const double right_in = float_env->floats->right_extent_at(bfc_y, available_width);
-        line_left = left_in;
-        line_width = available_width - left_in - right_in;
-        // A float wider than the containing block leaves nothing; the line then
-        // holds one overflowing word rather than looping forever on a zero
-        // width.
+        if (float_env && float_env->floats) {
+            const double bfc_y = float_env->bfc_content_top + (line_y - top_inner);
+            const double left_in = float_env->floats->left_extent_at(bfc_y);
+            const double right_in = float_env->floats->right_extent_at(bfc_y, available_width);
+            line_left = left_in;
+            line_width = available_width - left_in - right_in;
+        }
+        // CSS Text L3 7.1: the FIRST line starts inset, from a float's edge
+        // where there is one.
+        if (line_boxes.empty()) {
+            line_left += indent;
+            line_width -= indent;
+        }
         if (line_width < 0) line_width = 0;
     };
     begin_line_at(y);
-    // CSS Text L3 7.1: the FIRST line starts inset. Applied after
-    // begin_line_at so a float's own inset is not lost, and only once --
-    // every later line starts at the float edge as before.
-    {
-        const ComputedStyle* container_style =
-            tree->valid(container) ? (*tree)[container].style : nullptr;
-        const double indent = text_indent_px(container_style, ctx,
-                                             font_size_px(container_style, nullptr, ctx),
-                                             available_width);
-        if (indent != 0) {
-            line_left += indent;
-            line_width -= indent;
-            if (line_width < 0) line_width = 0;
-        }
-    }
 
     const auto reset_line_metrics = [&] {
         // Seeded with the strut, not with zero: the containing block's own
@@ -1545,6 +1551,24 @@ double layout_inline_items(BoxTree* tree, BoxId container,
         for (Fragment& m : carried) { m.x = pen; pen += m.width; line.push_back(m); }
     };
 
+    // CSS 2.1 §9.5: a line that floats leave too short for its first piece of
+    // content moves down until that fits or the floats are past. Whether it
+    // moved. Text that may not wrap stays and overflows, as in Chrome.
+    const auto drop_below_floats = [&](double width) {
+        if (!float_env || !float_env->floats || line_has_content()) return false;
+        bool moved = false;
+        while (pen + width > line_width + kFitEpsilon) {
+            const double at = float_env->bfc_content_top + (y - top_inner);
+            double left = 0, right = available_width;
+            const double next = float_env->floats->available_band(at, at, &left, &right);
+            if (next <= at) break;
+            y += next - at;
+            begin_line_at(y);
+            moved = true;
+        }
+        return moved;
+    };
+
     const auto grow_line_metrics = [&](const InlineItem& it) {
         if (it.is_atom()) {
             // The atom's own box sets the line's extents: everything above its
@@ -1610,6 +1634,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 pen + it.atom_outer_width > line_width + kFitEpsilon) {
                 flush_line(false);
             }
+            drop_below_floats(it.atom_outer_width);
             grow_line_metrics(it);
             line.push_back({&it, {}, false, pen, it.atom_outer_width});
             pen += it.atom_outer_width;
@@ -1670,20 +1695,24 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             size_t idx = 0;
             while (idx < word.size()) {
                 double remaining = line_width - pen;
-                if (remaining <= 1e-9 && !line.empty()) {
+                if (remaining <= 1e-9 && line_has_content()) {
                     flush_line(false);
                     remaining = line_width - pen;
                 }
                 size_t take = prefix_that_fits(word, idx, remaining);
                 if (take == 0) {
-                    // Nothing fits. Wrap and retry; on an already-empty
-                    // line take one character anyway, because a line that
-                    // can hold nothing still has to make progress.
-                    if (!line.empty()) {
+                    // Nothing fits. Wrap and retry; on a line without content
+                    // take one character anyway, because a line that can hold
+                    // nothing still has to make progress. The edge of an inline
+                    // box is not content: it moves on with the first character,
+                    // so padding wider than the line would wrap for ever.
+                    if (line_has_content()) {
                         flush_line(false);
                         continue;
                     }
                     take = next_grapheme(word.substr(idx), 0);
+                    if (drop_below_floats(measure_spaced(metrics, word.substr(idx, take), it, first_piece)))
+                        continue;
                 }
                 const std::string_view slice = word.substr(idx, take);
                 const double sw = measure_spaced(metrics, slice, it, first_piece);
@@ -1753,6 +1782,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                     flush_line(false);
                     continue;
                 }
+                if (drop_below_floats(rest_w)) continue;
                 if (it.break_word) {
                     place_sliced_word(rest);
                 } else {
@@ -1850,6 +1880,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                         at = end;
                         continue;
                     }
+                    if (!spaces) drop_below_floats(w);
                     first_piece = false;
                     grow_line_metrics(it);
                     line.push_back({&it, piece, spaces, pen, w});
@@ -1926,6 +1957,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                         if (line_has_content() && pen + pw > line_width + kFitEpsilon) {
                             flush_line(false);
                         }
+                        drop_below_floats(pw);
                         grow_line_metrics(it);
                         line.push_back({&it, piece, false, pen, pw});
                         pen += pw;
@@ -1940,6 +1972,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 if (it.allow_wrap && line_has_content() && pen + w > line_width + kFitEpsilon) {
                     flush_line(false);
                 }
+                if (it.allow_wrap) drop_below_floats(w);
                 grow_line_metrics(it);
                 line.push_back({&it, word, false, pen, w});
                 pen += w;
@@ -2252,7 +2285,8 @@ IntrinsicWidths intrinsic_widths(const BoxTree& tree, BoxId id, const LayoutCont
             IntrinsicWidths line_sum;
             double widest = 0;
             const double indent = first_line && ctx
-                ? text_indent_px(self.style, *ctx, font_size_px(self.style, nullptr, *ctx), 0)
+                ? text_indent_px(indent_style_of(tree, id), *ctx,
+                                 font_size_px(indent_style_of(tree, id), nullptr, *ctx), 0)
                 : 0;
             first_line = false;
             bool first_run = true;

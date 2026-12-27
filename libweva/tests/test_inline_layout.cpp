@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
+#include <functional>
 #include <map>
 #include <cstdio>
 #include <memory>
@@ -1811,4 +1812,84 @@ void test_flex_flow_reaches_layout() {
                        "<div id=c class=i></div></div></body>"));
         CHECK(near(f.box("c").y, 20));   // pushed to the second line
     }
+}
+
+namespace {
+// Every line of the page as "x,y text", in the order it is drawn.
+std::string every_line(Fixture& f) {
+    std::string out;
+    const std::function<void(BoxId, double, double)> walk = [&](BoxId id, double x, double y) {
+        const Box& b = f.tree[id];
+        x += b.x;
+        y += b.y;
+        if (b.kind == BoxKind::Line) {
+            double first = x;
+            for (BoxId r : f.tree.children(id)) {
+                if (f.tree[r].kind != BoxKind::Text) continue;
+                first = x + f.tree[r].x;
+                break;
+            }
+            char at[64];
+            std::snprintf(at, sizeof at, "%g,%g ", first, y);
+            out += (out.empty() ? "" : " | ") + std::string(at) + f.line_text(id);
+        }
+        for (BoxId c : f.tree.children(id)) walk(c, x, y);
+    };
+    walk(f.root, 0, 0);
+    return out;
+}
+std::string lines_of(const std::string& css, const std::string& body) {
+    Fixture f;
+    // Ten pixels a character, twenty a line.
+    CHECK(f.css("body{margin:0;font-size:20px;line-height:20px}p{display:block;margin:0}" + css));
+    CHECK(f.layout("<body>" + body + "</body>"));
+    return every_line(f);
+}
+}   // namespace
+
+// The padding of an inline box moves on with its first character. Where it is
+// wider than the line, wrapping before that character never ended.
+void test_an_inline_edge_wider_than_the_line() {
+    for (const char* style : {"word-break:break-all", "overflow-wrap:anywhere", "overflow-wrap:break-word"}) {
+        const std::string css = std::string("#w{width:30px;") + style + "}span{padding-left:40px}";
+        CHECK(lines_of(css, "<div id=w><span>word</span></div>") == "40,0 w | 0,20 ord");
+        CHECK(lines_of(css, "<div id=w>x<span>word</span></div>") == "0,0 x | 40,20 w | 0,40 ord");
+        CHECK(lines_of(css + "#w{white-space:pre-wrap}", "<div id=w><span>word</span></div>") ==
+              "40,0 w | 0,20 ord");
+    }
+    CHECK(lines_of("#w{width:30px;word-break:break-all}span{margin-left:40px}", "<div id=w><span>wo</span></div>") ==
+          "40,0 w | 0,20 o");
+}
+
+// CSS 2.1 §9.5, each as Chrome lays it out.
+void test_lines_drop_below_floats_that_leave_too_little_room() {
+    const std::string css = "#w{width:200px;display:flow-root}#f{float:left;width:150px;height:50px}";
+    const auto lines = [&](const char* style, const char* text) {
+        return lines_of(css + "#w{" + style + "}", std::string("<div id=w><p id=f></p><span>") + text + "</span></div>");
+    };
+    CHECK(lines("", "supercalifrag") == "0,50 supercalifrag");
+    CHECK(lines("", "ab supercalifrag") == "150,0 ab | 0,50 supercalifrag");
+    CHECK(lines("width:100px", "supercalifrag") == "0,50 supercalifrag");
+    CHECK(lines("text-indent:30px", "superc") == "30,50 superc");
+    CHECK(lines("overflow-wrap:break-word", "supercalifrag") == "150,0 super | 150,20 calif | 150,40 rag");
+    CHECK(lines("white-space:nowrap", "ab cd ef") == "150,0 ab cd ef");
+    CHECK(lines("white-space:pre", "ab cd ef") == "150,0 ab cd ef");
+    CHECK(lines("white-space:pre-wrap", "supercal ab") == "0,50 supercal ab");
+    CHECK(lines_of(css + "#f{width:200px}#w{word-break:break-all}", "<div id=w><p id=f></p>word</div>") == "0,50 word");
+    CHECK(lines_of(css + "#g{float:right;width:100px;height:70px}#f{width:180px}",
+                   "<div id=w><p id=f></p><p id=g></p>supercalifrag</div>") == "0,120 supercalifrag");
+    // The second float ends first, and the line fits from there.
+    CHECK(lines_of(css + "#g{float:left;width:30px;height:20px}", "<div id=w><p id=f></p><p id=g></p>abcd</div>") ==
+          "150,20 abcd");
+}
+
+// CSS 2.1 §16.1: text beside a block is in an anonymous box, which indents
+// when it holds the first line.
+void test_text_indent_beside_blocks() {
+    const std::string css = "div{text-indent:30px}p{text-indent:0}.f{float:left;width:50px;height:10px}.o{position:absolute}";
+    CHECK(lines_of(css, "<div>ab<p>x</p>cd</div>") == "30,0 ab | 0,20 x | 0,40 cd");
+    CHECK(lines_of(css, "<div>ab<br>cd<p>x</p></div>") == "30,0 ab | 0,20 cd | 0,40 x");
+    CHECK(lines_of(css, "<div><p class=f></p>ab</div>") == "80,0 ab");
+    CHECK(lines_of(css, "<div><p class=o></p>ab<p>x</p></div>") == "30,0 ab | 0,20 x");
+    CHECK(lines_of(css, "<div><p></p>ab</div>") == "0,0 ab");
 }

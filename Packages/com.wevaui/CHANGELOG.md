@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays visible until a transition to `hidden` ends.
 
 ### Fixed
+- Text that may break anywhere no longer hangs the page inside an inline element
+  whose padding is wider than the line.
+- Text and inline blocks move below floats that leave too little room beside
+  them, and `text-indent` applies to text that shares its parent with a block.
 - `order` places grid items, and decides which of two overlapping flex or grid
   items is on top.
 - An underline runs through nested elements, in the color of the element that
