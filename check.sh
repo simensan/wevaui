@@ -979,6 +979,14 @@ if [ -x "$GODOT" ]; then
     # in: a Node2D inside a clipped Control inside two containers.
     scene_step "gallery hover" gallery_hover_test.tscn "godot gallery hover:"
 
+    scene_step "borders" border_tests.tscn "godot borders:"
+    scene_step "form baselines" form_baseline_tests.tscn "godot form baselines:"
+    scene_step "item context" item_context_tests.tscn "godot item context:"
+    scene_step "range selectors" range_selector_tests.tscn "godot range selectors:"
+    scene_step "explicit validity" explicit_validity_tests.tscn "godot explicit validity:"
+    scene_step "validity snapshot" validity_snapshot_tests.tscn "godot validity snapshot:"
+    scene_step "texture lifetime" texture_lifetime_tests.tscn "godot texture lifetime:"
+
     # A handler that reloads mid-delivery must not write through the stale
     # handle, a normal element painted after a blended one must be on top of
     # it, and so must the nodes after the page. The pixel half needs a
