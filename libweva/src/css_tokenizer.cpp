@@ -1,6 +1,6 @@
 #include "weva/css_token.h"
 #include "weva/charconv_compat.h"
-#include "weva/html.h"   // append_utf8
+#include "weva/html.h"   // append_utf8, skip_byte_order_mark
 
 #include <charconv>
 #include <cstring>
@@ -98,7 +98,7 @@ bool CssTokenizer::tokenize(std::vector<CssToken>* out, CssParseError* error) {
     out_ = out;
     error_ = error;
     out->clear();
-    pos_ = 0; line_ = 1; column_ = 1;
+    pos_ = skip_byte_order_mark(src_); line_ = 1; column_ = 1;
 
     while (!at_end()) {
         mark_token_start();

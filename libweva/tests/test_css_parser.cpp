@@ -309,3 +309,12 @@ void test_css_error_recovery_matches_chrome() {
     CHECK(p.run(deep, /*strict=*/false));
     CHECK(p.sheet.rules.size() == 2);
 }
+
+// A file saved as "UTF-8 with BOM" keeps its first rule, or its first import.
+void test_byte_order_mark() {
+    P p;
+    CHECK(p.run("\xEF\xBB\xBF:root{--ink:red}"));
+    CHECK_EQ(sheet_text(p.sheet.rules), ":root{--ink:red;}");
+    CHECK(p.run("\xEF\xBB\xBF@import 'a.css';"));
+    CHECK_EQ(sheet_text(p.sheet.rules), "@import \"a.css\"{}");
+}

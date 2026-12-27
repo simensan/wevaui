@@ -84,7 +84,7 @@ bool HtmlTokenizer::tokenize(std::vector<HtmlToken>* out, HtmlParseError* error)
     error_ = error;
     out->clear();
     buf_.clear();
-    pos_ = 0; line_ = 1; column_ = 1;
+    pos_ = skip_byte_order_mark(src_); line_ = 1; column_ = 1;
 
     while (!at_end()) {
         if (peek() == '<') {

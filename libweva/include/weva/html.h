@@ -109,6 +109,11 @@ private:
 bool is_unicode_whitespace(uint32_t cp);
 // Appends `cp` to `out` as UTF-8. False for surrogates and out-of-range.
 bool append_utf8(uint32_t cp, std::string* out);
+// Where the text of a file starts: past a UTF-8 byte order mark, which editors
+// write and hosts pass on.
+inline std::size_t skip_byte_order_mark(std::string_view file) {
+    return file.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
+}
 
 namespace html_elements {
 bool is_void(std::string_view tag);

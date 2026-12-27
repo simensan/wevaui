@@ -310,6 +310,13 @@ void test_html_formatting_reconstruction_matches_chrome() {
     check_body_shapes(cases);
 }
 
+// A byte order mark is not text, which would have opened the body.
+void test_html_byte_order_mark() {
+    P p;
+    CHECK(p.run("\xEF\xBB\xBF<title>t</title><p>x</p>"));
+    CHECK_EQ(shape(p.doc.get()), "html(head(title('t')) body(p('x')))");
+}
+
 // An end tag closes what is open inside its element, up to a table cell, a
 // template or the like; one with no meaning of its own (</span>, </x>) is
 // ignored when a block is open inside it.
