@@ -1387,8 +1387,9 @@ size_t weva_document_missing_assets(weva_document_t doc, char* buffer, size_t ca
 size_t weva_document_css_diagnostics(weva_document_t doc, char* buffer, size_t capacity);
 
 /* The HTML parse errors the last load_html / reload_html recovered from --
- * a stray or mismatched end tag, an end tag on a void element, an element
- * still open at the end of input -- one per line as "line:column: message",
+ * a stray or mismatched end tag, an end tag on a void element, a tag or
+ * comment that never ends, a '<' that opens neither, an element still open at
+ * the end of input -- one per line as "line:column: message",
  * positions 1-based in the markup as given. The document is still loaded;
  * these say where it may not be what the author meant. Same buffer
  * convention as css_diagnostics. Available since ABI minor 34. */

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Lifetime across the calls that replace or shrink what the document holds.
@@ -31,35 +32,38 @@ std::string tag_of(weva_document_t d, weva_element_t e) {
 
 } // namespace
 
-// A parse failure leaves the loaded document exactly as it was. It used to
-// free the live tree first and return before any of the caches that point
-// into it were reset.
+// A refused load leaves the loaded document exactly as it was. It used to free
+// the live tree first and return before any of the caches that point into it
+// were reset. Markup is never refused: cut off anywhere, it loads as what is
+// whole of it, as in a browser, and handles into the old page go quiet.
 void test_abi_failed_load_keeps_document() {
-    weva_document_t d = make();
-    CHECK(weva_document_load_html(d, "<div id=a><input id=f value='hello world'></div>", 49) == WEVA_OK);
-    weva_document_update(d, 0);
-    const weva_element_t f = weva_document_query(d, "#f");
-    CHECK(weva_document_set_focus(d, f) == WEVA_OK);
-    weva_document_update(d, 0);
+    const std::pair<const char*, const char*> cut[] = {
+        {nullptr, nullptr}, {"<", "<"}, {"a<div", "a"}, {"a<div id='a", "a"}, {"</", "</"}, {"a<!--", "a"}};
+    for (const auto& [html, text] : cut) {
+        weva_document_t d = make();
+        const char* page = "<div id=a><input id=f value='hello world'></div>";
+        CHECK(weva_document_load_html(d, page, std::strlen(page)) == WEVA_OK);
+        weva_document_update(d, 0);
+        const weva_element_t f = weva_document_query(d, "#f");
+        CHECK(weva_document_set_focus(d, f) == WEVA_OK);
+        weva_document_update(d, 0);
 
-    // Whatever the tokenizer rejects, rejecting it must not cost the page.
-    const char* rejected[] = {"<", "<div", "<div id='a", "</", "<!--"};
-    int failures = 0;
-    for (const char* bad : rejected) {
-        if (weva_document_load_html(d, bad, std::strlen(bad)) != WEVA_OK) {
-            ++failures;
-            CHECK(tag_of(d, f) == "input");
-            CHECK(weva_document_query(d, "#a") != WEVA_ELEMENT_NONE);
-            weva_document_set_pointer(d, 10, 10, 0);
-            (void)weva_document_is_animating(d);
-            weva_document_key(d, WEVA_KEY_RIGHT, 0, 1);
-            weva_document_key(d, WEVA_KEY_RIGHT, 0, 0);
-            CHECK(weva_document_update(d, 0.016) == WEVA_OK);
+        const weva_status loaded = weva_document_load_html(d, html, html ? std::strlen(html) : 5);
+        CHECK(loaded == (html ? WEVA_OK : WEVA_ERR_INVALID_ARGUMENT));
+        CHECK_EQ(tag_of(d, f), html ? "" : "input");
+        CHECK((weva_document_query(d, "#a") == WEVA_ELEMENT_NONE) == (html != nullptr));
+        weva_document_set_pointer(d, 10, 10, 0);
+        (void)weva_document_is_animating(d);
+        weva_document_key(d, WEVA_KEY_RIGHT, 0, 1);
+        weva_document_key(d, WEVA_KEY_RIGHT, 0, 0);
+        CHECK(weva_document_update(d, 0.016) == WEVA_OK);
+        if (html) {
+            char body[16] = {};
+            weva_element_text(d, weva_document_query(d, "body"), body, sizeof(body));
+            CHECK_EQ(std::string(body), text);
         }
+        weva_document_destroy(d);
     }
-    // At least one of them is a parse error, or this test tests nothing.
-    CHECK(failures > 0);
-    weva_document_destroy(d);
 }
 
 // Between a successful load and the next update the old box tree still exists

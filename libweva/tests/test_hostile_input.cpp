@@ -9,9 +9,9 @@
 #include "weva/selector.h"
 #include "weva_c.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
-#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>

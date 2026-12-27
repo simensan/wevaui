@@ -13,9 +13,10 @@ struct P {
     HtmlParseError error;
     Ref<Document> doc;
 
-    bool run(std::string_view src, bool strict = true) {
+    bool run(std::string_view src, bool strict = true, std::vector<HtmlParseError>* reported = nullptr) {
         ParseOptions o;
         o.strict = strict;
+        o.diagnostics = reported;
         doc = parse_html(src, &symbols, o, &error);
         return static_cast<bool>(doc);
     }
@@ -308,6 +309,77 @@ void test_html_formatting_reconstruction_matches_chrome() {
          "a[href=x](div(\"t\"))"},
     };
     check_body_shapes(cases);
+}
+
+// What a browser reads from markup with mistakes in it, as Chrome builds it:
+// nothing refuses the document, and each mistake is reported once.
+void test_html_tokenizer_recovery_matches_chrome() {
+    struct Case { const char* html; const char* body; int reported; };
+    const Case cases[] = {
+        {"<p>HP < 50</p>", "p('HP < 50')", 1},
+        {"<p>1 << 2</p>", "p('1 << 2')", 2},
+        {"a <", "'a <'", 1},
+        {"a </", "'a </'", 1},
+        {"<1bad>b", "'<1bad>b'", 1},
+        {"</ x>b", "'b'", 1},
+        {"</>b", "'b'", 1},
+        {"<?xml version=\"1.0\"?><p>x</p>", "p('x')", 1},
+        {"<p>x</p><!b>y", "p('x') 'y'", 1},
+        {"<p>x</p><![CDATA[x > y]]>z", "p('x') ' y]]>z'", 1},
+        {"x<!-- unterminated <p>a</p>", "'x'", 1},
+        {"<p>x</p><!-->y", "p('x') 'y'", 1},
+        {"<p>x</p><!--->y-->", "p('x') 'y-->'", 1},
+        {"<p>x</p><!-- a --!>y", "p('x') 'y'", 1},
+        {"<p>x</p><!-- a -- b -->y", "p('x') 'y'", 0},
+        {"x<!doctype", "'x'", 1},
+        {"a<div", "'a'", 1},
+        {"<p>a</p><p title='unclosed>b</p>", "p('a')", 1},
+        {"<p>a</p x=\">\">y", "p('a') 'y'", 1},
+        {"<p>a</p/>y", "p('a') 'y'", 1},
+        {"<div>a</div", "div('a')", 2},   // the end tag, and the element it left open
+        {"<textarea>a</textarea x>y", "textarea('a') 'y'", 1},
+        {"<o:p>x</o:p>y", "o:p('x') 'y'", 0},
+        {"<x.y a=1>t</x.y>z", "x.y('t') 'z'", 0},
+    };
+    for (const Case& c : cases) {
+        P p;
+        std::vector<HtmlParseError> reported;
+        CHECK(p.run(c.html, /*strict=*/false, &reported));
+        if (!p.doc) continue;
+        const std::string html = shape(p.doc.get());
+        CHECK_EQ(std::string(c.html) + " " + html, std::string(c.html) + " html(head body(" + c.body + "))");
+        CHECK_EQ(std::string(c.html) + " " + std::to_string(reported.size()),
+                 std::string(c.html) + " " + std::to_string(c.reported));
+    }
+    struct Attribute { const char* html; const char* name; const char* value; int reported; };
+    const Attribute attributes[] = {
+        {"<img src=icons/a.png>", "src", "icons/a.png", 0},
+        {"<img src=a.png/>", "src", "a.png/", 0},
+        {"<p a=/>", "a", "/", 0},
+        {"<p / class=x>", "class", "x", 1},
+        {"<p/class=x>", "class", "x", 1},
+        {"<p =x>", "=x", "", 1},
+        {"<p ==x>", "=", "x", 1},
+        {"<p \"x\">", "\"x\"", "", 1},
+        {"<p a'b=c>", "a'b", "c", 1},
+        {"<p a=b'c>", "a", "b'c", 0},
+        {"<p a=>", "a", "", 0},
+    };
+    for (const Attribute& c : attributes) {
+        P p;
+        std::vector<HtmlParseError> reported;
+        CHECK(p.run(c.html, /*strict=*/false, &reported));
+        if (!p.doc) continue;
+        const Element& e = static_cast<Element&>(*p.doc->children()[0]->children()[1]->children()[0]);
+        CHECK(e.has_attribute(c.name));
+        CHECK_EQ(std::string(c.html) + " " + std::string(e.get_attribute(c.name)) + " " + std::to_string(reported.size()),
+                 std::string(c.html) + " " + c.value + " " + std::to_string(c.reported));
+    }
+    // A construct that never ends is reported where it starts.
+    P p;
+    std::vector<HtmlParseError> reported;
+    CHECK(p.run("<p>a</p>\n <!-- b\n\n", /*strict=*/false, &reported));
+    CHECK(reported.size() == 1 && reported[0].line == 2 && reported[0].column == 2);
 }
 
 // A byte order mark is not text, which would have opened the body.

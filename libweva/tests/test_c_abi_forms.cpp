@@ -1298,6 +1298,10 @@ void test_abi_html_diagnostics() {
     // The document still loaded, recovered the way a browser would.
     weva_document_update(doc.d, 0);
     CHECK(weva_document_query(doc.d, "section") != WEVA_ELEMENT_NONE);
+    // Text and tags no tokenizer rule allows cost themselves, not the document.
+    const char* less = "<section>HP < 50<img src=icons/a.png></section>";
+    CHECK(weva_document_load_html(doc.d, less, std::strlen(less)) == WEVA_OK);
+    CHECK(diagnostics().find("1:13") == 0 && diagnostics().find('\n') == std::string::npos);
     // A reload replaces the list.
     const char* clean = "<div id=a>fine</div>";
     CHECK(weva_document_reload_html(doc.d, clean, std::strlen(clean)) == WEVA_OK);

@@ -9,8 +9,9 @@ namespace {
 bool is_tag_name_start(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
+// §13.2.5.8: once begun, a name takes any character but these.
 bool is_tag_name_char(char c) {
-    return is_tag_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '_';
+    return c != '>' && c != '/' && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f';
 }
 char ascii_to_lower(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
@@ -21,8 +22,8 @@ bool is_ascii_letter_or_digit(char c) {
 
 } // namespace
 
-HtmlTokenizer::HtmlTokenizer(std::string_view source, SymbolTable* symbols)
-    : src_(source), symbols_(symbols) {}
+HtmlTokenizer::HtmlTokenizer(std::string_view source, SymbolTable* symbols, const ParseOptions& options)
+    : src_(source), symbols_(symbols), options_(options) {}
 
 uint32_t HtmlTokenizer::peek_codepoint(int* len) const {
     *len = 1;
@@ -80,6 +81,20 @@ bool HtmlTokenizer::fail(std::string_view message) {
     return false;
 }
 
+bool HtmlTokenizer::recover(std::string_view message) {
+    if (options_.strict) return fail(message);
+    // What never ends is reported where it starts, not at the end of the file.
+    const bool unended = at_end();
+    options_.report({std::string(message), unended ? token_line_ : line_, unended ? token_column_ : column_});
+    return true;
+}
+
+// Whether the '<' here begins a tag or a comment. Any other is text.
+bool HtmlTokenizer::opens_markup() const {
+    const char next = pos_ + 1 < src_.size() ? src_[pos_ + 1] : '\0';
+    return is_tag_name_start(next) || next == '!' || next == '?' || (next == '/' && pos_ + 2 < src_.size());
+}
+
 bool HtmlTokenizer::tokenize(std::vector<HtmlToken>* out, HtmlParseError* error) {
     error_ = error;
     out->clear();
@@ -87,12 +102,13 @@ bool HtmlTokenizer::tokenize(std::vector<HtmlToken>* out, HtmlParseError* error)
     pos_ = skip_byte_order_mark(src_); line_ = 1; column_ = 1;
 
     while (!at_end()) {
-        if (peek() == '<') {
+        if (peek() == '<' && (options_.strict || opens_markup())) {
             flush_text(out);
             if (!consume_tag(out)) return false;
-        } else if (!consume_text()) {
-            return false;
+            continue;
         }
+        if (peek() == '<') recover("Expected tag name after '<'");
+        if (!consume_text()) return false;
     }
     flush_text(out);
     HtmlToken eof;
@@ -139,6 +155,7 @@ bool HtmlTokenizer::consume_tag(std::vector<HtmlToken>* out) {
         advance();
         return consume_end_tag(out);
     }
+    if (peek() == '?') return consume_bogus_comment("Expected tag name after '<'", out);
     return consume_start_tag(out);
 }
 
@@ -160,24 +177,7 @@ bool HtmlTokenizer::consume_start_tag(std::vector<HtmlToken>* out) {
     t.line = token_line_;
     t.column = token_column_;
 
-    while (!at_end()) {
-        skip_whitespace();
-        if (at_end()) break;
-        char c = peek();
-        if (c == '>') break;
-        if (c == '/') {
-            advance();
-            skip_whitespace();
-            if (peek() != '>') return fail("Expected '>' after '/'");
-            t.self_closing = true;
-            break;
-        }
-        HtmlAttribute attr;
-        if (!read_attribute(&attr)) return false;
-        t.attributes.push_back(std::move(attr));
-    }
-    if (at_end() || peek() != '>') return fail("Unterminated start tag");
-    advance();
+    if (!read_attributes(&t)) return !options_.strict;
     const std::string_view tag = symbols_->text(t.name);
     const bool self_closing = t.self_closing;
     out->push_back(std::move(t));
@@ -192,6 +192,28 @@ bool HtmlTokenizer::consume_start_tag(std::vector<HtmlToken>* out) {
         }
     }
     return true;
+}
+
+bool HtmlTokenizer::read_attributes(HtmlToken* tag) {
+    for (;;) {
+        skip_whitespace();
+        if (at_end()) {
+            recover(tag->kind == HtmlTokenKind::StartTag ? "Unterminated start tag" : "Unterminated end tag");
+            return false;
+        }
+        const char c = peek();
+        if (c == '>') { advance(); return true; }
+        if (c == '/') {
+            advance();
+            skip_whitespace();
+            tag->self_closing = peek() == '>';
+            if (!tag->self_closing && !at_end() && !recover("Expected '>' after '/'")) return false;
+            continue;
+        }
+        HtmlAttribute attr;
+        if (!read_attribute(&attr)) return false;
+        tag->attributes.push_back(std::move(attr));
+    }
 }
 
 bool HtmlTokenizer::consume_raw_text(std::string_view tag, bool decode_entities) {
@@ -217,32 +239,37 @@ bool HtmlTokenizer::consume_raw_text(std::string_view tag, bool decode_entities)
 }
 
 bool HtmlTokenizer::consume_end_tag(std::vector<HtmlToken>* out) {
-    if (!is_tag_name_start(peek())) return fail("Expected tag name after '</'");
+    if (!is_tag_name_start(peek())) return consume_bogus_comment("Expected tag name after '</'", out);
     HtmlToken t;
     t.kind = HtmlTokenKind::EndTag;
     t.name = read_tag_name();
     t.line = token_line_;
     t.column = token_column_;
     skip_whitespace();
-    if (at_end() || peek() != '>') return fail("Unterminated end tag");
-    advance();
+    if (!at_end() && peek() != '>' && !recover("Expected '>' after the name of an end tag")) return false;
+    // Attributes here mean nothing, but a '>' in the value of one does not end
+    // the tag.
+    if (!read_attributes(&t)) return !options_.strict;
+    t.attributes.clear();
+    t.self_closing = false;
     out->push_back(std::move(t));
     return true;
 }
 
 bool HtmlTokenizer::read_attribute(HtmlAttribute* out) {
     std::string name;
+    bool reported = false;
     while (!at_end()) {
         int len = 0;
         uint32_t cp = peek_codepoint(&len);
         char c = peek();
-        if (is_unicode_whitespace(cp) || c == '/' || c == '>' || c == '=' ||
-            c == '"' || c == '\'') {
-            break;
+        if (is_unicode_whitespace(cp) || c == '/' || c == '>' || (c == '=' && !name.empty())) break;
+        if ((c == '=' || c == '"' || c == '\'') && !reported) {
+            if (!recover("Expected attribute name")) return false;
+            reported = true;
         }
         for (int i = 0; i < len; ++i) { name.push_back(ascii_to_lower(peek())); advance(); }
     }
-    if (name.empty()) return fail("Expected attribute name");
     out->name = symbols_->intern(name);
 
     skip_whitespace();
@@ -267,7 +294,7 @@ bool HtmlTokenizer::read_attribute_value(std::string* out) {
             out->push_back(peek());
             advance();
         }
-        if (at_end()) return fail("Unterminated attribute value");
+        if (at_end()) { recover("Unterminated attribute value"); return false; }
         advance();
         return true;
     }
@@ -275,7 +302,7 @@ bool HtmlTokenizer::read_attribute_value(std::string* out) {
         int len = 0;
         uint32_t cp = peek_codepoint(&len);
         char ch = peek();
-        if (is_unicode_whitespace(cp) || ch == '>' || ch == '/') break;
+        if (is_unicode_whitespace(cp) || ch == '>') break;
         std::string resolved;
         if (ch == '&' && try_consume_entity(&resolved)) {
             *out += resolved;
@@ -295,34 +322,52 @@ bool HtmlTokenizer::consume_markup_declaration(std::vector<HtmlToken>* out) {
         for (int i = 0; i < 7; ++i) advance();
         return consume_doctype(out);
     }
-    return fail("Unknown markup declaration");
+    return consume_bogus_comment("Unknown markup declaration", out);
+}
+
+// §13.2.5.41: `<!x>`, `<?x>` and `</ x>` are comments that end at any '>'.
+bool HtmlTokenizer::consume_bogus_comment(std::string_view message, std::vector<HtmlToken>* out) {
+    if (!recover(message)) return false;
+    HtmlToken t;
+    t.kind = HtmlTokenKind::Comment;
+    t.line = token_line_;
+    t.column = token_column_;
+    while (!at_end() && peek() != '>') { t.text.push_back(peek()); advance(); }
+    advance();
+    out->push_back(std::move(t));
+    return true;
 }
 
 bool HtmlTokenizer::consume_comment(std::vector<HtmlToken>* out) {
-    std::string body;
-    while (!at_end()) {
-        // Matches C#'s bound exactly: pos+2 < length, so a comment ending at
-        // the very last byte of the buffer is treated as unterminated.
-        if (peek() == '-' && pos_ + 2 < src_.size() &&
-            src_[pos_ + 1] == '-' && src_[pos_ + 2] == '>') {
-            advance(); advance(); advance();
-            HtmlToken t;
-            t.kind = HtmlTokenKind::Comment;
-            t.text = std::move(body);
-            t.line = token_line_;
-            t.column = token_column_;
-            out->push_back(std::move(t));
-            return true;
+    HtmlToken t;
+    t.kind = HtmlTokenKind::Comment;
+    t.line = token_line_;
+    t.column = token_column_;
+    // `<!-->` and `<!--->` are whole comments, and `--!>` ends one.
+    std::size_t end = starts_with(">") ? 1 : starts_with("->") ? 2 : 0;
+    if (end && !recover("Comment closed where it opens")) return false;
+    while (!end) {
+        if (at_end()) {
+            if (!recover("Unterminated comment")) return false;
+            break;
         }
-        body.push_back(peek());
+        if (starts_with("-->")) { end = 3; break; }
+        if (starts_with("--!>")) {
+            if (!recover("Comment closed by '--!>'")) return false;
+            end = 4;
+            break;
+        }
+        t.text.push_back(peek());
         advance();
     }
-    return fail("Unterminated comment");
+    for (; end; --end) advance();
+    out->push_back(std::move(t));
+    return true;
 }
 
 bool HtmlTokenizer::consume_doctype(std::vector<HtmlToken>* out) {
     while (!at_end() && peek() != '>') advance();
-    if (at_end()) return fail("Unterminated DOCTYPE");
+    if (at_end() && !recover("Unterminated DOCTYPE")) return false;
     advance();
     HtmlToken t;
     t.kind = HtmlTokenKind::DocType;

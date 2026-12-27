@@ -288,9 +288,6 @@ constexpr std::size_t kMaxOpenElements = 640;
 // a tree that grew with the square of the markup.
 constexpr std::size_t kMaxFormattingElements = 32;
 
-// Parse errors kept for a host's diagnostics.
-constexpr std::size_t kMaxDiagnostics = 1000;
-
 // Where the next node goes. stack[0] is the document, which Chrome's count of
 // open elements does not include.
 Node* insertion_parent(const Stack& stack) {
@@ -450,7 +447,7 @@ bool try_adoption_agency(Stack* stack, std::vector<Element*>* afl) {
 Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
                          const ParseOptions& options, HtmlParseError* error) {
     std::vector<HtmlToken> raw;
-    HtmlTokenizer tokenizer(source, symbols);
+    HtmlTokenizer tokenizer(source, symbols, options);
     if (!tokenizer.tokenize(&raw, error)) return Ref<Document>();
 
     std::vector<HtmlToken> tokens = normalize_fragment(raw, symbols);
@@ -467,8 +464,7 @@ Ref<Document> parse_html(std::string_view source, SymbolTable* symbols,
     // A recovery strict mode would have failed on, kept for a host's
     // diagnostics when it asked for them.
     auto note = [&](const std::string& msg, const HtmlToken& t) {
-        if (options.diagnostics && options.diagnostics->size() < kMaxDiagnostics)
-            options.diagnostics->push_back(HtmlParseError{msg, t.line, t.column});
+        options.report(HtmlParseError{msg, t.line, t.column});
     };
     std::size_t open_past_limit = 0;
 
