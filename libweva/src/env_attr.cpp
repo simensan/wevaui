@@ -249,19 +249,35 @@ bool format_attr(std::string_view raw, std::string_view type, std::string* out) 
     return false;
 }
 
-std::string resolve_attr_internal(std::string_view value, const Element& e, int depth);
+// As one CSS string token, whatever the text holds.
+std::string quoted(std::string_view text) {
+    std::string out = "\"";
+    for (char c : text) {
+        if (c == '\n' || c == '\r' || c == '\f') {
+            out += c == '\n' ? "\\a " : c == '\r' ? "\\d " : "\\c ";
+            continue;
+        }
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out += '"';
+}
 
-std::string resolve_attr_call(std::string_view inside, const Element& e, int depth) {
+std::string resolve_attr_internal(std::string_view value, const Element& e, bool quote_strings, int depth);
+
+std::string resolve_attr_call(std::string_view inside, const Element& e, bool quote_strings, int depth) {
     std::string head, fallback;
     bool has_fallback = false;
     split_first_comma(inside, &head, &fallback, &has_fallback);
     head = trim(head);
+    std::string name = head, type = "string";
+    const auto as_token = [&] { return quote_strings && (type == "string" || type == "raw-string"); };
     auto fb = [&] {
-        return has_fallback ? resolve_attr_internal(trim(fallback), e, depth + 1) : std::string();
+        if (has_fallback) return resolve_attr_internal(trim(fallback), e, quote_strings, depth + 1);
+        return as_token() ? quoted({}) : std::string();
     };
     if (head.empty()) return fb();
 
-    std::string name = head, type = "string";
     if (auto sp = head.find_first_of(" \t"); sp != std::string::npos) {
         name = trim(std::string_view(head).substr(0, sp));
         type = ascii_lower(trim(std::string_view(head).substr(sp + 1)));
@@ -269,23 +285,31 @@ std::string resolve_attr_call(std::string_view inside, const Element& e, int dep
     }
 
     if (!e.has_attribute(name)) return fb();
+    if (as_token()) return quoted(e.get_attribute(name));
     std::string formatted;
     if (format_attr(e.get_attribute(name), type, &formatted)) return formatted;
     return fb();
 }
 
-std::string resolve_attr_internal(std::string_view value, const Element& e, int depth) {
+std::string resolve_attr_internal(std::string_view value, const Element& e, bool quote_strings, int depth) {
     if (depth > kMaxDepth) return std::string();
     if (!has_ci(value, "attr(")) return std::string(value);
 
     std::string sb;
     std::size_t i = 0;
+    char quote = '\0';
     while (i < value.size()) {
-        if (starts_with_ci(value, i, "attr(")) {
+        const char c = value[i];
+        if (quote != '\0') {
+            if (c == '\\' && i + 1 < value.size()) sb.push_back(value[i++]);
+            else if (c == quote) quote = '\0';
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (starts_with_ci(value, i, "attr(")) {
             std::size_t paren = i + 4;
             std::size_t end = find_matching_paren(value, paren);
             if (end == std::string_view::npos) { sb.append(value.substr(i)); break; }
-            sb += resolve_attr_call(value.substr(paren + 1, end - paren - 1), e, depth);
+            sb += resolve_attr_call(value.substr(paren + 1, end - paren - 1), e, quote_strings, depth);
             i = end + 1;
             continue;
         }
@@ -334,8 +358,8 @@ bool resolve_env(std::string_view value, std::string* resolved) {
     return resolve_env(value, EnvironmentVariables::instance(), resolved);
 }
 
-std::string resolve_attr(std::string_view value, const Element& element) {
-    return resolve_attr_internal(value, element, 0);
+std::string resolve_attr(std::string_view value, const Element& element, bool quote_strings) {
+    return resolve_attr_internal(value, element, quote_strings, 0);
 }
 
 } // namespace weva

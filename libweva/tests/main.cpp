@@ -93,6 +93,7 @@
     X(test_container_conditional_cascade) \
     X(test_supports) \
     X(test_pseudo_elements) \
+    X(test_pseudo_cascade_like_an_element) \
     X(test_match_cache) \
     X(test_match_cache_keys) \
     X(test_match_cache_is_bounded) \
@@ -337,6 +338,7 @@
     X(test_abi_incremental_grid_animation) \
     X(test_abi_incremental_corpus) \
     X(test_abi_incremental_selector_reach) \
+    X(test_abi_incremental_generated_attr) \
     X(test_abi_events) \
     X(test_abi_caret) \
     X(test_abi_binding_text) \

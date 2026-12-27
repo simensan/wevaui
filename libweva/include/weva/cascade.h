@@ -114,6 +114,8 @@ struct CascadeKey {
 int compare_for_cascade(const MatchedDeclaration& x, const MatchedDeclaration& y);
 int compare_for_cascade(const CascadeKey& x, const CascadeKey& y);
 
+struct CascadePhaseProfile;
+
 struct OriginatedStylesheet {
     const Stylesheet* sheet = nullptr;
     DeclarationOrigin origin = DeclarationOrigin::Author;
@@ -340,9 +342,14 @@ private:
     std::string layer_prefix_;
     int layer_ordinal_for(std::string_view name);
     int compare_keyframe_layers(int left, int right) const;
+    // Turns sorted matches into a computed style, for an element and for a
+    // pseudo-element alike. `e` is the element attr() reads.
+    void apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,
+                            const std::vector<Declaration>& inline_expanded, const ComputedStyle* parent,
+                            CascadePhaseProfile& profile, ComputedStyle* out) const;
     // Resolves one element's custom properties: CSS-wide keywords, `@property`
     // syntax validation, and initial-value seeding. Runs before substitution.
-    void resolve_custom_properties(ComputedStyle* out, const ComputedStyle* parent) const;
+    void resolve_custom_properties(const Element& e, ComputedStyle* out, const ComputedStyle* parent) const;
     void resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                    const std::vector<MatchedDeclaration>& matches, uint64_t generation) const;
 

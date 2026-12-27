@@ -293,6 +293,38 @@ void check_with_sheet(const char* label, const char* html, const char* css, cons
 
 }   // namespace
 
+void test_abi_incremental_generated_attr() {
+    const char* html = "<div id=a data-badge=3 data-w=20>chip</div><div id=b data-badge=3>next</div>";
+    const char* const sheets[] = {
+        "#a::after{content:attr(data-badge)}",
+        "#a{--n:attr(data-badge)} #a::after{content:'[' var(--n) ']'}",
+        "#a::after{content:'';display:block;height:9px;background:red;width:attr(data-w px)}",
+    };
+    for (const char* css : sheets) {
+        check_with_sheet(css, html, css, "#a", "data-badge", "433");
+        check_with_sheet(css, html, css, "#a", "data-badge", nullptr);
+        check_with_sheet(css, html, css, "#a", "data-w", "50");
+    }
+    // The same through a binding: the counter in a bound attribute.
+    IncrementalBindingData data;
+    data.values["n"] = "3";
+    weva_binding_source source{&data, &IncrementalBindingData::read, &IncrementalBindingData::count};
+    const char* bound = "<div id=a data-badge='{{n}}'>chip</div>";
+    const auto cfg = config();
+    const auto doc = weva_document_create(&cfg);
+    weva_document_add_css(doc, sheets[0], std::strlen(sheets[0]));
+    weva_document_set_binding_source(doc, &source);
+    weva_document_load_html(doc, bound, std::strlen(bound));
+    weva_document_refresh_bindings(doc);
+    weva_document_update(doc, 0);
+    const Frame before = capture(doc);
+    data.values["n"] = "433";
+    weva_document_refresh_bindings(doc);
+    weva_document_update(doc, 0);
+    CHECK(!same_geometry(before, capture(doc)));
+    weva_document_destroy(doc);
+}
+
 void test_abi_display_change_preserves_descendant_inputs() {
     std::string html = "<section id=panel><div id=child></div><div class=inner><div id=deep></div></div>";
     for (int i = 0; i < 250; ++i) html += "<div class=row></div>";
