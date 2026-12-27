@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A fading element that is only a shape and its glow no longer costs a surface the
   size of the page.
+- The `border-image` shorthand works, with URLs and gradients, and `border` resets
+  it. `border-image-outset` is honoured, repeated edges scale with the border, and
+  slices are filtered smoothly instead of by nearest pixel.
 - Scrolling a long list costs what comes into view, not the length of the list.
 - Content that a transform moves into a scroller's view is drawn.
 - A font size of many thousand pixels no longer runs out of memory.

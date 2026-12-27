@@ -265,6 +265,54 @@ bool expand_border_radius(const std::vector<std::string_view>& t,
     return true;
 }
 
+// `border-image` (CSS Backgrounds 3, 6.7): `<source> || <slice> [ / <width> |
+// / <width>? / <outset> ]? || <repeat>{1,2}`, with `fill` before or after the
+// slices. Without parts it gives the initial values.
+bool expand_border_image(const std::vector<std::string_view>& t, std::vector<ShorthandLonghand>* out) {
+    enum { Slice, Width, Outset, kParts };
+    std::string source, repeat, parts[kParts];
+    int part = Slice, counts[kParts] = {}, repeats = 0;
+    bool fill = false, open = false;   // open: the last token belongs to the slices
+    for (std::string_view s : t) {
+        const bool amount = is_number(s) || is_length_or_percentage(s) || is_math_function(s);
+        if (s == "/") {
+            if (!open || !counts[Slice] || ++part >= kParts) return true;
+            continue;
+        }
+        if (iequals(s, "fill") && part == Slice && !fill && (open || !counts[Slice])) {
+            fill = open = true;
+        } else if ((amount || (iequals(s, "auto") && part == Width)) && (open || !counts[Slice])) {
+            if (s.front() == '-' || ++counts[part] > 4) return true;
+            if (part == Slice && !is_number(s) && s.back() != '%' && !is_math_function(s)) return true;
+            if (!parts[part].empty()) parts[part] += ' ';
+            parts[part] += s;
+            open = true;
+        } else {
+            if (open && part > Slice && !counts[part]) return true;   // a slash with nothing after it
+            open = false;
+            if (iequals(s, "stretch") || iequals(s, "repeat") || iequals(s, "round") || iequals(s, "space")) {
+                if (++repeats > 2) return true;
+                if (!repeat.empty()) repeat += ' ';
+                repeat += s;
+            } else if (source.empty() && (iequals(s, "none") || istarts_with(s, "url(") ||
+                                          s.find("gradient(") != std::string_view::npos)) {
+                source = s;
+            } else {
+                return true;
+            }
+        }
+    }
+    if (open && !counts[part] && !(part == Slice && fill)) return true;
+    if (fill && !counts[Slice]) return true;
+    if (fill) parts[Slice] += " fill";
+    emit(out, "border-image-source", source.empty() ? "none" : source);
+    emit(out, "border-image-slice", parts[Slice].empty() ? "100%" : parts[Slice]);
+    emit(out, "border-image-width", parts[Width].empty() ? "1" : parts[Width]);
+    emit(out, "border-image-outset", parts[Outset].empty() ? "0" : parts[Outset]);
+    emit(out, "border-image-repeat", repeat.empty() ? "stretch" : repeat);
+    return true;
+}
+
 // `background` and `mask` (CSS Backgrounds 3, 3.10; CSS Masking 1, 6.9):
 // comma-separated layers, each part in any order, `/ size` after a position.
 bool expand_layers(const std::vector<std::string_view>& t, bool mask, std::vector<ShorthandLonghand>* out) {
@@ -434,7 +482,11 @@ const std::vector<std::string_view>* longhands_of(std::string_view name) {
         {"border", {"border-top-width", "border-top-style", "border-top-color",
                     "border-right-width", "border-right-style", "border-right-color",
                     "border-bottom-width", "border-bottom-style", "border-bottom-color",
-                    "border-left-width", "border-left-style", "border-left-color"}},
+                    "border-left-width", "border-left-style", "border-left-color",
+                    "border-image-source", "border-image-slice", "border-image-width", "border-image-outset",
+                    "border-image-repeat"}},
+        {"border-image", {"border-image-source", "border-image-slice", "border-image-width", "border-image-outset",
+                          "border-image-repeat"}},
         {"border-top", {"border-top-width", "border-top-style", "border-top-color"}},
         {"border-right", {"border-right-width", "border-right-style", "border-right-color"}},
         {"border-bottom", {"border-bottom-width", "border-bottom-style", "border-bottom-color"}},
@@ -576,8 +628,9 @@ bool expand_shorthand(std::string_view name, std::string_view value,
             emit(out, side.style, s);
             emit(out, side.color, c);
         }
-        return true;
+        return expand_border_image({}, out);   // which `border` resets
     }
+    if (name == "border-image") return t.empty() || expand_border_image(t, out);
     if (name == "border-top" || name == "border-right" || name == "border-bottom" ||
         name == "border-left") {
         std::string_view w, s, c;

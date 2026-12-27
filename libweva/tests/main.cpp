@@ -306,6 +306,7 @@
     X(test_blur_matches_scalar) \
     X(test_replaced_img) \
     X(test_border_image) \
+    X(test_border_image_shorthand) \
     X(test_background_shorthand) \
     X(test_backdrop_filter_colour) \
     X(test_backdrop_filter_opacity) \

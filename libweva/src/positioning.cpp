@@ -1,3 +1,4 @@
+#include "weva/border_image.h"
 #include "weva/css_properties.h"
 #include "weva/block_layout.h"
 #include "weva/css_number.h"
@@ -61,6 +62,7 @@ const int kId_margin = CssPropertyRegistry::instance().id_of("margin");
 const int kId_pointer_events = CssPropertyRegistry::instance().id_of("pointer-events");
 const int kId_outline_width = CssPropertyRegistry::instance().id_of("outline-width");
 const int kId_outline_offset = CssPropertyRegistry::instance().id_of("outline-offset");
+const int kId_border_image_outset = CssPropertyRegistry::instance().id_of("border-image-outset");
 const int kId_outline_style = CssPropertyRegistry::instance().id_of("outline-style");
 const int kId_position = CssPropertyRegistry::instance().id_of("position");
 const int kId_overflow_x = CssPropertyRegistry::instance().id_of("overflow-x");
@@ -910,8 +912,14 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     if (!tree || !tree->valid(root)) return false;
     Box& b = (*tree)[root];
     if (b.retained_from != kNoBox) return false; // includes the deferred children
-    // A shadow, an outline or a filter reaches past the border box.
-    const double reach = decoration_reach(b.style, ctx);
+    // A shadow, an outline, a filter or a border image reaches past the border box.
+    double reach = decoration_reach(b.style, ctx);
+    if (b.style && b.style->get(kId_border_image_outset) != "0") {
+        const ComputedStyle* parent = b.parent == kNoBox ? nullptr : (*tree)[b.parent].style;
+        const BorderImageWidths out = border_image_outset(b.style, b.border_top, b.border_right, b.border_bottom,
+                                                          b.border_left, ctx, font_size_px(b.style, parent, ctx));
+        reach += std::max({out.top, out.right, out.bottom, out.left});
+    }
     const bool clips = clips_overflow(b);
     const auto kept = [&b] {
         return std::make_tuple(b.takes_pointer, b.subtree_known,

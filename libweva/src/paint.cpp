@@ -2971,7 +2971,7 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
 // One source parser for painting and the cache's live-reference sweep.
 std::string_view border_image_url(const ComputedStyle* style) {
     std::string_view raw = trim_view(get(style, WEVA_PROP("border-image-source")));
-    if (raw.empty() || raw == "none") return {};
+    if (raw.empty() || raw == "none" || raw.find("gradient(") != std::string_view::npos) return {};
     if (raw.size() > 5 && raw.substr(0, 4) == "url(") {
         raw = trim_view(raw.substr(4, raw.size() - 5));
         if (raw.size() >= 2 && (raw.front() == '"' || raw.front() == char(39)))
@@ -3030,18 +3030,35 @@ std::string border_image_key(const ComputedStyle* style, double w, double h,
 bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContext& ctx,
                         double font_size, const PaintContext& paint, double opacity,
                         const Transform2D* xf, const ClipNode* clip, const ColorFilter* filter) {
+    const std::string_view raw = get(b.style, WEVA_PROP("border-image-source"));
+    if (raw.empty() || raw == "none" || !paint.backend || border_box.width <= 0 || border_box.height <= 0) return false;
+    const auto resolve = [&](const DecodedImage* image, BorderImage* bi) {
+        return resolve_border_image(b.style, image, b.border_top, b.border_right, b.border_bottom, b.border_left,
+                                    b.width, b.height, ctx, font_size, bi);
+    };
+    const BorderImageWidths outset = border_image_outset(b.style, b.border_top, b.border_right, b.border_bottom,
+                                                         b.border_left, ctx, font_size);
+    const Rect area(border_box.x - outset.left, border_box.y - outset.top,
+                    border_box.width + outset.left + outset.right, border_box.height + outset.top + outset.bottom);
+    const double cap = image_texture_side(area.width, area.height);
+    const int tex_w = static_cast<int>(std::min(cap, std::ceil(area.width)));
+    const int tex_h = static_cast<int>(std::min(cap, std::ceil(area.height)));
+
+    // A gradient has no size of its own, so it takes the area's.
     const DecodedImage* source = border_image_source(b, paint);
-    if (!source || !paint.backend || border_box.width <= 0 || border_box.height <= 0) return false;
-
-    BorderImage bi;
-    if (!resolve_border_image(b.style, source, b.border_top, b.border_right, b.border_bottom,
-                              b.border_left, b.width, b.height, ctx, font_size, &bi)) {
-        return false;
+    DecodedImage generated;
+    std::vector<BackgroundLayer> gradient;
+    if (!source && raw.find("gradient(") != std::string_view::npos) {
+        gradient.resize(1);
+        gradient[0].is_gradient = true;
+        if (!parse_gradient(raw, resolve_color(b.style, "color"), &gradient[0].gradient)) return false;
+        generated.width = static_cast<int>(std::ceil(area.width));
+        generated.height = static_cast<int>(std::ceil(area.height));
+        if (generated.width > cap || generated.height > cap) return false;
+        source = &generated;
     }
-
-    const double cap = image_texture_side(border_box.width, border_box.height);
-    const int tex_w = static_cast<int>(std::min(cap, std::ceil(border_box.width)));
-    const int tex_h = static_cast<int>(std::min(cap, std::ceil(border_box.height)));
+    BorderImage bi;
+    if (!source || !resolve(source, &bi)) return false;
 
     // Cached, like a rasterized background and for the same reason, which
     // measurement made unarguable: twelve 9-sliced panels on a page with an
@@ -3051,14 +3068,23 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
     std::string key;
     TextureHandle tex;
     if (paint.texture_cache) {
-        key = border_image_key(b.style, border_box.width, border_box.height, bi);
+        key = border_image_key(b.style, area.width, area.height, bi);
+        if (source == &generated) {
+            append_texture_input(key, resolve_color(b.style, "color"));
+            append_texture_input(key, font_size);
+            append_texture_input(key, ctx.viewport_width_px);
+            append_texture_input(key, ctx.viewport_height_px);
+        }
         append_texture_input(key, source->resource_version);
         append_filter_input(key, filter);
         tex = paint.texture_cache->get(key);
     }
     if (!tex) {
         std::vector<uint8_t> rgba;
-        rasterize_border_image(bi, border_box.width, border_box.height, tex_w, tex_h, &rgba);
+        if (source == &generated)
+            rasterize_background(gradient, LinearColor::transparent(), generated.width, generated.height,
+                                 generated.width, generated.height, ctx, font_size, &generated.rgba);
+        rasterize_border_image(bi, area.width, area.height, tex_w, tex_h, &rgba);
         if (rgba.empty()) return false;
         if (filter) filter_rgba(&rgba, *filter);
         tex = paint.backend->generate_texture(rgba, {tex_w, tex_h});
@@ -3069,10 +3095,10 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
     Mesh mesh;
     // Square corners: the border image carries its own shape in its alpha, and
     // a rounded mesh would cut the sprite's corners off.
-    tessellate_rounded_rect(border_box, BorderRadii::zero(), LinearColor::white(), &mesh);
+    tessellate_rounded_rect(area, BorderRadii::zero(), LinearColor::white(), &mesh);
     for (Vertex& v : mesh.vertices) {
-        v.tex_coord = {static_cast<float>((v.position.x - border_box.x) / border_box.width),
-                       static_cast<float>((v.position.y - border_box.y) / border_box.height)};
+        v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
+                       static_cast<float>((v.position.y - area.y) / area.height)};
     }
     draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;

@@ -115,10 +115,30 @@ void test_shorthand_border() {
     CHECK_EQ(expand("border-top", "#abc dashed"),
              "border-top-width=medium;border-top-style=dashed;border-top-color=#abc");
 
-    // `border` writes all twelve longhands.
+    // `border` writes all twelve longhands, and puts the border image back to
+    // its initial value.
     std::vector<ShorthandLonghand> out;
     CHECK(expand_shorthand("border", "1px solid black", &out));
-    CHECK(out.size() == 12);
+    CHECK(out.size() == 17 && out[12].property == "border-image-source" && out[12].value == "none");
+
+    const auto image = [](const char* source, const char* slice, const char* width, const char* outset, const char* repeat) {
+        return std::string("border-image-source=") + source + ";border-image-slice=" + slice + ";border-image-width=" + width +
+               ";border-image-outset=" + outset + ";border-image-repeat=" + repeat;
+    };
+    CHECK_EQ(expand("border-image", "url(a.png) 30"), image("url(a.png)", "30", "1", "0", "stretch"));
+    CHECK_EQ(expand("border-image", "url(a.png) 30 round"), image("url(a.png)", "30", "1", "0", "round"));
+    CHECK_EQ(expand("border-image", "round space 1 2 3 4 fill url(a.png)"), image("url(a.png)", "1 2 3 4 fill", "1", "0", "round space"));
+    CHECK_EQ(expand("border-image", "url(a.png) fill 10% / 2px auto / 1 2px repeat"),
+             image("url(a.png)", "10% fill", "2px auto", "1 2px", "repeat"));
+    CHECK_EQ(expand("border-image", "url(a.png) 5 / / 3px"), image("url(a.png)", "5", "1", "3px", "stretch"));
+    CHECK_EQ(expand("border-image", "linear-gradient(red, blue) 1"), image("linear-gradient(red, blue)", "1", "1", "0", "stretch"));
+    CHECK_EQ(expand("border-image", "none"), image("none", "100%", "1", "0", "stretch"));
+    CHECK_EQ(expand("border-image", "inherit"), image("inherit", "inherit", "inherit", "inherit", "inherit"));
+    for (const char* bad : {"url(a.png) 10 round 5", "url(a.png) 10 / 2 / fill", "url(a.png) 10px", "url(a.png) -1", "url(a.png) / 2",
+                            "url(a.png) 1 2 3 4 5", "url(a.png) fill", "url(a.png) url(b.png)", "url(a.png) 1 /", "round round round", "red"}) {
+        if (expand("border-image", bad) != "<none>") std::printf("%s\n", bad);
+        CHECK_EQ(expand("border-image", bad), "<none>");
+    }
 
     // A repeated category, or a token in no category, invalidates the value.
     CHECK_EQ(expand("border-top", "solid dashed"), "<none>");

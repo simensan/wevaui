@@ -1027,6 +1027,17 @@ void test_border_image() {
     rasterize_border_image(tiled, 60, 40, 60, 40, &rgba);
     CHECK(is(at(rgba, 60, 30, 5), 0, 200, 0));      // the top edge is still its block
 
+    // The tile is scaled to the border first: these 3 texels are 12 pixels
+    // here, one copy sits in the middle of the run, and `space` leaves gaps.
+    BorderImage spaced = bi;
+    spaced.slice.fill = false;
+    spaced.repeat_x = BorderImageRepeat::Space;
+    rasterize_border_image(spaced, 64, 40, 64, 40, &rgba);   // 40px run: 3 tiles, 4 gaps of 1px
+    CHECK(at(rgba, 64, 12, 5).a == 0 && at(rgba, 64, 13, 5).a == 255 && at(rgba, 64, 24, 5).a == 255);
+    CHECK(at(rgba, 64, 25, 5).a == 0 && at(rgba, 64, 26, 5).a == 255 && at(rgba, 64, 51, 5).a == 0);
+    rasterize_border_image(spaced, 34, 40, 34, 40, &rgba);   // no room for one
+    CHECK(at(rgba, 34, 17, 5).a == 0 && at(rgba, 34, 5, 5).a == 255);
+
     // Nothing to draw is not a crash.
     BorderImage empty;
     rasterize_border_image(empty, 60, 40, 60, 40, &rgba);

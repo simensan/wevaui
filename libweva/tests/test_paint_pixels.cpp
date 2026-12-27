@@ -617,6 +617,23 @@ void test_decorations_reach_descendants() {
 
 // A group is a surface the size of the page to a host, so the ones that would
 // look the same without it are published as plain draws.
+// Chrome 152's pixels for the same page.
+void test_border_image_shorthand() {
+    const Page p("<style>div{position:absolute;top:20px;box-sizing:border-box;width:60px;height:60px;border:10px solid #f0f}</style>"
+                 "<div style='left:20px;border-image:linear-gradient(90deg,#f00,#00f) 1'></div>"
+                 "<div style='left:120px;border-image:linear-gradient(#0a0,#0a0) 1 / 1 / 6px'></div>"
+                 "<div style='left:220px;border-image:linear-gradient(#0a0,#0a0) 1;border:10px solid #0ff'></div>"
+                 "<div style='left:320px;border-image:linear-gradient(#0a0,#0a0) 20 fill'></div>"
+                 "<div style='left:20px;top:120px;border-image:url(quad.png) 1'></div>"
+                 "<div style='left:120px;top:120px;border-width:4px;border-image:url(quad.png) 1 / 12px'></div>");
+    CHECK(p.near(22, 50, 251, 0, 4, 8) && p.near(77, 50, 4, 0, 251, 8) && p.near(50, 50, 255, 255, 255));
+    CHECK(p.near(116, 50, 0, 170, 0) && p.near(110, 50, 255, 255, 255) && p.near(130, 50, 255, 255, 255));
+    CHECK(p.near(222, 50, 0, 255, 255));
+    CHECK(p.near(350, 50, 0, 170, 0));
+    CHECK(p.near(25, 125, 255, 0, 0) && p.near(50, 150, 255, 255, 255));
+    CHECK(p.near(130, 130, 255, 0, 0));   // wider than the border itself
+}
+
 void test_opacity_groups_only_where_shapes_overlap() {
     struct Count { size_t groups = 0, draws = 0; float opacity = 0; };
     const auto count = [](const Page& page) {

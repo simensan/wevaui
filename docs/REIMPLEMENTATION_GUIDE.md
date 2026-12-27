@@ -533,7 +533,7 @@ Common geometry paths include rounded rectangles, antialiased edge coverage,
 border geometry and glyph quads. Background operations handle gradient layers,
 image positioning/repeating, object fit/position and supported filters. Downscale
 image filtering uses premultiplied-alpha area integration; enlargement uses
-bilinear filtering. Some border-image sampling has a different, narrower path.
+bilinear filtering. Border images filter each slice on its own, bilinearly.
 
 Independent prepared raster jobs/rows can use a small bounded fork-join worker
 set. They operate on owned/prepared inputs, do not call host font/asset APIs,

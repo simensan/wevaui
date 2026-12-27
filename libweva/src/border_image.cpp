@@ -59,66 +59,86 @@ BorderImageRepeat parse_repeat(std::string_view raw) {
     return BorderImageRepeat::Stretch;
 }
 
-// Border-image slices still use nearest, clamped sampling. Ordinary images
-// and backgrounds use the filtered sampler in background.cpp.
-void sample(const DecodedImage& image, double sx, double sy, uint8_t* out) {
-    const int ix = std::clamp(static_cast<int>(sx), 0, image.width - 1);
-    const int iy = std::clamp(static_cast<int>(sy), 0, image.height - 1);
-    const uint8_t* p = image.rgba.data() + (static_cast<size_t>(iy) * image.width + ix) * 4;
-    out[0] = p[0];
-    out[1] = p[1];
-    out[2] = p[2];
-    out[3] = p[3];
+// The image at a point of one slice, filtered like other images but never with
+// texels of the slice next to it. `x0`..`y1` are the slice's edges.
+void sample(const DecodedImage& image, double sx, double sy, double x0, double x1, double y0, double y1, uint8_t* out) {
+    const auto along = [](double at, double from, double to, int size, int* first, int* second) {
+        at = (to - from < 1 ? (from + to) * 0.5 : std::clamp(at, from + 0.5, to - 0.5)) - 0.5;
+        *first = std::clamp(static_cast<int>(std::floor(at)), 0, size - 1);
+        *second = std::min(*first + 1, size - 1);
+        return std::clamp(at - *first, 0.0, 1.0);
+    };
+    int x[2], y[2];
+    const double fx = along(sx, x0, x1, image.width, &x[0], &x[1]), fy = along(sy, y0, y1, image.height, &y[0], &y[1]);
+    double sum[4] = {0, 0, 0, 0};   // by alpha: a clear texel has no colour to add
+    for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+        const double weight = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+        if (weight <= 0) continue;
+        const uint8_t* p = image.rgba.data() + (static_cast<size_t>(y[j]) * image.width + x[i]) * 4;
+        for (int k = 0; k < 3; ++k) sum[k] += weight * p[3] * p[k];
+        sum[3] += weight * p[3];
+    }
+    for (int k = 0; k < 3; ++k) out[k] = sum[3] > 0 ? static_cast<uint8_t>(sum[k] / sum[3] + 0.5) : 0;
+    out[3] = static_cast<uint8_t>(sum[3] + 0.5);
 }
 
 // Maps a position along a destination run onto the source slice, according to
-// how the edge repeats.
+// how the edge repeats. `tile` is how long one copy of the slice is here.
 //
 // `stretch` is the identity scaled; the other three tile. `round` differs from
 // `repeat` only in choosing a tile size that divides the run exactly, which is
 // what stops a frame's edge ending mid-motif -- the reason the value exists.
-double source_along(double d, double dest_len, double src_len, BorderImageRepeat repeat) {
-    if (dest_len <= 0 || src_len <= 0) return 0;
-    switch (repeat) {
-        case BorderImageRepeat::Stretch:
-            return d / dest_len * src_len;
-        case BorderImageRepeat::Round: {
-            const double count = std::max(1.0, std::round(dest_len / src_len));
-            const double tile = dest_len / count;
-            return std::fmod(d, tile) / tile * src_len;
-        }
-        case BorderImageRepeat::Space: {
-            const double count = std::floor(dest_len / src_len);
-            if (count < 1) return d / dest_len * src_len;
-            const double gap = (dest_len - count * src_len) / (count + 1);
-            const double period = src_len + gap;
-            const double within = std::fmod(d - gap, period);
-            // Inside a gap: nothing is drawn there, which the caller sees as a
-            // negative coordinate.
-            if (within < 0 || within >= src_len) return -1;
-            return within;
-        }
-        case BorderImageRepeat::Repeat:
-        default: {
-            // Centred, so a run shows the middle of the tile pattern rather
-            // than starting flush at one end.
-            const double offset = (dest_len - std::floor(dest_len / src_len) * src_len) * 0.5;
-            double within = std::fmod(d - offset, src_len);
-            if (within < 0) within += src_len;
-            return within;
-        }
+// Negative where nothing is drawn.
+double source_along(double d, double dest_len, double src_len, double tile, BorderImageRepeat repeat) {
+    if (dest_len <= 0 || src_len <= 0 || tile <= 0) return 0;
+    if (repeat == BorderImageRepeat::Stretch) return d / dest_len * src_len;
+    double start = 0, period = tile;
+    if (repeat == BorderImageRepeat::Round) {
+        period = tile = dest_len / std::max(1.0, std::round(dest_len / tile));
+    } else if (repeat == BorderImageRepeat::Space) {
+        const double count = std::floor(dest_len / tile + 1e-9);
+        if (count < 1) return -1;
+        start = (dest_len - count * tile) / (count + 1);
+        period = tile + start;
+    } else {
+        start = (dest_len - tile) * 0.5;   // one copy in the middle
     }
+    double within = std::fmod(d - start, period);
+    if (within < 0) within += period;
+    return within < tile ? within / tile * src_len : -1;
 }
 
 } // namespace
+
+BorderImageWidths border_image_outset(const ComputedStyle* style, double border_top, double border_right,
+                                      double border_bottom, double border_left, const LayoutContext& ctx,
+                                      double font_size) {
+    const std::string_view raw = style ? trim(style->get("border-image-outset")) : std::string_view();
+    if (raw.empty() || raw == "0") return {};
+    std::vector<std::string_view> sides(4);
+    expand_sides(split_ws(raw), &sides[0], &sides[1], &sides[2], &sides[3]);
+    const double border[4] = {border_top, border_right, border_bottom, border_left};
+    double used[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+        double n = 0;
+        if (css_number(sides[static_cast<size_t>(i)], &n)) used[i] = n * border[i];
+        else if (const ResolvedLength r = resolve_length(sides[static_cast<size_t>(i)], ctx, font_size, 0.0);
+                 r.kind == LengthKind::Length) used[i] = r.pixels;
+        used[i] = std::max(0.0, used[i]);
+    }
+    return {used[0], used[1], used[2], used[3]};
+}
 
 bool resolve_border_image(const ComputedStyle* style, const DecodedImage* image,
                           double border_top, double border_right, double border_bottom,
                           double border_left, double box_width, double box_height,
                           const LayoutContext& ctx, double font_size, BorderImage* out) {
-    if (!style || !image || !image->valid() || !out) return false;
+    if (!style || !image || image->width <= 0 || image->height <= 0 || !out) return false;
     BorderImage bi;
     bi.image = image;
+    bi.outset = border_image_outset(style, border_top, border_right, border_bottom, border_left, ctx, font_size);
+    box_width += bi.outset.left + bi.outset.right;
+    box_height += bi.outset.top + bi.outset.bottom;
 
     // ---- border-image-slice, in SOURCE pixels ---------------------------
     //
@@ -181,12 +201,13 @@ bool resolve_border_image(const ComputedStyle* style, const DecodedImage* image,
         expand_sides(toks, &sides[0], &sides[1], &sides[2], &sides[3]);
         const double border[4] = {border_top, border_right, border_bottom, border_left};
         const double basis[4] = {box_height, box_width, box_height, box_width};
+        const double slice[4] = {bi.slice.top, bi.slice.right, bi.slice.bottom, bi.slice.left};
         double used[4] = {0, 0, 0, 0};
         for (int i = 0; i < 4; ++i) {
             const std::string_view t = trim(sides[static_cast<size_t>(i)]);
             double n = 0;
             if (t.empty() || iequals(t, "auto")) {
-                used[i] = border[i];
+                used[i] = slice[i];   // its size in the image
             } else if (!t.empty() && t.back() == '%' &&
                        css_number(t.substr(0, t.size() - 1), &n)) {
                 used[i] = n * 0.01 * basis[i];
@@ -275,6 +296,13 @@ void rasterize_border_image(const BorderImage& bi, double dest_w, double dest_h,
     const double src_mid_w = img.width - sl - sr;
     const double src_mid_h = img.height - st - sb;
 
+    // An edge is scaled to the border's width before it repeats, and the middle
+    // follows the top and left edges, or else the bottom and right ones.
+    const auto scale = [](double width, double slice) { return width > 0 && slice > 0 ? width / slice : 0; };
+    const auto middle = [](double a, double b) { return a > 0 ? a : b > 0 ? b : 1; };
+    const double tile_x[3] = {src_mid_w * scale(dt, st), src_mid_w * middle(scale(dt, st), scale(db, sb)), src_mid_w * scale(db, sb)};
+    const double tile_y[3] = {src_mid_h * scale(dl, sl), src_mid_h * middle(scale(dl, sl), scale(dr, sr)), src_mid_h * scale(dr, sr)};
+
     const double px = dest_w / tex_w, py = dest_h / tex_h;
     for (int ty = 0; ty < tex_h; ++ty) {
         const double dy = (ty + 0.5) * py;
@@ -290,7 +318,7 @@ void rasterize_border_image(const BorderImage& bi, double dest_w, double dest_h,
                 sx = dr > 0 ? img.width - sr + (dx - (dest_w - dr)) / dr * sr : img.width - 1;
             } else {
                 if (src_mid_w <= 0 || dest_mid_w <= 0) continue;
-                const double within = source_along(dx - dl, dest_mid_w, src_mid_w, c.repeat_x);
+                const double within = source_along(dx - dl, dest_mid_w, src_mid_w, tile_x[dy < dt ? 0 : dy >= dest_h - db ? 2 : 1], c.repeat_x);
                 if (within < 0) continue;
                 sx = sl + within;
             }
@@ -300,7 +328,7 @@ void rasterize_border_image(const BorderImage& bi, double dest_w, double dest_h,
                 sy = db > 0 ? img.height - sb + (dy - (dest_h - db)) / db * sb : img.height - 1;
             } else {
                 if (src_mid_h <= 0 || dest_mid_h <= 0) continue;
-                const double within = source_along(dy - dt, dest_mid_h, src_mid_h, c.repeat_y);
+                const double within = source_along(dy - dt, dest_mid_h, src_mid_h, tile_y[dx < dl ? 0 : dx >= dest_w - dr ? 2 : 1], c.repeat_y);
                 if (within < 0) continue;
                 sy = st + within;
             }
@@ -310,7 +338,11 @@ void rasterize_border_image(const BorderImage& bi, double dest_w, double dest_h,
             const bool in_middle_y = dy >= dt && dy < dest_h - db;
             if (in_middle_x && in_middle_y && !c.slice.fill) continue;
 
-            sample(img, sx, sy, out_rgba->data() + (static_cast<size_t>(ty) * tex_w + tx) * 4);
+            const double from_x = dx < dl ? 0 : in_middle_x ? sl : img.width - sr;
+            const double from_y = dy < dt ? 0 : in_middle_y ? st : img.height - sb;
+            const double to_x = dx < dl ? sl : in_middle_x ? img.width - sr : img.width;
+            const double to_y = dy < dt ? st : in_middle_y ? img.height - sb : img.height;
+            sample(img, sx, sy, from_x, to_x, from_y, to_y, out_rgba->data() + (static_cast<size_t>(ty) * tex_w + tx) * 4);
         }
     }
 }

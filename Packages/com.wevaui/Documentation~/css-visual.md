@@ -33,8 +33,8 @@ through the shared background rasterizer.
 
 Decoded image/background layers use area filtering when shrinking and bilinear
 filtering when enlarging, in premultiplied sRGB. Transparent source colors do
-not bleed into visible edges. `image-rendering` is not implemented; border-image
-slices still use nearest sampling. An image is as sharp as its source on a box of
+not bleed into visible edges. `image-rendering` is not implemented. Border-image
+slices use bilinear filtering that stays inside the slice. An image is as sharp as its source on a box of
 up to 4096 pixels a side (3072 when both sides are that large); a gradient's hard
 edges are up to a pixel or two soft on a box wider than 1024.
 
@@ -44,9 +44,10 @@ edges are up to a pixel or two soft on a box wider than 1024.
 solid strips, with inset/outset color shading; `none` and `hidden` suppress them.
 Dashed/dotted and other styled borders have specialized support in collapsed
 tables, not ordinary boxes. Per-corner
-`border-radius`, including the elliptical slash form. URL-backed
-`border-image` uses CSS slice, width, outset, fill and repeat settings;
-slice numbers refer to source-image pixels, not Unity Sprite border metadata.
+`border-radius`, including the elliptical slash form. `border-image`
+takes a URL or a gradient, with CSS slice, width, outset, fill and repeat
+settings, and `border` resets it. Slice numbers refer to source-image pixels, not
+Unity Sprite border metadata.
 Uniform rounded borders at or below 1 CSS pixel retain antialiased coverage,
 including fractional border widths.
 

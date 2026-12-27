@@ -142,7 +142,7 @@ These are known limits of the current implementation.
   `-webkit-text-stroke`, `text-emphasis-*`, `text-orientation`, `text-wrap`,
   `white-space-collapse`, unprefixed `line-clamp`, `box-decoration-break`,
   `paint-order`, `image-rendering`, `background-origin`,
-  `background-clip` other than `text`, `border-image-outset`, `mask-origin`,
+  `background-clip` other than `text`, `mask-origin`,
   `mask-clip`, `mask-composite`, `overflow-clip-margin`, `overscroll-behavior`,
   `scrollbar-gutter`, `user-select`, `field-sizing`, `empty-cells`,
   `column-fill`, `break-after`, `contain-intrinsic-block-size`,

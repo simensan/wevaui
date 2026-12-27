@@ -46,15 +46,22 @@ struct BorderImage {
     const DecodedImage* image = nullptr;
     BorderImageSlices slice;
     BorderImageWidths width;
+    BorderImageWidths outset;   // how far the image reaches past the border box
     BorderImageRepeat repeat_x = BorderImageRepeat::Stretch;
     BorderImageRepeat repeat_y = BorderImageRepeat::Stretch;
 
     bool valid() const { return image && image->valid(); }
 };
 
+// `border-image-outset`, whose bare numbers multiply the used border widths.
+BorderImageWidths border_image_outset(const ComputedStyle* style, double border_top, double border_right,
+                                      double border_bottom, double border_left, const LayoutContext& ctx,
+                                      double font_size);
+
 // Reads the five longhands off a style. `border_*` are the used border widths,
-// which `border-image-width`'s bare numbers multiply. Returns false when there
-// is no image to draw.
+// which `border-image-width`'s bare numbers multiply, `box_*` the border box.
+// Only the image's size is looked at. Returns false when there is no image to
+// draw.
 bool resolve_border_image(const ComputedStyle* style, const DecodedImage* image,
                           double border_top, double border_right, double border_bottom,
                           double border_left, double box_width, double box_height,
