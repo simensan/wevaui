@@ -35,6 +35,7 @@
 #include "weva/invalidation.h"
 #include "weva/incremental_layout.h"
 #include "weva/keyframes.h"
+#include "weva/logical.h"
 #include "weva/paint.h"
 #include "weva/positioning.h"
 #include "weva/scrollbar.h"
@@ -691,8 +692,8 @@ struct InteractionState : ElementStateProvider {
         // :placeholder-shown off this provider -- it has no other channel --
         // and its own comment said they were waiting for a forms layer. They
         // are facts about the DOM rather than about the pointer, but this is
-        // where the cascade asks for them, and the shape cache already folds
-        // every attribute into its key so caching stays sound.
+        // where the cascade asks for them, and the shape cache folds these
+        // bits into its key so caching stays sound.
         const std::string_view tag = e.tag_name();
         if (e.is_modal()) bits |= static_cast<uint32_t>(ElementState::Modal);
         if (e.is_popover_open()) bits |= static_cast<uint32_t>(ElementState::PopoverOpen);
@@ -804,7 +805,7 @@ struct RunningTransition {
         if (t < 0) { *finished = false; return from; }
         if (t >= duration) { *finished = true; return to; }
         std::string out;
-        if (!interpolate_css(from, to, easing(t / duration), &out)) { *finished = true; return to; }
+        if (!interpolate_property(property_id, from, to, easing(t / duration), &out)) { *finished = true; return to; }
         *finished = false;
         return out;
     }
@@ -847,7 +848,9 @@ struct StyleMap : StyleProvider {
     // Current/published keyboard-row versions. This visual input has no DOM
     // pseudo-class: focus remains on the select, including during Ctrl+arrows.
     std::map<const Element*, std::pair<uint64_t, uint64_t>> list_input_versions;
-    // ::before at index 0, ::after at 1 — only for hosts some rule targets.
+    // Keyed by element and the pseudo's index in walk()'s list — only for hosts
+    // some rule targets.
+    static constexpr int kPseudoCount = 6;
     std::map<std::pair<const Element*, int>, ComputedStyle*> pseudo_by_element;
 
     // ---- incremental state -------------------------------------------------
@@ -927,6 +930,9 @@ struct StyleMap : StyleProvider {
     struct AnimationClock {
         std::string name;
         double elapsed = 0;
+        // This element's frames, when they are not the same for all. walk()
+        // drops them, since it may have changed what they read.
+        std::optional<KeyframeAnimation> resolved;
     };
     struct AnimationClocks {
         std::string names;
@@ -1096,7 +1102,11 @@ struct StyleMap : StyleProvider {
             if (clock.name != name) {
                 clock.name = name;
                 clock.elapsed = 0;
+                clock.resolved.reset();
             }
+            if (it->second.per_element && !clock.resolved)
+                clock.resolved = engine.resolve_keyframes(it->second, e, *live);
+            const KeyframeAnimation& animation = clock.resolved ? *clock.resolved : it->second;
             const bool paused = nth(live->get("animation-play-state"), i) == "paused";
             if (!paused) clock.elapsed += dt;
             double duration = 0;
@@ -1150,20 +1160,28 @@ struct StyleMap : StyleProvider {
                 progress = 1 - progress;
             }
             if (active) {
-                const double eased = easing(progress);
-                for (const std::string& property : it->second.properties) {
-                    const int id = CssPropertyRegistry::instance().id_of(property);
-                    if (id < 0) continue;
-                    std::string value;
-                    if (!keyframe_value_at(it->second, property, eased, &value)) continue;
+                const auto declared = animation_saved.find(&e);
+                // The value below this animation: an earlier one's in the
+                // list, else what the cascade said.
+                const auto underlying = [&](int id, const AnimationValue& result) -> std::string_view {
+                    if (result.active) return result.pending;
+                    if (declared != animation_saved.end()) {
+                        const auto value = declared->second.find(id);
+                        if (value != declared->second.end()) return value->second;
+                    }
+                    return live->get(id);
+                };
+                for (const int id : animation.properties) {
                     auto& result = composed[id];
+                    std::string value;
+                    keyframe_value_at(animation, id, progress, easing, underlying(id, result), &value);
                     result.pending = std::move(value);
                     result.active = true;
                 }
             }
             if (!moves_transform && active && !paused && elapsed >= 0 && elapsed < iterations * duration) {
-                for (const std::string& property : it->second.properties)
-                    if (transform_family(CssPropertyRegistry::instance().id_of(property))) {
+                for (const int id : animation.properties)
+                    if (transform_family(id)) {
                         moves_transform = true;
                         break;
                     }
@@ -1235,6 +1253,22 @@ struct StyleMap : StyleProvider {
         return repeat_list && count ? nth(list, index % count, false) : std::string_view{};
     }
 
+    // Whether an entry of transition-property that is not the property's own
+    // name covers it: `ALL`, a shorthand, a logical side.
+    static bool transition_covers(const ComputedStyle& style, std::string_view entry, int id) {
+        std::string lower;
+        if (std::any_of(entry.begin(), entry.end(), [](char c) { return c >= 'A' && c <= 'Z'; })) {
+            for (char c : entry) lower += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            entry = lower;
+        }
+        if (entry == "all") return true;
+        const int named = CssPropertyRegistry::instance().id_of(entry);
+        if (named == kCustomPropertyId) return false;
+        const auto lands_here = [&](int property) { return physical_property(style, property) == id; };
+        const std::vector<int>& longhands = longhands_of(named);
+        return lands_here(named) || std::any_of(longhands.begin(), longhands.end(), lands_here);
+    }
+
     // How this property transitions on this style, or false when it does not.
     // The properties are read off the style being transitioned TO, which is
     // what CSS Transitions L1 §3 specifies -- so turning a transition on in a
@@ -1258,7 +1292,7 @@ struct StyleMap : StyleProvider {
                 const size_t last = entry.find_last_not_of(" \t\r\n\f");
                 entry = entry.substr(first, last - first + 1);
             }
-            if (entry == "all" || entry == want) { index = i; found = true; }
+            if (entry == "all" || entry == want || transition_covers(style, entry, id)) { index = i; found = true; }
             if (comma == std::string_view::npos) break;
             start = comma + 1;
         }
@@ -1377,15 +1411,13 @@ struct StyleMap : StyleProvider {
         animation_shown.erase(e);
         const auto current = by_element.find(e);
         if (current != by_element.end()) retired.insert(current->second);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < kPseudoCount; ++i) {
             const auto pseudo = pseudo_by_element.find({e, i});
-            if (pseudo != pseudo_by_element.end()) retired.insert(pseudo->second);
+            if (pseudo == pseudo_by_element.end()) continue;
+            retired.insert(pseudo->second);
+            pseudo_by_element.erase(pseudo);
         }
         by_element.erase(e);
-        pseudo_by_element.erase({e, 0});
-        pseudo_by_element.erase({e, 1});
-        pseudo_by_element.erase({e, 2});
-        pseudo_by_element.erase({e, 3});
         transitions.erase(e);
         transition_hidden.erase(e);
         animation_clock.erase(e);
@@ -1723,16 +1755,22 @@ struct StyleMap : StyleProvider {
             form_input->second.styled_validity = engine.has_validity_selectors() ? form_validity_selector_state(e) : -2;
             form_input->second.styled_range = engine.has_range_selectors() ? form_range_selector_state(e) : -1;
         }
-        if (!animation.empty() && animation != "none") animated.insert(&e);
-        else animated.erase(&e);
+        if (!animation.empty() && animation != "none") {
+            animated.insert(&e);
+            const auto clocks = animation_clock.find(&e);
+            if (clocks != animation_clock.end())
+                for (AnimationClock& clock : clocks->second.entries) clock.resolved.reset();
+        } else {
+            animated.erase(&e);
+        }
 
         // `backdrop` alongside the two content pseudos: it is computed the
         // same way, cached the same way, and the box builder asks for it by
         // the same call. Without it here the UA sheet's `::backdrop` rule
         // matched nothing and a modal dialog had no dim behind it.
-        static constexpr std::string_view kPseudos[6] = {"before", "after", "backdrop", "marker",
-                                                         "placeholder", "selection"};
-        for (int i = 0; i < 6; ++i) {
+        static constexpr std::string_view kPseudos[kPseudoCount] = {"before", "after", "backdrop", "marker",
+                                                                    "placeholder", "selection"};
+        for (int i = 0; i < kPseudoCount; ++i) {
             // The universal UA ::backdrop rule otherwise materialises a full
             // style for every element, although only top-layer hosts use it.
             // Keep a previously used style dormant while closed; reopening
@@ -2556,6 +2594,9 @@ struct weva_document {
     // Whether a change since the last update can alter what a sibling
     // combinator matches, so a scoped cascade must sweep following siblings.
     bool sibling_scope_dirty = true;
+    // A `<style>` in the markup came, went or changed: the next update reads
+    // them all again.
+    bool inline_sheets_dirty = false;
     // True while weva_element_set_text replaces a label whose text stays
     // selector-equivalent (empty stays empty, text stays text): the text-node
     // mutations it makes cannot change what any selector matches.
@@ -2944,11 +2985,6 @@ void note_binding_mutation(weva_document* doc, const DomMutation& mutation) {
     if ((e->tag_name() == "dialog" && (mutation.name == "open" || mutation.name == "data-modal")) ||
         mutation.name == "data-popover-open") note_box_input(doc, e);
     doc->dom_touched = true;
-    // Filtered nth-last-child ranks can affect preceding siblings too.
-    const bool local_style = mutation.name == "style" && !doc->styles.engine.has_style_attribute_selectors();
-    if (!local_style && doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
-        doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
-        e = static_cast<Element*>(e->parent());
     doc->touch(e);
 }
 
@@ -4286,6 +4322,7 @@ void weva_document_destroy(weva_document_t doc) {
     delete doc;
 }
 
+static bool holds_inline_sheet(const Node& node);
 static void collect_inline_sheets(weva_document* doc);
 static void take_component_sheets(weva_document* doc, std::vector<ComponentStylesheet>* sheets);
 static void rebuild_engine_sheets(weva_document* doc);
@@ -4350,6 +4387,12 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
                 if (found != inputs.end()) found->second = found->second && local;
                 else if (inputs.size() < kTouchedLimit) inputs.emplace_back(element, local);
                 else doc->selector_state_dirty = true;
+            }
+            const bool sheet_changed = element->tag_name() == "style" && (mutation.name.empty() || mutation.name == "media");
+            const bool moved = mutation.kind == MutationKind::ChildAdded || mutation.kind == MutationKind::ChildRemoved;
+            if (sheet_changed || (moved && mutation.related && holds_inline_sheet(*mutation.related))) {
+                doc->inline_sheets_dirty = true;
+                doc->pending = worst(doc->pending, Invalidation::Boxes);
             }
         }
         // A class change whose classes no selector uses left of a sibling
@@ -4606,9 +4649,19 @@ static std::string ascii_lower(std::string_view v) {
 }
 }  // extern "C++"
 
+// Whether collect_inline_sheets would read a `<style>` in this subtree.
+static bool holds_inline_sheet(const Node& node) {
+    if (!node.is_element()) return false;
+    const auto& e = static_cast<const Element&>(node);
+    if (e.tag_name() == "template") return false;
+    if (e.tag_name() == "style") return !e.has_attribute(kComponentScopeAttribute);
+    return std::any_of(e.children().begin(), e.children().end(), [](const Ref<Node>& c) { return holds_inline_sheet(*c); });
+}
+
 static void collect_inline_sheets(weva_document* doc) {
     // Built aside: reading an import runs host code, and the engine still
     // points at the current sheets.
+    doc->inline_sheets_dirty = false;
     std::vector<weva_document::MarkupSheet> sheets;
     const std::function<void(const Node*)> walk = [&](const Node* node) {
         for (const Ref<Node>& c : node->children()) {
@@ -4945,6 +4998,10 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // One bad frame time would stay in every running clock.
     if (!std::isfinite(dt_seconds)) dt_seconds = 0;
     if (!std::isfinite(input_seconds)) input_seconds = 0;
+    if (doc->inline_sheets_dirty) {
+        collect_inline_sheets(doc);
+        rebuild_engine_sheets(doc);
+    }
 
     // WEVA_STAGE_LOG breaks an update into its four stages. A whole-update
     // number says a change is slow; it does not say which half to look at, and
@@ -5194,11 +5251,16 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                 }
                 return false;
             };
+            const bool preceding_matter = siblings_matter && doc->styles.engine.has_preceding_sibling_selectors();
             std::vector<Element*> roots;
             std::unordered_set<const Node*> above_touched;
             for (const Element* e : doc->touched)
                 for (const Node* n = e->parent(); n && above_touched.insert(n).second;) n = n->parent();
             for (Element* e : doc->touched) {
+                // The walk goes forward from a root; the parent holds the rest.
+                if (preceding_matter && e->parent() && e->parent()->is_element() &&
+                    doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
+                    e = static_cast<Element*>(e->parent());
                 if (std::any_of(roots.begin(), roots.end(), [&](const Element* root) { return covers(root, e); })) continue;
                 roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const Element* root) { return covers(e, root); }), roots.end());
                 roots.push_back(e);
@@ -8804,7 +8866,8 @@ void weva_internal_forget_subtree(weva_document* doc, const Element& e) {
 
 // Parses a fragment and hands back the nodes to put in the document. The
 // parser builds a whole document, html and body included, so the fragment is
-// what ends up under the body it made.
+// what ends up under the body it made, after a leading `<style>` or `<link>`,
+// which it puts in the head.
 // A C++ helper inside the extern "C" region: MSVC (C4190) otherwise gives
 // it C linkage and a C++ return type at once.
 extern "C++" {
@@ -8827,25 +8890,26 @@ static std::vector<Ref<Node>> parse_fragment(weva_document* doc, const char* htm
         take_component_sheets(doc, &component_css);
         rebuild_engine_sheets(doc);
     }
-    Node* body = nullptr;
+    std::vector<Node*> parents;
     for (const Ref<Node>& top : parsed->children()) {
         if (top->node_type() != NodeType::Element) continue;
         const Element& e = static_cast<const Element&>(*top);
         if (e.tag_name() != "html") continue;
         for (const Ref<Node>& c : e.children()) {
-            if (c->node_type() == NodeType::Element &&
-                static_cast<const Element&>(*c).tag_name() == "body") {
-                body = c.get();
-            }
+            if (c->node_type() != NodeType::Element) continue;
+            const std::string_view tag = static_cast<const Element&>(*c).tag_name();
+            if (tag == "head" || tag == "body") parents.push_back(c.get());
         }
     }
-    Node* from = body ? body : static_cast<Node*>(parsed.get());
-    // Copied out before detaching: removing a child mutates the vector the
-    // loop would otherwise be walking.
-    std::vector<Ref<Node>> taken(from->children().begin(), from->children().end());
-    for (const Ref<Node>& c : taken) {
-        from->remove_child(c.get());
-        out.push_back(c);
+    if (parents.empty()) parents.push_back(parsed.get());
+    for (Node* from : parents) {
+        // Copied out before detaching: removing a child mutates the vector
+        // the loop would otherwise be walking.
+        const std::vector<Ref<Node>> taken(from->children().begin(), from->children().end());
+        for (const Ref<Node>& c : taken) {
+            from->remove_child(c.get());
+            out.push_back(c);
+        }
     }
     return out;
 }
@@ -9200,12 +9264,7 @@ weva_status weva_element_set_attribute(weva_document_t doc, weva_element_t eleme
     // function's. The selector match cache is keyed on element shape, so the
     // change lands on a different entry without being invalidated here.
     doc->dom_touched = true;
-    Element* scope = e;
-    // A filtered sibling rank can move in either direction after a src swap.
-    if (image_source_changed && doc->styles.engine.has_sibling_selectors() &&
-        e->parent() && e->parent()->is_element() && doc->styles.engine.sibling_subject_in_subtree(
-            static_cast<const Element&>(*e->parent()))) scope = static_cast<Element*>(e->parent());
-    doc->touch(scope);
+    doc->touch(e);
     return WEVA_OK;
 }
 
@@ -9242,13 +9301,7 @@ weva_status weva_element_set_text(weva_document_t doc, weva_element_t element,
     if (std::find(inputs.begin(), inputs.end(), e) == inputs.end()) inputs.push_back(e);
     if (selector_inputs_equal) return WEVA_OK;
     doc->dom_touched = true;
-    Element* scope = e;
-    // :nth-last-child(... of :empty) can reach preceding siblings too.
-    // With sibling-dependent sheets, text restyles the containing family.
-    if (doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
-        doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
-        scope = static_cast<Element*>(e->parent());
-    doc->touch(scope);
+    doc->touch(e);
     return WEVA_OK;
 }
 

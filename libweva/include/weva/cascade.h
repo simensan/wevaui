@@ -114,6 +114,8 @@ struct CascadeKey {
 int compare_for_cascade(const MatchedDeclaration& x, const MatchedDeclaration& y);
 int compare_for_cascade(const CascadeKey& x, const CascadeKey& y);
 
+struct CascadePhaseProfile;
+
 struct OriginatedStylesheet {
     const Stylesheet* sheet = nullptr;
     DeclarationOrigin origin = DeclarationOrigin::Author;
@@ -188,6 +190,7 @@ public:
     struct CacheStats { int64_t hits = 0; int64_t misses = 0; int64_t skipped = 0; };
     const CacheStats& cache_stats() const { return stats_; }
     void reset_cache_stats() { stats_ = CacheStats{}; }
+    size_t cached_match_lists() const { return shape_cache_.size(); }
     struct WorkProfile {
         std::array<double, 8> ms{};
         size_t elements = 0, pseudos = 0;
@@ -202,6 +205,9 @@ public:
     // can reach. A sibling combinator lets it reach the elements after it; a
     // :has() lets it reach its ancestors, and then anything they select.
     bool has_sibling_selectors() const { return cache_unsafe_sibling_composition_; }
+    // `:nth-last-child(n of S)`: whether S matches an element decides the rank
+    // of the siblings BEFORE it.
+    bool has_preceding_sibling_selectors() const { return counts_from_the_end_; }
     // Conservative subject keys: unrelated subtrees cannot receive a changed
     // sibling-rule match. Unkeyed/nested scope boundaries retain the full walk.
     bool sibling_subject_in_subtree(const Element& element) const;
@@ -266,6 +272,11 @@ public:
                                 const ComputedStyle& host_style,
                                 ComputedStyle* out) const;
 
+    // `animation` with the values its frames have on `e`, whose own style is
+    // `style`. Only for one that is `per_element`.
+    KeyframeAnimation resolve_keyframes(const KeyframeAnimation& animation, const Element& e,
+                                        const ComputedStyle& style) const;
+
     // CSS 2.1 §12.2: a ::before/::after box exists only when `content`
     // resolves to something other than `none`/`normal`. v1 handles string
     // content; anything else (attr(), counter(), url()) reports false, which
@@ -325,11 +336,11 @@ private:
 
     // CSS Cascade 5 §6.4.4. Cascade layers, in the order they were first named
     // — by an `@layer a, b, c;` statement or by the first `@layer a { ... }`
-    // block that mentions them. The ordinal IS the index, so a later layer wins
-    // for normal declarations and loses for `!important`, which is what
-    // compare_declarations already implements. Unlayered rules keep
+    // block that mentions them. The ordinal IS the index; layer_rank() turns it
+    // into the layer's place in the cascade. Unlayered rules keep
     // kUnlayeredOrdinal and so beat every layer.
     std::vector<std::string> layer_names_;
+    std::vector<int> layer_ranks_;
     std::vector<std::string> unsupported_at_rules_;
     std::vector<FontFace> font_faces_;
     std::map<std::string, KeyframeAnimation> keyframes_;
@@ -338,10 +349,24 @@ private:
     // so `@layer a { @layer b { ... } }` names the inner layer `a.b`.
     std::string layer_prefix_;
     int layer_ordinal_for(std::string_view name);
-    int compare_keyframe_layers(int left, int right) const;
+    // A layer's place among its siblings at each level, outermost first. The
+    // greater path wins: rules directly in a layer end with the largest number,
+    // which puts them after its nested layers.
+    std::vector<size_t> layer_path(int ordinal) const;
+    // The same order as one number, for the matches.
+    int layer_rank(int ordinal) const {
+        return ordinal == kUnlayeredOrdinal ? ordinal : layer_ranks_[static_cast<size_t>(ordinal)];
+    }
+    void rank_layers();
+    // Turns sorted matches into a computed style, for an element, a
+    // pseudo-element and a keyframe alike; resolve_standard_keywords finishes
+    // it. `e` is the element attr() reads.
+    void apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,
+                            const std::vector<Declaration>& inline_expanded, const ComputedStyle* parent,
+                            CascadePhaseProfile& profile, ComputedStyle* out) const;
     // Resolves one element's custom properties: CSS-wide keywords, `@property`
     // syntax validation, and initial-value seeding. Runs before substitution.
-    void resolve_custom_properties(ComputedStyle* out, const ComputedStyle* parent) const;
+    void resolve_custom_properties(const Element& e, ComputedStyle* out, const ComputedStyle* parent) const;
     void resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                    const std::vector<MatchedDeclaration>& matches, uint64_t generation) const;
 
@@ -399,13 +424,18 @@ private:
     std::set<std::string, std::less<>> ancestor_classes_;
     std::set<std::string, std::less<>> sibling_classes_;
     bool uses_empty_ = false;
+    bool counts_from_the_end_ = false;
     // True while every sibling-combinator selector is keyed by a class on the
     // compound just left of each `+`/`~`, with nothing positional, of-type or
     // sibling-combined inside its pseudo-classes. Then only an element with a
     // preceding sibling carrying one of `sibling_classes_` can be matched by
-    // any of them, and every other element may use the shape cache.
+    // any of them, and every other element may use the shape cache. With
+    // `sibling_context_above_subject_` (`.on ~ .panel .title`) the siblings of
+    // its ancestors count as well.
     bool sibling_context_class_keyed_ = true;
+    bool sibling_context_above_subject_ = false;
     bool preceding_sibling_may_match(const Element& e) const;
+    bool sibling_context_may_match(const Element& e) const;
     SelectorMatchInputs selector_inputs_;
     StateReach hover_reach_;                         // what :hover can match
     StateReach active_reach_;                        // what :active can match

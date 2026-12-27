@@ -1360,6 +1360,45 @@ void test_abi_style_elements_and_component_styles() {
     CHECK(width("#a") == 99);
 }
 
+// A `<style>` applies while it is in the document, however it got there.
+void test_abi_style_elements_follow_the_markup() {
+    Doc doc("html, body { margin: 0 }",
+            "<style>.x { width: 50px }</style><div id=root><p class=x>x</p></div><p class=x id=out>x</p>");
+    const auto width = [&](const char* selector) {
+        weva_document_update(doc.d, 0);
+        double x = 0, y = 0, w = -1, h = 0;
+        weva_element_bounds(doc.d, weva_document_query(doc.d, selector), &x, &y, &w, &h);
+        return w;
+    };
+    const auto append = [&](const char* html) {
+        weva_element_append_html(doc.d, weva_document_query(doc.d, "#root"), html, std::strlen(html));
+    };
+    const auto element = [&](const char* selector) { return weva_document_query(doc.d, selector); };
+    CHECK(width("#root .x") == 50);
+    append("<div id=added><div><style>.x { width: 60px }</style></div></div>");
+    CHECK(width("#root .x") == 60);
+    // Its text and its media attribute are the sheet.
+    weva_element_set_text(doc.d, element("#added style"), ".x { width: 70px }");
+    CHECK(width("#root .x") == 70);
+    weva_element_set_attribute(doc.d, element("#added style"), "media", "print");
+    CHECK(width("#root .x") == 50);
+    weva_element_set_attribute(doc.d, element("#added style"), "media", nullptr);
+    CHECK(width("#root .x") == 70);
+    weva_element_remove(doc.d, element("#added"));
+    CHECK(width("#root .x") == 50);
+    // One in a template is source, not a sheet.
+    append("<template><style>.x { width: 80px }</style></template>");
+    CHECK(width("#root .x") == 50);
+    const char* html = "<style>@scope { .x { width: 90px } }</style><p class=x>x</p>";
+    weva_element_set_html(doc.d, element("#root"), html, std::strlen(html));
+    CHECK(width("#root .x") == 90);
+    CHECK(width("#out") == 50);
+    weva_element_set_html(doc.d, element("#root"), "<p class=x>x</p>", 16);
+    CHECK(width("#root .x") == 50);
+    weva_element_remove(doc.d, element("style"));
+    CHECK(width("#out") > 90);
+}
+
 // The individual transform properties move the hit target with the box.
 void test_abi_individual_transform_hit_test() {
     Doc doc("html, body { margin: 0 } #m { width: 100px; height: 50px; translate: 200px 100px }"

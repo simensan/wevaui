@@ -29,6 +29,11 @@ struct LogicalAxes {
     static LogicalAxes from(std::string_view direction, std::string_view writing_mode);
 };
 
+// `margin-inline-start` and the like: a property that lands on a physical one.
+bool is_logical_property(int property_id);
+// The property it lands on in `style`; any other property is itself.
+int physical_property(const ComputedStyle& style, int property_id);
+
 // Rewrites every logical declaration in `style` onto its physical equivalent.
 //
 // `winners` is a table of `count` cascade keys indexed by property id; a slot
@@ -41,10 +46,6 @@ struct LogicalAxes {
 // declared after `margin-inline-start` at equal specificity keeps the slot, and
 // one declared before it loses. The table is updated in place so a later alias
 // sees the synthetic declaration.
-//
-// Not applied to pseudo-elements: the C# engine aliases only on the element
-// path, and diverging here would silently change which side a ::before margin
-// lands on.
 void apply_logical_properties(ComputedStyle* style, CascadeKey* winners, int count,
                               uint64_t generation);
 

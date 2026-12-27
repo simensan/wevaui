@@ -154,11 +154,10 @@ void test_pseudo_elements() {
         CHECK(p.engine.compute_pseudo_element(*p.id("b"), "before", p.state, h, &ps));
         CHECK(CascadeEngine::resolve_pseudo_content(ps, &t) && t.empty());  // "" -> empty box
 
-        // attr() is not supported in v1: report no box rather than rendering
-        // the literal function text.
+        // A missing attribute reads as the empty string, and that is a box.
         p.engine.compute(*p.id("c"), p.state, nullptr, &h);
         CHECK(p.engine.compute_pseudo_element(*p.id("c"), "before", p.state, h, &ps));
-        CHECK(!CascadeEngine::resolve_pseudo_content(ps, &t));
+        CHECK(CascadeEngine::resolve_pseudo_content(ps, &t) && t.empty());
     }
 
     // ---- pseudo rules must NOT leak into ordinary element matching
@@ -171,4 +170,43 @@ void test_pseudo_elements() {
         CHECK(host.get("color") != "red");
         CHECK(p.engine.collect_matches(*p.id("a"), p.state).empty());
     }
+}
+
+// The values are getComputedStyle(host, '::before') in Chrome.
+void test_pseudo_cascade_like_an_element() {
+    const auto value = [](const char* css, const char* property, const char* attributes = "") {
+        P p;
+        CHECK(p.html(std::string("<div id=o data-b=3><div id=a ") + attributes + ">x</div></div>"));
+        CHECK(p.css(std::string("#a::before{content:''}") + css));
+        ComputedStyle outer, host, pseudo;
+        p.engine.compute(*p.id("o"), p.state, nullptr, &outer);
+        p.engine.compute(*p.id("a"), p.state, &outer, &host);
+        CHECK(p.engine.compute_pseudo_element(*p.id("a"), "before", p.state, host, &pseudo));
+        return std::string(pseudo.get(property));
+    };
+    // Logical sides, by the host's direction and in cascade order.
+    CHECK_EQ(value("#a::before{margin-inline-start:5px}", "margin-left"), "5px");
+    CHECK_EQ(value("#a{direction:rtl} #a::before{margin-inline-start:5px}", "margin-right"), "5px");
+    CHECK_EQ(value("#a::before{margin-inline-start:5px;margin-left:9px}", "margin-left"), "9px");
+    CHECK_EQ(value("#a::before{margin-left:9px;margin-inline-start:5px}", "margin-left"), "5px");
+    CHECK_EQ(value("#a::before{inset-inline-start:0}", "left"), "0");
+    // A shorthand holding var() takes its own place in the cascade.
+    CHECK_EQ(value("#a{--c:red} #a::before{border:1px solid var(--c);border-left:none}", "border-left-style"), "none");
+    CHECK_EQ(value("#a{--c:red} #a::before{border:1px solid var(--c);border-left:none}", "border-right-style"), "solid");
+    // attr() reads the host; a string stays one token whatever it holds.
+    CHECK_EQ(value("#a::before{width:attr(data-w px,7px)}", "width", "data-w=33"), "33px");
+    CHECK_EQ(value("#a::before{width:attr(data-w px,7px)}", "width"), "7px");
+    CHECK_EQ(value("#a::before{content:attr(data-b)}", "content", "data-b=3"), "\"3\"");
+    CHECK_EQ(value("#a::before{content:attr(data-b)}", "content"), "\"\"");
+    CHECK_EQ(value("#a::before{content:attr(data-b,\"none\")}", "content"), "\"none\"");
+    CHECK_EQ(value("#a::before{content:'[' attr(data-b) counter(x)}", "content", "data-b='q\"\\z'"),
+             "\"[\" \"q\\\"\\\\z\" counter(x)");
+    CHECK_EQ(value("#a::before{content:'attr(data-b)'}", "content", "data-b=3"), "\"attr(data-b)\"");
+    // Through a custom property it reads the element that declares it.
+    CHECK_EQ(value("#a{--b:attr(data-b)} #a::before{content:var(--b)}", "content", "data-b=4"), "\"4\"");
+    CHECK_EQ(value("#a::before{--b:attr(data-b);content:var(--b)}", "content", "data-b=4"), "\"4\"");
+    CHECK_EQ(value("#o{--b:attr(data-b)} #a::before{content:var(--b)}", "content", "data-b=4"), "\"3\"");
+    CHECK_EQ(value("#a::before{padding-top:env(nope,4px)}", "padding-top"), "4px");
+    CHECK_EQ(value("@property --r{syntax:'<length>';inherits:false;initial-value:5px}"
+                   "#a{--r:9px} #a::before{width:var(--r)}", "width"), "5px");
 }

@@ -2,6 +2,7 @@
 #include "weva/dom.h"
 #include "weva/html.h"
 #include "weva/selector.h"
+#include <chrono>
 #include <string>
 
 using namespace weva;
@@ -166,4 +167,52 @@ void test_selector_match() {
     CHECK(m.count("p.lead") == 2);
     CHECK(m.count("li:nth-child(odd)") == 2);
     CHECK(m.count("[href]") == 1);
+}
+
+// A combinator that can reach several elements has to try each of them: the
+// nearest match for one compound need not carry the rest of the selector.
+void test_selector_backtracking() {
+    M m;
+    CHECK(m.load(
+        "<div class=a><div class=b><div class=b><span class=c id=nested>x</span></div></div></div>"
+        "<div class=b><div class=b><span class=c id=outside>x</span></div></div>"
+        "<div><p class=x>1</p><p class=y>2</p><p class=y>3</p><p class=z id=z>4</p></div>"
+        "<div><p class=x>1</p><p>-</p><p class=y>2</p><p class=z id=gap>3</p></div>"
+        "<div class=r><div><i class=s></i><div class=q><div><u class=t id=deep>x</u></div></div></div></div>"
+        "<div class=r><i class=s></i><div><div class=q><div class=q><u class=t id=mixed>x</u></div></div></div></div>"));
+    CHECK(m.match(".a > .b .c", m.id("nested")));
+    CHECK(!m.match(".a > .b .c", m.id("outside")));
+    CHECK(m.match(".x + .y ~ .z", m.id("z")));
+    CHECK(!m.match(".x + .y ~ .z", m.id("gap")));
+    CHECK(m.match(".x ~ .y ~ .z", m.id("gap")));
+    // Siblings of an ancestor, tried again for each ancestor.
+    CHECK(m.match(".r .s ~ .q .t", m.id("deep")));
+    CHECK(m.match(".r > .s ~ div .t", m.id("mixed")));
+    CHECK(!m.match(".r > .s ~ .q .t", m.id("mixed")));
+    CHECK(m.match(".r > .s + div > .q .t", m.id("mixed")));
+    CHECK(m.match("div:not(.a > .b .b) .c", m.id("nested")));
+
+    // Trying every combination of ancestors would take longer than the test.
+    std::string deep = "<div id=top>";
+    for (int i = 0; i < 200; ++i) deep += "<div class=n>";
+    deep += "<b id=leaf></b>";
+    CHECK(m.load(deep));
+    std::string selector = ".absent";
+    for (int i = 0; i < 30; ++i) selector += " .n";
+    CHECK(!m.match(selector + " #leaf", m.id("leaf")));
+    CHECK(m.match("#top" + selector.substr(7) + " #leaf", m.id("leaf")));
+}
+
+// `.on ~ .row` on a long list: every step back used to count the list from its
+// start, 800 million child visits here where 40,000 are enough.
+void test_selector_sibling_walk_is_linear() {
+    M m;
+    std::string rows = "<ul>";
+    for (int i = 0; i < 40000; ++i) rows += "<li class=row></li>";
+    CHECK(m.load(rows + "<li class=row id=last></li></ul>"));
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(!m.match(".on ~ .row", m.id("last")));
+    CHECK(!m.match(".on + .row ~ .row", m.id("last")));
+    CHECK(!m.match("li:has(~ .on)", static_cast<Element*>(m.id("last")->parent()->children()[0].get())));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
 }

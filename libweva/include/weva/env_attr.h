@@ -39,6 +39,9 @@ bool resolve_env(std::string_view value, std::string* resolved);
 // the requested type falls back to the EMPTY STRING rather than invalidating
 // the declaration — that is what the C# does, and it is the older CSS 2.1
 // attr() behaviour rather than the Values L5 rules.
-std::string resolve_attr(std::string_view value, const Element& element);
+//
+// `quote_strings` yields attr(x) as a CSS string token, which is what `content`
+// and a custom property need; a missing attribute is then "".
+std::string resolve_attr(std::string_view value, const Element& element, bool quote_strings = false);
 
 } // namespace weva

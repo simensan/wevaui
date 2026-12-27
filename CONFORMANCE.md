@@ -179,20 +179,20 @@ Set automatically by the `ComponentExpander` — authors should not write these.
 | `@keyframes`  | `@keyframes <name> { <selector> { <decls> } … }`  | block       | percentage and `from`/`to` selectors |
 | `@import`     | `@import "<path>";`                               | declaration | resolves relative to the importing stylesheet; participates in load order |
 | `@supports`   | `@supports <condition> { <rules> }`               | block       | feature queries for properties and `selector(...)`; parse-only stubs report unsupported |
-| `@layer`      | `@layer <name> { <rules> }` / `@layer a, b;`      | block/stmt  | cascade layer ordering; dotted sublayers are flattened |
+| `@layer`      | `@layer <name> { <rules> }` / `@layer a, b;`      | block/stmt  | cascade layer ordering, nested layers included: rules directly in a layer win over its sublayers |
 | `@container`  | `@container [name] <condition> { <rules> }`       | block       | size queries; nested rules have v1 limitations |
 | `@scope`      | `@scope (<start>) [to (<end>)] { <rules> }`       | block       | nested scopes keep the innermost scope |
 | `@font-face`  | `@font-face { font-family: ...; src: ...; }`      | block       | minimal family/src bridge |
 
 ### Deliberately omitted
 
-`@page`, `@property`, `@charset`, `@namespace`. Inline `<style>` blocks are parsed by HTML but not wired into the cascade in v1.
+`@page`, `@property`, `@charset`, `@namespace`. Inline `<style>` blocks are author sheets after the host's, for as long as they are in the document.
 
 ---
 
 ## CSS selectors
 
-Specificity follows the CSS Selectors Level 4 spec exactly (id > class/attribute/pseudo-class > type/pseudo-element). `!important` declarations win over non-`!important` of the same origin and cascade layer. Per Cascade L5 §6.4.1 step 5, an inline `!important` declaration (unlayered) loses to any layered `!important` rule.
+Specificity follows the CSS Selectors Level 4 spec exactly (id > class/attribute/pseudo-class > type/pseudo-element). `!important` declarations win over non-`!important` of the same origin and cascade layer. A layered `!important` rule beats an unlayered one; an inline `!important` declaration beats both.
 
 ### Simple selectors
 

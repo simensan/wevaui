@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <vector>
 
 // The two things a transition needs that CSS does not give it for free: a
 // curve to run along, and a way to get from one declared value to another.
@@ -44,6 +45,16 @@ bool parse_time_seconds(std::string_view raw, double* out);
 //
 // Returns false when neither side parses at all, so a caller can leave the
 // declared value in place rather than write something worse than it.
-bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out);
+//
+// `zero_is_length`: a bare 0 mixes with a length or a percentage.
+bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out,
+                     bool zero_is_length = true);
+// The same for a given property. `line-height: 0` is a multiplier and does not
+// mix with `20px`.
+bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out);
+
+// The longhands a shorthand sets, and none for any other property: what an
+// entry of `transition-property` covers besides itself.
+const std::vector<int>& longhands_of(int property_id);
 
 }   // namespace weva

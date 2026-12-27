@@ -370,7 +370,9 @@ void weva_document_destroy(weva_document_t doc);
  * `<template id="card">` is that component's scoped sheet -- its selectors
  * reach the component's rendering and `:host` its host element, never the
  * page or the light-dom slotted into it. Both follow the markup through
- * weva_document_reload_html and weva_element_append_html. */
+ * weva_document_reload_html, weva_element_set_html and
+ * weva_element_append_html; an author sheet also goes with its `<style>` when
+ * that is removed, and changes with its text and `media`. */
 weva_status weva_document_load_html(weva_document_t doc, const char* html, size_t length);
 weva_status weva_document_add_css(weva_document_t doc, const char* css, size_t length);
 /* Like add_css, with the stylesheet's own URL for relative imports, images

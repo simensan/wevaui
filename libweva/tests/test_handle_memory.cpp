@@ -69,6 +69,27 @@ int main() {
           "old full-load child is invalid");
     weva_document_destroy(document);
     check(live.load() <= warm + 16 * 1024, "document destruction releases handle storage");
+    // The styles of a text field's ::placeholder and ::selection go with it.
+    // Buffers keep their peak size, so compare with fields that have none.
+    std::string fields;
+    for (int i = 0; i < 1000; ++i) fields += "<input placeholder=name>";
+    const auto kept_after_fields = [&](const char* css) {
+        document = create();
+        const size_t before = live.load();
+        ok(weva_document_add_css(document, css, std::strlen(css)));
+        for (const std::string& content : {fields, std::string("Item")}) {
+            ok(weva_element_set_html(document, weva_document_query(document, "#item0"), content.data(), content.size()));
+            ok(weva_document_update(document, 0));
+        }
+        const size_t kept = live.load() - before;
+        weva_document_destroy(document);
+        return kept;
+    };
+    kept_after_fields("");   // fills the caches that outlive a document
+    const size_t plain = kept_after_fields("");
+    const size_t styled = kept_after_fields("::placeholder{opacity:.5} ::selection{background-color:red}");
+    check(styled <= plain + 256 * 1024, "removed text fields leave no styles behind");
+    std::printf("handle memory: 1000 removed text fields keep %zu bytes, with styled pseudos %zu\n", plain, styled);
     std::printf("handle memory: settled %zu bytes, after 4096 replacements %zu bytes, destroyed %zu bytes (warm %zu)\n",
                 settled, after, live.load(), warm);
     std::printf("handle memory: %d checks, %d failures\n", checks, failures);

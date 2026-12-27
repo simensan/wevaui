@@ -1,7 +1,10 @@
 #include "check.h"
 #include "weva/animation.h"
+#include "weva/css_properties.h"
+#include "weva/shorthand.h"
 
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 using namespace weva;
@@ -17,6 +20,27 @@ std::string mix(const char* from, const char* to, double t) {
 }
 
 }   // namespace
+
+// Every shorthand the expander knows has to answer, or transitions that name
+// it would not run.
+void test_shorthand_longhands() {
+    const auto& registry = CssPropertyRegistry::instance();
+    const auto names = [&](const char* shorthand) {
+        std::string out;
+        for (int id : longhands_of(registry.id_of(shorthand))) out += std::string(registry.name_of(id)) + " ";
+        return out;
+    };
+    for (int id = 0; id < registry.count(); ++id) {
+        const bool shorthand = is_shorthand(registry.name_of(id));
+        CHECK(longhands_of(id).empty() != shorthand);
+        if (longhands_of(id).empty() == shorthand) std::printf("     %s\n", std::string(registry.name_of(id)).c_str());
+    }
+    CHECK_EQ(names("gap"), "row-gap column-gap ");
+    CHECK_EQ(names("inset"), "top right bottom left ");
+    CHECK_EQ(names("border-color"), "border-top-color border-right-color border-bottom-color border-left-color ");
+    CHECK_EQ(names("opacity"), "");
+    CHECK(longhands_of(-1).empty());
+}
 
 void test_easing_curves() {
     Easing e;

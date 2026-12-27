@@ -1118,9 +1118,13 @@ once, instead of replaying child-insertion walks and invisible notifications.
 This avoids replaying source-attribute mutations and notifying the document
 for every initial bound value. Retained keyed rows still update in place;
 their handles, focus and live form edits survive insertion and reordering.
-Stylesheet match-cache keys omit unobserved `data-*`, `on-*`, `title` and
-`style` attributes on the element and its ancestors. Explicit attribute
-selectors, including functional and scope selectors, restore those inputs.
+Stylesheet match-cache keys fold an attribute of the element or an ancestor
+only when a selector reads it: an attribute selector, including one in a
+functional or scope selector, or a pseudo-class such as `:lang()`, `:any-link`
+or `:required`. A value a script writes every frame (`aria-valuenow`, `value`)
+otherwise shares one match list. The cache is emptied at 8,192 lists.
+`class` is folded as a set of names, and as written once a `[class...]`
+selector exists.
 Inline declarations remain per-element and are applied after match lookup;
 different row positions no longer force identical template shapes to rematch
 the entire stylesheet. Unreferenced action IDs share match inputs too. For

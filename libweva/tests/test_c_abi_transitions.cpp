@@ -10,6 +10,8 @@
 #include "weva_c.h"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -49,6 +51,51 @@ struct Doc {
 const char* kHtml = "<div id=a>x</div>";
 
 }   // namespace
+
+// The number after half a second of `transition: X 1s linear`, from Chrome.
+void test_abi_transition_property_names() {
+    struct Case { const char* css; const char* set; const char* to; const char* property; double at_half; };
+    const Case cases[] = {
+        {"width:0;transition:width 1s linear", "width", "200px", "width", 100},
+        {"border:1px solid rgb(0,0,0);transition:border-color 1s linear", "border-color", "rgb(200,0,0)", "border-left-color", 100},
+        {"background:rgb(0,0,0);transition:background 1s linear", "background", "rgb(200,0,0)", "background-color", 100},
+        {"background:rgb(0,0,0);transition:BACKGROUND 1s linear", "background", "rgb(200,0,0)", "background-color", 100},
+        {"border:0px solid;transition:border 1s linear", "border-width", "10px", "border-left-width", 5},
+        {"border:0px solid;transition:border-left 1s linear", "border-left-width", "8px", "border-left-width", 4},
+        {"outline:0px solid red;transition:outline 1s linear", "outline-width", "8px", "outline-width", 4},
+        {"border-radius:0;transition:border-radius 1s linear", "border-radius", "8px", "border-top-left-radius", 4},
+        {"position:absolute;left:0;transition:inset 1s linear", "left", "10px", "left", 5},
+        {"padding:0;transition:padding 1s linear", "padding", "8px 12px", "padding-right", 6},
+        {"margin:0;transition:ALL 1s linear", "margin", "8px 12px", "margin-right", 6},
+        {"flex-grow:0;transition:flex 1s linear", "flex-grow", "2", "flex-grow", 1},
+        {"font-size:10px;transition:font 1s linear", "font-size", "20px", "font-size", 15},
+        // The last entry that covers the property gives the timing.
+        {"gap:0;transition:gap 1s linear,column-gap 4s linear", "gap", "8px", "column-gap", 1},
+        {"gap:0;transition:column-gap 4s linear,gap 1s linear", "gap", "8px", "column-gap", 4},
+        // Logical names are those of the element's direction.
+        {"margin-left:0;transition:margin-inline-start 1s linear", "margin-left", "8px", "margin-left", 4},
+        {"margin-left:0;transition:margin-inline 1s linear", "margin-left", "8px", "margin-left", 4},
+        {"direction:rtl;margin-right:0;transition:margin-inline-start 1s linear", "margin-right", "8px", "margin-right", 4},
+        {"direction:rtl;margin-left:0;transition:margin-inline-start 1s linear", "margin-left", "8px", "margin-left", 8},
+        // A shorthand covers its own longhands only.
+        {"opacity:1;transition:background 1s linear", "opacity", "0", "opacity", 0},
+    };
+    for (const Case& test : cases) {
+        const std::string css = std::string("#a{") + test.css + "}";
+        Doc doc(css.c_str(), kHtml);
+        const auto element = weva_document_query(doc.d, "#a");
+        weva_element_set_style(doc.d, element, test.set, test.to);
+        weva_document_update(doc.d, 0);
+        weva_document_update(doc.d, .5);
+        char text[128];
+        weva_element_computed_style(doc.d, element, test.property, text, sizeof(text));
+        // The first number: a length, or the red of a colour.
+        const double shown = std::strtod(text + std::strcspn(text, "0123456789"), nullptr);
+        CHECK(std::fabs(shown - test.at_half) < .02);
+        if (std::fabs(shown - test.at_half) >= .02)
+            std::printf("     %s: %s is %s, Chrome %g\n", test.css, test.property, text, test.at_half);
+    }
+}
 
 void test_abi_transition_runs() {
     struct EasedReversalCase { const char* easing; double forward; double widths[4]; };

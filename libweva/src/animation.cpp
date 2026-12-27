@@ -1,12 +1,15 @@
 #include "weva/animation.h"
 
+#include "weva/css_properties.h"
 #include "weva/css_value.h"
+#include "weva/shorthand.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -124,11 +127,26 @@ const char* angle_unit_name(CssAngleUnit u) {
 
 double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
+// From a bare 0 to a length or a percentage, at `share` of the way.
+bool interpolate_from_zero(const CssValue& zero, const CssValue& v, double share, std::string* out) {
+    if (zero.kind() != CssValueKind::Number || static_cast<const CssNumber&>(zero).value != 0) return false;
+    if (v.kind() == CssValueKind::Percentage) {
+        *out = num(static_cast<const CssPercentage&>(v).value * share) + "%";
+        return true;
+    }
+    if (v.kind() != CssValueKind::Length) return false;
+    const auto& length = static_cast<const CssLength&>(v);
+    const char* unit = unit_name(length.unit);
+    if (unit) *out = num(length.value * share) + unit;
+    return unit != nullptr;
+}
+
 // One value, when both sides are the same kind and that kind has a meaningful
 // midpoint. Returns false for everything else, which the caller turns into a
 // discrete flip.
-bool interpolate_one(const CssValue& a, const CssValue& b, double t, std::string* out) {
-    if (a.kind() != b.kind()) return false;
+bool interpolate_one(const CssValue& a, const CssValue& b, double t, bool zero_is_length, std::string* out) {
+    if (a.kind() != b.kind())
+        return zero_is_length && (interpolate_from_zero(a, b, t, out) || interpolate_from_zero(b, a, 1 - t, out));
     switch (a.kind()) {
         case CssValueKind::Number:
             *out = num(lerp(static_cast<const CssNumber&>(a).value,
@@ -310,7 +328,19 @@ bool parse_time_seconds(std::string_view raw, double* out) {
     return true;
 }
 
-bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out) {
+bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out) {
+    // In these a number means something else than a length of that many px.
+    static const int kTakesBoth[] = {
+        CssPropertyRegistry::instance().id_of("line-height"),
+        CssPropertyRegistry::instance().id_of("tab-size"),
+        CssPropertyRegistry::instance().id_of("border-image-width"),
+        CssPropertyRegistry::instance().id_of("border-image-outset"),
+    };
+    const bool takes_both = std::find(std::begin(kTakesBoth), std::end(kTakesBoth), property_id) != std::end(kTakesBoth);
+    return interpolate_css(from, to, t, out, !takes_both);
+}
+
+bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out, bool zero_is_length) {
     if (!out) return false;
     from = trim(from);
     to = trim(to);
@@ -337,7 +367,7 @@ bool interpolate_css(std::string_view from, std::string_view to, double t, std::
         std::string joined;
         for (size_t i = 0; i < a.size(); ++i) {
             std::string piece;
-            if (!interpolate_css(a[i], b[i], t, &piece)) return discrete();
+            if (!interpolate_css(a[i], b[i], t, &piece, zero_is_length)) return discrete();
             if (i) joined += (sep == ',' ? ", " : " ");
             joined += piece;
         }
@@ -349,8 +379,30 @@ bool interpolate_css(std::string_view from, std::string_view to, double t, std::
     const CssValuePtr va = parse_css_value(from, &err);
     const CssValuePtr vb = parse_css_value(to, &err);
     if (!va || !vb) return discrete();
-    if (interpolate_one(*va, *vb, t, out)) return true;
+    if (interpolate_one(*va, *vb, t, zero_is_length, out)) return true;
     return discrete();
+}
+
+const std::vector<int>& longhands_of(int property_id) {
+    // The expander knows a shorthand's longhands only as what a value of it
+    // expands to, so each is asked with a few until one is valid.
+    static const std::vector<std::vector<int>> table = [] {
+        const auto& registry = CssPropertyRegistry::instance();
+        std::vector<std::vector<int>> all(static_cast<size_t>(registry.count()));
+        std::vector<ShorthandLonghand> longhands;
+        for (int id = 0; id < registry.count(); ++id) {
+            for (const char* value : {"none", "auto", "0", "red", "row", "normal", "center", "1px serif"}) {
+                longhands.clear();
+                if (!expand_shorthand(registry.name_of(id), value, &longhands)) break;
+                for (const ShorthandLonghand& longhand : longhands)
+                    all[static_cast<size_t>(id)].push_back(registry.id_of(longhand.property));
+                if (!longhands.empty()) break;
+            }
+        }
+        return all;
+    }();
+    static const std::vector<int> none;
+    return property_id >= 0 && static_cast<size_t>(property_id) < table.size() ? table[static_cast<size_t>(property_id)] : none;
 }
 
 }   // namespace weva

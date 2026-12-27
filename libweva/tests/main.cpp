@@ -73,11 +73,15 @@
     X(test_selector) \
     X(test_selector_has) \
     X(test_selector_match) \
+    X(test_selector_backtracking) \
+    X(test_selector_sibling_walk_is_linear) \
     X(test_property_registry) \
     X(test_computed_style) \
     X(test_cascade_order) \
     X(test_cascade_rule_index_equivalence) \
     X(test_cascade_light_dark) \
+    X(test_cascade_nested_layers) \
+    X(test_cascade_custom_property_importance) \
     X(test_cascade_scope) \
     X(test_cascade_nesting) \
     X(test_cascade_compute) \
@@ -91,7 +95,10 @@
     X(test_container_conditional_cascade) \
     X(test_supports) \
     X(test_pseudo_elements) \
+    X(test_pseudo_cascade_like_an_element) \
     X(test_match_cache) \
+    X(test_match_cache_keys) \
+    X(test_match_cache_is_bounded) \
     X(test_env) \
     X(test_attr) \
     X(test_env_attr_in_cascade) \
@@ -99,9 +106,12 @@
     X(test_logical_vs_physical_order) \
     X(test_logical_before_substitution) \
     X(test_css_property_index) \
+    X(test_shorthand_longhands) \
     X(test_easing_curves) \
     X(test_keyframes_parsing) \
     X(test_keyframe_sampling) \
+    X(test_keyframes_match_chrome) \
+    X(test_keyframes_follow_the_element) \
     X(test_keyframes_run) \
     X(test_time_parsing) \
     X(test_value_interpolation) \
@@ -335,6 +345,8 @@
     X(test_abi_incremental_grid_animation) \
     X(test_abi_incremental_corpus) \
     X(test_abi_incremental_selector_reach) \
+    X(test_abi_incremental_generated_attr) \
+    X(test_abi_incremental_rank_from_the_end) \
     X(test_abi_events) \
     X(test_abi_caret) \
     X(test_abi_binding_text) \
@@ -386,6 +398,7 @@
     X(test_abi_scopes) \
     X(test_abi_nesting) \
     X(test_abi_style_elements_and_component_styles) \
+    X(test_abi_style_elements_follow_the_markup) \
     X(test_abi_textarea_newlines) \
     X(test_abi_textarea_line_keys) \
     X(test_abi_textarea_caret) \
@@ -508,6 +521,7 @@
     X(test_abi_hit_testing) \
     X(test_abi_hit_testing_opt_out) \
     X(test_abi_hover_active_focus) \
+    X(test_abi_transition_property_names) \
     X(test_abi_transition_runs) \
     X(test_transition_shorthand_lists) \
     X(test_abi_query_and_bounds) \

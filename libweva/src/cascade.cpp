@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <iterator>
 
 namespace weva {
 
@@ -99,8 +101,6 @@ std::vector<std::string> font_sources(std::string_view value) {
 }
 } // namespace
 
-namespace {
-
 struct CascadePhaseProfile {
     using Clock = std::chrono::steady_clock;
     CascadeEngine::WorkProfile* profile;
@@ -108,9 +108,6 @@ struct CascadePhaseProfile {
     size_t final_bucket;
     CascadePhaseProfile(CascadeEngine::WorkProfile& p, size_t final)
         : profile(nullptr), final_bucket(final) {
-        // The counts are kept always: they are the engine counters a host's
-        // stats window reads. Only the timings wait for WEVA_CASCADE_LOG.
-        if (final == 7) ++p.pseudos; else ++p.elements;
         static const bool enabled = std::getenv("WEVA_CASCADE_LOG") != nullptr;
         if (!enabled) return;
         profile = &p;
@@ -124,6 +121,8 @@ struct CascadePhaseProfile {
     }
     ~CascadePhaseProfile() { lap(final_bucket); }
 };
+
+namespace {
 
 // UA < User < Author for normal declarations.
 int compare_normal_origin(DeclarationOrigin a, DeclarationOrigin b) {
@@ -276,25 +275,15 @@ int compare_for_cascade(const CascadeKey& x, const CascadeKey& y) {
         if (int o = compare_normal_origin(x.origin, y.origin); o != 0) return o;
     }
 
-    // §6.4.1 steps 4-5, the layer axis — and it is asymmetric in two ways that
-    // are easy to lose:
-    //   normal:    a LATER layer wins, and unlayered (the max ordinal) beats
-    //              every layered rule. Inline bypasses this axis entirely and
-    //              is settled by the inline tiebreak below.
-    //   important: REVERSED — an EARLIER layer wins, and unlayered (including
-    //              inline !important) LOSES to any layered !important. So the
-    //              layer comparison must run even when one side is inline.
-    if (x.important) {
-        if (x.layer_ordinal != y.layer_ordinal) {
-            return cmp_int(y.layer_ordinal, x.layer_ordinal);
-        }
-    } else if (!x.is_inline && !y.is_inline) {
-        if (x.layer_ordinal != y.layer_ordinal) {
-            return cmp_int(x.layer_ordinal, y.layer_ordinal);
-        }
-    }
-
+    // §6.1: a style attribute is settled before layers are looked at, for
+    // both importances.
     if (x.is_inline != y.is_inline) return x.is_inline ? 1 : -1;
+
+    // The layer axis. Normal: a LATER layer wins, and unlayered (the max
+    // ordinal) beats every layered rule. Important: REVERSED — an EARLIER
+    // layer wins, and unlayered LOSES to any layered !important.
+    if (int l = cmp_int(x.layer_ordinal, y.layer_ordinal); l != 0) return x.important ? -l : l;
+
     if (int s = x.specificity.compare(y.specificity); s != 0) return s;
     if (int d = cmp_int(y.scope_distance, x.scope_distance); d != 0) return d;
     if (int i = cmp_int(x.source_index, y.source_index); i != 0) return i;
@@ -319,6 +308,7 @@ void CascadeEngine::clear() {
     property_registry_.clear();
     pseudo_rules_.clear();
     layer_names_.clear();
+    layer_ranks_.clear();
     unsupported_at_rules_.clear();
     font_faces_.clear();
     keyframes_.clear();
@@ -339,7 +329,9 @@ void CascadeEngine::clear() {
     class_change_unbounded_ = false;
     ancestor_classes_.clear();
     sibling_classes_.clear();
+    sibling_context_above_subject_ = false;
     uses_empty_ = false;
+    counts_from_the_end_ = false;
     selector_inputs_ = {};
     hover_reach_ = StateReach{};
     active_reach_ = StateReach{};
@@ -594,6 +586,10 @@ bool uses_validity(const CompoundSequence& seq) {
 // particular body:has(#launcher[open]) must not turn button hover elsewhere
 // into a document-wide restyle. Inline styles cannot change a selector match
 // unless an attribute selector explicitly reads the style attribute.
+//
+// `inputs` also gets the attributes a pseudo-class reads off the element while
+// matching. The ones read through ElementState or a form_*_selector_state are
+// not listed: those results are folded into the match-cache key themselves.
 void mutation_dependencies(const CompoundSequence& seq, bool inside_has,
                            bool* hover, bool* active, bool* style_attribute,
                            SelectorMatchInputs* inputs = nullptr) {
@@ -615,6 +611,25 @@ void mutation_dependencies(const CompoundSequence& seq, bool inside_has,
         const auto& pc = static_cast<const PseudoClassSelector&>(*part);
         if (inside_has && pc.kind == PseudoClassKind::Hover) *hover = true;
         if (inside_has && pc.kind == PseudoClassKind::Active) *active = true;
+        if (inputs) {
+            const auto reads = [&](std::initializer_list<const char*> names) {
+                for (const char* name : names) {
+                    inputs->attributes.insert(name);
+                    inputs->full_values.insert(name);
+                }
+            };
+            switch (pc.kind) {
+                case PseudoClassKind::Lang: reads({"lang"}); break;
+                case PseudoClassKind::Dir: reads({"dir"}); break;
+                case PseudoClassKind::Link:
+                case PseudoClassKind::AnyLink: inputs->attributes.insert("href"); break;
+                case PseudoClassKind::Required:
+                case PseudoClassKind::Optional: reads({"required", "type"}); break;
+                case PseudoClassKind::ReadOnly:
+                case PseudoClassKind::ReadWrite: reads({"contenteditable", "disabled", "readonly", "type"}); break;
+                default: break;
+            }
+        }
         const bool nested = inside_has || pc.kind == PseudoClassKind::Has;
         for (const auto& inner : pc.inner_list)
             mutation_dependencies(*inner, nested, hover, active, style_attribute, inputs);
@@ -724,6 +739,28 @@ bool sibling_class_keyed(const CompoundSequence& seq) {
     return true;
 }
 
+// A sibling combinator left of a descendant or child one: `.on ~ .panel .title`
+// reads the siblings of the subject's ancestors.
+bool sibling_above_subject(const CompoundSequence& seq) {
+    bool sibling = false;
+    for (Combinator cb : seq.combinators) {
+        if (cb == Combinator::AdjacentSibling || cb == Combinator::GeneralSibling) sibling = true;
+        else if (sibling) return true;
+    }
+    return false;
+}
+
+bool counts_from_the_end(const CompoundSequence& seq) {
+    for (const auto& compound : seq.compounds) for (const auto& part : compound.parts) {
+        if (part->tag() != SimpleSelector::Tag::PseudoClass) continue;
+        const auto& pseudo = static_cast<const PseudoClassSelector&>(*part);
+        if (pseudo.kind == PseudoClassKind::NthLastChild && !pseudo.nth_of_filter.empty()) return true;
+        for (const auto& inner : pseudo.inner_list) if (counts_from_the_end(*inner)) return true;
+        for (const auto& inner : pseudo.nth_of_filter) if (counts_from_the_end(*inner)) return true;
+    }
+    return false;
+}
+
 bool sequence_uses_empty(const CompoundSequence& seq) {
     for (const auto& compound : seq.compounds) {
         for (const auto& part : compound.parts) {
@@ -786,8 +823,21 @@ bool CascadeEngine::preceding_sibling_may_match(const Element& e) const {
     return false;
 }
 
+bool CascadeEngine::sibling_context_may_match(const Element& e) const {
+    for (const Element* at = &e; at; at = sibling_context_above_subject_ ? parent_el(*at) : nullptr)
+        if (preceding_sibling_may_match(*at)) return true;
+    return false;
+}
+
 bool CascadeEngine::attribute_change_observable(std::string_view name) const {
-    return match_attribute_observable(name);
+    // What ElementState and the form pseudo-classes are derived from.
+    static constexpr std::string_view kStateInputs[] = {
+        "checked", "command", "commandfor", "disabled", "form", "id", "max", "maxlength", "min",
+        "minlength", "multiple", "name", "open", "pattern", "placeholder", "popover", "readonly",
+        "required", "selected", "size", "step", "type", "value",
+    };
+    return match_attribute_observable(name) ||
+           std::find(std::begin(kStateInputs), std::end(kStateInputs), name) != std::end(kStateInputs);
 }
 
 bool CascadeEngine::class_change_is_local(std::string_view before, std::string_view after) const {
@@ -818,13 +868,7 @@ bool CascadeEngine::class_change_is_local(std::string_view before, std::string_v
 }
 
 bool CascadeEngine::match_attribute_observable(std::string_view name) const {
-    // These attributes have no implicit selector semantics. Include them only
-    // when a selector explicitly reads them; inline declarations are applied
-    // after the cached stylesheet match list. Other HTML attributes remain
-    // conservative inputs for form and language pseudo-classes.
-    if (name == "style" || name == "title" || name.substr(0, 5) == "data-" ||
-        name.substr(0, 3) == "on-") return selector_inputs_.attributes.count(name) != 0;
-    return true;
+    return selector_inputs_.attributes.count(name) != 0;
 }
 
 uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
@@ -839,7 +883,7 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
     // One `.layer.solo ~ div` rule otherwise took every div in a game HUD
     // out of the cache.
     if (cache_unsafe_sibling_composition_ && state_observable(sibling_subject_reach_, e) &&
-        (!sibling_context_class_keyed_ || preceding_sibling_may_match(e))) return 0;
+        (!sibling_context_class_keyed_ || sibling_context_may_match(e))) return 0;
     if (cache_unsafe_scope_) return 0;
     // A :has-dependent rule can affect only its rightmost subject. Elements
     // excluded by every such subject's mandatory keys still use the ordinary
@@ -856,12 +900,18 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
             return hash_str(element.id()) ^ (element.has_attribute("id") ? kFnvPrime : 0);
         return selector_inputs_.ids.count(element.id()) ? hash_str(element.id()) : 0;
     };
+    const bool reads_class_attribute = selector_inputs_.attributes.count("class") != 0;
+    const auto class_key = [&](const Element& element) -> uint64_t {
+        // `.a` reads a set of names, [class^=a] the text as it was written.
+        if (reads_class_attribute)
+            return hash_str(element.class_name()) ^ (element.has_attribute("class") ? kFnvPrime : 0);
+        return hash_class_tokens(element.class_name());
+    };
     const auto attribute_value_key = [&](std::string_view name, std::string_view value) {
-        // Metadata has no implicit HTML selector semantics. For exact-match
-        // selectors, every unmentioned value has the same (false) match
-        // result. Presence is still folded separately by the attribute name.
-        if ((name == "style" || name == "title" || name.substr(0, 5) == "data-" ||
-             name.substr(0, 3) == "on-") && !selector_inputs_.full_values.count(name)) {
+        // For exact-match selectors, every unmentioned value has the same
+        // (false) match result. Presence is still folded separately by the
+        // attribute name.
+        if (!selector_inputs_.full_values.count(name)) {
             const auto values = selector_inputs_.exact_values.find(name);
             if (values == selector_inputs_.exact_values.end() || !values->second.count(value))
                 return uint64_t{0};
@@ -877,10 +927,12 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
     }
     h ^= hash_str(e.tag_name()); h *= kFnvPrime;
     h ^= id_key(e);             h *= kFnvPrime;
-    h ^= hash_class_tokens(e.class_name()); h *= kFnvPrime;
+    h ^= class_key(e);          h *= kFnvPrime;
 
     // Attributes fold NAME AND VALUE: [data-state="open"] and
     // [data-state="closed"] must not share a key. class/id are folded above.
+    // Only those a selector reads: a bar's aria-valuenow changes every frame,
+    // and each value would leave a match list behind for the whole subtree.
     uint64_t attr_hash = 0;
     const AttributeMap& attrs = e.attributes();
     for (std::size_t i = 0; i < attrs.size(); ++i) {
@@ -918,10 +970,11 @@ uint64_t CascadeEngine::try_compute_shape_key(const Element& e,
         if (shape_key_folds_validity_) { h ^= form_validity_selector_state(*a); h *= kFnvPrime; }
         if (shape_key_folds_range_) { h ^= form_range_selector_state(*a); h *= kFnvPrime; }
         if (shape_key_folds_default_) { h ^= static_cast<uint64_t>(form_is_default(*a)); h *= kFnvPrime; }
-        uint64_t anc = 0;
-        anc ^= hash_str(a->tag_name());
-        anc ^= id_key(*a) * 257ULL;
-        anc ^= hash_class_tokens(a->class_name());
+        // Multiplied apart like the element's own: <header class=header> and
+        // <footer class=footer> XOR to the same zero.
+        uint64_t anc = hash_str(a->tag_name()); anc *= kFnvPrime;
+        anc ^= id_key(*a);                      anc *= kFnvPrime;
+        anc ^= class_key(*a);                   anc *= kFnvPrime;
         anc ^= static_cast<uint64_t>(state.state_of(*a)) * 2654435761ULL;
         // An ancestor's OTHER attributes, for the same reason the element's own
         // are folded: `select[size] option` matches on the parent's attribute,
@@ -1098,33 +1151,32 @@ int CascadeEngine::layer_ordinal_for(std::string_view name) {
     return static_cast<int>(layer_names_.size() - 1);
 }
 
-int CascadeEngine::compare_keyframe_layers(int left, int right) const {
-    if (left == right) return 0;
-    if (left == kUnlayeredOrdinal) return 1;
-    if (right == kUnlayeredOrdinal) return -1;
-    const std::string_view a = layer_names_[static_cast<size_t>(left)];
-    const std::string_view b = layer_names_[static_cast<size_t>(right)];
-    // A dotted first mention also establishes its ancestors. Compare the
-    // first differing sibling, not the global registration time of a leaf.
-    const auto first_mention = [&](std::string_view prefix) {
-        for (size_t i = 0; i < layer_names_.size(); ++i) {
-            const std::string_view name = layer_names_[i];
-            if (name == prefix || (name.size() > prefix.size() &&
-                name.substr(0, prefix.size()) == prefix && name[prefix.size()] == '.')) return i;
+std::vector<size_t> CascadeEngine::layer_path(int ordinal) const {
+    std::vector<size_t> path;
+    if (ordinal != kUnlayeredOrdinal) {
+        const std::string_view full = layer_names_[static_cast<size_t>(ordinal)];
+        for (size_t end = 0; end < full.size(); ++end) {
+            end = std::min(full.find('.', end), full.size());
+            const std::string_view prefix = full.substr(0, end);
+            // `@layer a.b` is a first mention of `a` as well.
+            const auto mentions = [&](const std::string& name) {
+                return name.compare(0, prefix.size(), prefix) == 0 &&
+                       (name.size() == prefix.size() || name[prefix.size()] == '.');
+            };
+            const auto first = std::find_if(layer_names_.begin(), layer_names_.end(), mentions);
+            path.push_back(static_cast<size_t>(first - layer_names_.begin()));
         }
-        return layer_names_.size();
-    };
-    size_t offset = 0;
-    for (;;) {
-        const size_t ae = std::min(a.find('.', offset), a.size());
-        const size_t be = std::min(b.find('.', offset), b.size());
-        const auto ap = a.substr(0, ae), bp = b.substr(0, be);
-        if (ap != bp) return first_mention(ap) < first_mention(bp) ? -1 : 1;
-        // Rules directly in a layer outrank its nested layers.
-        if (ae == a.size()) return 1;
-        if (be == b.size()) return -1;
-        offset = ae + 1;
     }
+    path.push_back(static_cast<size_t>(-1));
+    return path;
+}
+
+void CascadeEngine::rank_layers() {
+    std::vector<std::pair<std::vector<size_t>, size_t>> order;
+    for (size_t i = 0; i < layer_names_.size(); ++i) order.emplace_back(layer_path(static_cast<int>(i)), i);
+    std::sort(order.begin(), order.end());
+    layer_ranks_.resize(order.size());
+    for (size_t i = 0; i < order.size(); ++i) layer_ranks_[order[i].second] = static_cast<int>(i);
 }
 
 bool CascadeEngine::state_observable(const StateReach& reach, const Element& e) const {
@@ -1184,6 +1236,7 @@ void CascadeEngine::compile_declarations(const Rule& rule,
         collect_ancestor_classes(cs.sequence, false, &ancestor_classes_, &class_change_unbounded_);
         collect_sibling_classes(cs.sequence, false, &sibling_classes_);
         uses_empty_ = uses_empty_ || sequence_uses_empty(cs.sequence);
+        counts_from_the_end_ = counts_from_the_end_ || counts_from_the_end(cs.sequence);
         // Classify BEFORE moving: the shape cache's soundness depends
         // on spotting sibling-composition and :has() selectors anywhere
         // in the sheet.
@@ -1196,6 +1249,7 @@ void CascadeEngine::compile_declarations(const Rule& rule,
             collect_keys(cs.sequence.compounds.back(), &index_subject_reach_);
         cache_unsafe_sibling_composition_ = cache_unsafe_sibling_composition_ || selector_sibling;
         if (selector_sibling && !sibling_class_keyed(cs.sequence)) sibling_context_class_keyed_ = false;
+        sibling_context_above_subject_ = sibling_context_above_subject_ || sibling_above_subject(cs.sequence);
         if (selector_sibling && !cs.sequence.compounds.empty())
             collect_keys(cs.sequence.compounds.back(), &sibling_subject_reach_);
         mutation_dependencies(cs.sequence, false, &has_hover_dependency_,
@@ -1308,6 +1362,8 @@ void CascadeEngine::compile_rules(const std::vector<RulePtr>& rules, Declaration
                     cache_unsafe_sibling_composition_ = cache_unsafe_sibling_composition_ || sibling;
                     if (sibling) sibling_subject_reach_.everything = true;
                     if (sibling) sibling_context_class_keyed_ = false;
+                    uses_empty_ = uses_empty_ || sequence_uses_empty(selector.sequence);
+                    counts_from_the_end_ = counts_from_the_end_ || counts_from_the_end(selector.sequence);
                     mutation_dependencies(selector.sequence, false, &has_hover_dependency_,
                                           &has_active_dependency_, &style_attribute_selectors_, &selector_inputs_);
                     if (sibling)
@@ -1373,7 +1429,7 @@ void CascadeEngine::compile_rules(const std::vector<RulePtr>& rules, Declaration
                     const auto prior = keyframe_priorities_.find(animation.name);
                     if (prior == keyframe_priorities_.end() || priority.first > prior->second.first ||
                         (priority.first == prior->second.first &&
-                         compare_keyframe_layers(priority.second, prior->second.second) >= 0)) {
+                         layer_path(priority.second) >= layer_path(prior->second.second))) {
                         keyframe_priorities_[animation.name] = priority;
                         keyframes_[animation.name] = std::move(animation);
                     }
@@ -1473,6 +1529,7 @@ void CascadeEngine::add_stylesheet(const Stylesheet* sheet, DeclarationOrigin or
     compiling_scope_root_ = sheet->scope_root;
     compile_rules(sheet->rules, origin, &next_source_index_, kUnlayeredOrdinal);
     compiling_scope_root_ = nullptr;
+    rank_layers();
     // Cached match lists were computed against the previous rule set. Without
     // this, a sheet added after the first compute() applies only to elements
     // that miss the cache — which looks like a selector bug, not a staleness
@@ -1592,7 +1649,7 @@ const std::vector<MatchedDeclaration>& CascadeEngine::collect_matches(
             m.source_index = cr.source_index;
             m.scope_distance = scope_distance;
             m.in_rule_index = in_rule++;
-            m.layer_ordinal = cr.layer_ordinal;
+            m.layer_ordinal = layer_rank(cr.layer_ordinal);
             m.selector_text = cr.selector.source_text;
             out.push_back(std::move(m));
         }
@@ -1607,6 +1664,11 @@ const std::vector<MatchedDeclaration>& CascadeEngine::collect_matches(
                          return compare_for_cascade(a, b) < 0;
                      });
     if (key == 0) return out;
+    // A selector can read an attribute a script writes a new number into every
+    // frame, so entries for shapes that no longer exist have to go sometime.
+    // Well above the shapes one page has; nothing holds a list across calls.
+    constexpr size_t kMaxCachedMatchLists = 8192;
+    if (shape_cache_.size() >= kMaxCachedMatchLists) shape_cache_.clear();
     // Moved in, not copied: the caller reads it through the map either way.
     return shape_cache_.emplace(key, std::move(out)).first->second;
 }
@@ -1679,9 +1741,35 @@ const std::vector<Declaration>& CascadeEngine::inline_declarations(std::string_v
 
 void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
                             const ComputedStyle* parent, ComputedStyle* out) const {
+    // Counted always: a host's stats window reads these. Only the timings wait
+    // for WEVA_CASCADE_LOG.
+    ++work_profile_.elements;
     CascadePhaseProfile profile(work_profile_, 6);
+    // No subsequent operation collects matches again or mutates their storage.
+    // Borrow the cached/uncached list through application and keyword rollback.
+    const auto& matches = collect_matches(e, state);
+    profile.lap(0);
+    std::vector<Declaration> inline_scratch;
+    apply_declarations(e, matches,
+                       e.has_attribute("style") ? inline_declarations(e.get_attribute("style"), &inline_scratch)
+                                                : inline_scratch,
+                       parent, profile, out);
+    resolve_standard_keywords(out, parent, matches, cascade_generation_);
+    // Top-layer positioning is a computed-value adjustment after the cascade.
+    if (e.is_modal() || e.is_popover_open()) {
+        const auto position = out->get("position");
+        if (position != "absolute" && position != "fixed") out->set("position", "absolute");
+        if (out->get("display") == "contents") out->set("display", "block");
+    }
+}
+
+void CascadeEngine::apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,
+                                       const std::vector<Declaration>& inline_expanded,
+                                       const ComputedStyle* parent, CascadePhaseProfile& profile,
+                                       ComputedStyle* out) const {
     out->clear();
     auto& reg = CssPropertyRegistry::instance();
+    static const int content_id = reg.id_of("content");
 
     // 1. Declarations from stylesheets, in cascade order — later wins.
     //
@@ -1692,12 +1780,6 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     // stamping loop that would otherwise discard it.
     const uint64_t gen = ++cascade_generation_;
     winner_keys_.resize(static_cast<size_t>(reg.count()));
-    const auto& collected = collect_matches(e, state);
-    profile.lap(0);
-    // No subsequent operation collects matches again or mutates their storage.
-    // Borrow the cached/uncached list through application and keyword rollback.
-    const auto& matches = collected;
-    profile.lap(1);
     // Custom properties first, in cascade order among themselves, so that a
     // shorthand carrying var() can be expanded AT ITS CASCADE POSITION in the
     // pass below. Expanding it after the cascade instead — the only option
@@ -1705,23 +1787,27 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     // var(--edge) }` overwrite a later `.row:last-child { border-bottom: none }`.
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') {
+        if (CssPropertyRegistry::is_custom_property(name)) {
             out->set(name, m.declaration->value_text);
         }
     }
     // Inline custom properties must be in place before the early shorthand
     // substitution below: `.map { background: var(--bg, #d8e6ef) }` on an
     // element with `style="--bg:#cfe0c6"` resolved against the sheet alone
-    // and took the fallback — level-select's discs and roads all grey. The
-    // attribute is parsed once here; step 2 applies the rest of it.
-    std::vector<Declaration> inline_scratch;
-    const auto& inline_expanded = e.has_attribute("style")
-        ? inline_declarations(e.get_attribute("style"), &inline_scratch) : inline_scratch;
-    if (e.has_attribute("style")) {
-        for (const Declaration& d : inline_expanded) {
-            if (d.property.size() > 2 && d.property[0] == '-' && d.property[1] == '-') {
-                out->set(d.property, d.value_text);
-            }
+    // and took the fallback — level-select's discs and roads all grey. Step 2
+    // applies the rest of the attribute.
+    const auto overruled = [&](const Declaration& d) {
+        if (d.important) return false;
+        // Important declarations are sorted to the end of the matches.
+        for (auto m = matches.rbegin(); m != matches.rend() && m->declaration->important; ++m)
+            if (m->declaration->property == d.property) return true;
+        for (const Declaration& other : inline_expanded)
+            if (other.important && other.property == d.property) return true;
+        return false;
+    };
+    for (const Declaration& d : inline_expanded) {
+        if (CssPropertyRegistry::is_custom_property(d.property) && !overruled(d)) {
+            out->set(d.property, d.value_text);
         }
     }
     // Inherited custom properties live on the parent; the link is normally
@@ -1731,7 +1817,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     std::vector<ShorthandLonghand> early_longhands;
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') continue;
+        if (CssPropertyRegistry::is_custom_property(name)) continue;
         const int id = m.property_id != kCustomPropertyId ? m.property_id : reg.id_of(name);
         const std::string& value = m.declaration->value_text;
         if ((value.find("var(") != std::string::npos || value.find("VAR(") != std::string::npos) &&
@@ -1768,8 +1854,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     }
     out->set_inherit_parent(nullptr);
 
-    // 2. Inline styles (parsed above, so the Declaration storage does not
-    // outlive the call that owns it).
+    // 2. Inline styles.
     {
         {
             // Shorthands in an inline style need expanding just as much as
@@ -1788,6 +1873,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
             for (const Declaration& d : expanded) {
                 int id = reg.id_of(d.property);
                 const int idx = in_rule++;
+                if (CssPropertyRegistry::is_custom_property(d.property)) continue;
                 // An inline normal declaration loses to an existing !important
                 // one; an inline !important beats a normal one.
                 if (id != kCustomPropertyId && out->is_important(id) && !d.important) continue;
@@ -1827,12 +1913,11 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     // Custom properties are resolved in their own pass first — CSS-wide
     // keywords, `@property` syntax validation and initial-value seeding —
     // matching the C#, so a `var()` reference below reads a settled value.
-    resolve_custom_properties(out, parent);
+    // attr() in one is read here, off the element that declares it.
+    resolve_custom_properties(e, out, parent);
     profile.lap(3);
 
-    // attr() and env() run BEFORE var(), so a custom property whose value is
-    // `attr(data-x)` or `env(safe-area-inset-top)` is already substituted by
-    // the time a var() reference reads it.
+    // attr() and env() run BEFORE var().
     {
         std::vector<std::pair<int, std::string>> rewrites;
         std::vector<int> env_drops;
@@ -1847,7 +1932,7 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
             std::string raw(value);
             bool changed = false;
             if (has_attr) {
-                raw = resolve_attr(raw, e);
+                raw = resolve_attr(raw, e, id == content_id);
                 changed = true;
             }
             if (raw.find("env(") != std::string::npos || raw.find("ENV(") != std::string::npos) {
@@ -1915,20 +2000,13 @@ void CascadeEngine::compute(const Element& e, const ElementStateProvider& state,
     dropped_.clear();
 
     profile.lap(5);
-    // 5. CSS-wide keywords, LAST — after substitution, so `inherit` yields the
-    // parent's already-substituted computed value rather than the text
-    // `var(--x)`. `revert`/`revert-layer` first roll back to the appropriate
-    // lower-priority match. Font-size and line-height retain their inheritance
-    // source when no rollback target exists.
-    resolve_standard_keywords(out, parent, matches, gen);
-    // Top-layer positioning is a computed-value adjustment after the cascade.
-    if (e.is_modal() || e.is_popover_open()) {
-        const auto position = out->get("position");
-        if (position != "absolute" && position != "fixed") out->set("position", "absolute");
-        if (out->get("display") == "contents") out->set("display", "block");
-    }
 }
 
+// CSS-wide keywords, LAST — after substitution, so `inherit` yields the
+// parent's already-substituted computed value rather than the text
+// `var(--x)`. `revert`/`revert-layer` first roll back to the appropriate
+// lower-priority match. Font-size and line-height retain their inheritance
+// source when no rollback target exists.
 void CascadeEngine::resolve_standard_keywords(ComputedStyle* out, const ComputedStyle* parent,
                                                const std::vector<MatchedDeclaration>& matches,
                                                uint64_t gen) const {
@@ -1978,7 +2056,7 @@ void CascadeEngine::resolve_standard_keywords(ComputedStyle* out, const Computed
     if (line_inherited) out->mark_line_height_inherited();
 }
 
-void CascadeEngine::resolve_custom_properties(ComputedStyle* out,
+void CascadeEngine::resolve_custom_properties(const Element& e, ComputedStyle* out,
                                               const ComputedStyle* parent) const {
     // Pass 1 — CSS-wide keywords and `@property` syntax validation on the
     // custom properties authored on THIS element. Runs before substitution, so
@@ -1990,7 +2068,11 @@ void CascadeEngine::resolve_custom_properties(ComputedStyle* out,
     for (const auto& kv : out->custom_properties()) names.push_back(kv.first);
 
     for (const std::string& name : names) {
-        const std::string value(out->get(name));
+        std::string value(out->get(name));
+        if (value.find("attr(") != std::string::npos || value.find("ATTR(") != std::string::npos) {
+            value = resolve_attr(value, e, true);
+            out->set(name, value);
+        }
         std::string resolved;
 
         // CSS Cascade L5 §7.3: `unset` is `inherit` for an inherited property
@@ -2036,6 +2118,7 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
                                            const ElementStateProvider& state,
                                            const ComputedStyle& host_style,
                                            ComputedStyle* out) const {
+    ++work_profile_.pseudos;
     CascadePhaseProfile profile(work_profile_, 7);
     auto it = pseudo_rules_.find(std::string(pseudo_name));
     if (it == pseudo_rules_.end() || it->second.empty()) return false;
@@ -2060,7 +2143,7 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
             m.source_index = cr.source_index;
             m.scope_distance = scope_distance;
             m.in_rule_index = in_rule++;
-            m.layer_ordinal = cr.layer_ordinal;
+            m.layer_ordinal = layer_rank(cr.layer_ordinal);
             m.selector_text = cr.selector.source_text;
             matches.push_back(std::move(m));
         }
@@ -2075,95 +2158,63 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
                          return compare_for_cascade(a, b) < 0;
                      });
 
-    out->clear();
-    auto& reg = CssPropertyRegistry::instance();
-    const uint64_t gen = ++cascade_generation_;
-    winner_keys_.resize(static_cast<size_t>(reg.count()));
-    for (const MatchedDeclaration& m : matches) {
-        const int id = m.property_id != kCustomPropertyId ? m.property_id : reg.id_of(m.declaration->property);
-        if (id != kCustomPropertyId) out->set(id, m.declaration->value_text);
-        else out->set(m.declaration->property, m.declaration->value_text);
-        if (id != kCustomPropertyId) {
-            out->set_important(id, m.declaration->important);
-            winner_keys_[static_cast<size_t>(id)] = CascadeKey::of(m, gen);
-        }
-    }
+    profile.lap(1);
 
-    // A pseudo participates in the host's var() namespace, so authors can
-    // reference --tokens declared on the originating element — or inherited
-    // by it: `.slot { --icon: '⚔' } .slot-icon::before { content:
-    // var(--icon) }` reads the token through the host's inherit chain.
-    for (const ComputedStyle* s = &host_style; s; s = s->inherit_parent()) {
-        for (const auto& kv : s->custom_properties()) {
-            if (!out->contains(kv.first)) out->set(kv.first, kv.second);
-        }
-    }
-    {
-        std::vector<std::pair<int, std::string>> rewrites;
-        std::vector<int> drops;
-        out->copy_set_ids(property_ids_);
-        for (int id : property_ids_) {
-            std::string_view raw = out->get(id);
-            if (raw.find("var(") == std::string_view::npos &&
-                raw.find("VAR(") == std::string_view::npos) {
-                continue;
-            }
-            std::string resolved;
-            if (resolve_variables(raw, *out, &resolved)) {
-                for (auto m = matches.rbegin(); m != matches.rend(); ++m) {
-                    if (m->declaration->property != reg.name_of(id)) continue;
-                    if (m->source_url) resolve_stylesheet_value_urls(&resolved, *m->source_url);
-                    break;
-                }
-                rewrites.emplace_back(id, std::move(resolved));
-            }
-            else drops.push_back(id);
-        }
-        for (auto& r : rewrites) out->set(r.first, r.second);
-        expand_substituted_shorthands(rewrites, out);
-        for (int id : drops) out->set(id, "");
-        dropped_ = drops;
-    }
-    substitute_light_dark(out, &property_ids_, media_);
-
-    // Inheritance source is the ORIGINATING element, not the host's parent.
-    const bool has_drops = !dropped_.empty();
-    static const int font_id = reg.id_of("font-size");
-    static const int line_id = reg.id_of("line-height");
-    auto was_dropped = [&](int id) {
-        return has_drops && std::find(dropped_.begin(), dropped_.end(), id) != dropped_.end();
-    };
-    // Read through the host's inherit chain: an element's own slots hold only
-    // what the cascade set on it, and a `quotes` or `color` declared on an
-    // ancestor lives up the chain (ComputedStyle::get walks it; contains()
-    // does not). Checking contains() here left every such pseudo at the
-    // initial value — `q::before` opened with the English pair no matter
-    // what `quotes` the author set on the wrapper.
-    for (int id = 0; id < reg.count(); ++id) {
-        if (out->contains(id) && !was_dropped(id)) continue;
-        if (reg.is_inherited(id)) {
-            const std::string_view v = host_style.get(id);
-            if (!v.empty()) {
-                out->set(id, v);
-                if (id == font_id) out->mark_font_size_inherited();
-                if (id == line_id) out->mark_line_height_inherited();
-            }
-        } else {
-            std::string_view initial = reg.initial_value(id);
-            if (!initial.empty()) out->set(id, initial);
-        }
-    }
-    dropped_.clear();
-    out->set_inherit_parent(&host_style);
-    // Use the same post-substitution keyword and rollback rules as elements.
-    resolve_standard_keywords(out, &host_style, matches, gen);
+    // The host is the inheritance source, not the host's parent, and it is
+    // what attr() reads.
+    apply_declarations(host, matches, {}, &host_style, profile, out);
+    resolve_standard_keywords(out, &host_style, matches, cascade_generation_);
     return true;
+}
+
+KeyframeAnimation CascadeEngine::resolve_keyframes(const KeyframeAnimation& animation, const Element& e,
+                                                   const ComputedStyle& style) const {
+    const auto& reg = CssPropertyRegistry::instance();
+    CascadePhaseProfile profile(work_profile_, 6);
+    // Each frame is cascaded as if below `style`, which is how var() and
+    // `direction` read the element's own values. A registered property that
+    // does not inherit has to be handed down.
+    std::vector<Declaration> own;
+    for (const auto& entry : property_registry_.all()) {
+        if (entry.second.inherits) continue;
+        own.emplace_back();
+        own.back().property = entry.first;
+        own.back().value_text = std::string(style.get(entry.first));
+    }
+    KeyframeAnimation resolved = animation;
+    ComputedStyle computed;
+    std::vector<MatchedDeclaration> matches;
+    for (Keyframe& frame : resolved.frames) {
+        matches.clear();
+        for (const std::vector<Declaration>* list : {&own, &frame.declarations}) {
+            for (const Declaration& d : *list) {
+                MatchedDeclaration m;
+                m.declaration = &d;
+                m.property_id = reg.id_of(d.property);
+                m.source_url = &frame.source_url;
+                m.in_rule_index = static_cast<int>(matches.size());
+                matches.push_back(m);
+            }
+        }
+        apply_declarations(e, matches, {}, &style, profile, &computed);
+        // A value whose var() has nothing behind it is `unset`, and the
+        // keywords mean the element's real parent.
+        for (const MatchedDeclaration& m : matches)
+            if (m.property_id != kCustomPropertyId && !computed.contains(m.property_id)) computed.set(m.property_id, "unset");
+        resolve_standard_keywords(&computed, style.inherit_parent(), matches, cascade_generation_);
+        frame.values.clear();
+        for (int id : computed.set_ids())
+            if (!is_logical_property(id) && !is_shorthand(reg.name_of(id)))
+                frame.values.push_back({id, std::string(computed.get(id))});
+    }
+    index_keyframe_properties(&resolved);
+    return resolved;
 }
 
 void CascadeEngine::report_work_profile() const {
     if (!work_profile_.elements && !work_profile_.pseudos) return;
-    static constexpr const char* names[] = {"match", "match copy", "declarations", "logical/custom",
-                                           "attr/env", "variables", "keywords", "pseudos"};
+    static constexpr const char* names[] = {"match", "pseudo match", "declarations", "logical/custom",
+                                           "attr/env", "variables", "keywords", "pseudo keywords"};
     std::fprintf(stderr, "    cascade work: %zu elements, %zu pseudo queries\n",
                  work_profile_.elements, work_profile_.pseudos);
     for (size_t i = 0; i < work_profile_.ms.size(); ++i)
