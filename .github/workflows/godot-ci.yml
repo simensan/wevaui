@@ -251,7 +251,7 @@ jobs:
             configure: -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWEVA_UNITY_STATIC=ON
             consumer_configure: -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
             targets: weva_core
-            load_test: test -s build-consumer/weva_core_static_test && file build-consumer/weva_core_static_test | grep -q arm64
+            load_test: test -s build-consumer/weva_core_static_test.app/weva_core_static_test && file build-consumer/weva_core_static_test.app/weva_core_static_test | grep -q arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
