@@ -375,6 +375,29 @@ void test_html_tokenizer_recovery_matches_chrome() {
         CHECK_EQ(std::string(c.html) + " " + std::string(e.get_attribute(c.name)) + " " + std::to_string(reported.size()),
                  std::string(c.html) + " " + c.value + " " + std::to_string(c.reported));
     }
+    // Start tags that close an open <p>, and those that close a cell, its row
+    // and its row group.
+    const std::pair<const char*, const char*> closing[] = {
+        {"<p>a<details>b</details>c", "p('a') details('b') 'c'"},
+        {"<p>a<dialog>b</dialog>c", "p('a') dialog('b') 'c'"},
+        {"<p>a<fieldset>b</fieldset>c", "p('a') fieldset('b') 'c'"},
+        {"<p>a<figure>b</figure>c", "p('a') figure('b') 'c'"},
+        {"<p>a<menu>b</menu>c", "p('a') menu('b') 'c'"},
+        {"<p>a<search>b</search>c", "p('a') search('b') 'c'"},
+        {"<p>a<b>x<figure>b</figure>c", "p('a' b('x')) figure(b('b')) b('c')"},
+        {"<ul><li><p>a<li>b</ul>", "ul(li(p('a')) li('b'))"},
+        {"<ul><li><p>a<b>x<li>b</ul>", "ul(li(p('a' b('x'))) li(b('b')))"},
+        {"<p>a<button>b</button>c", "p('a' button('b') 'c')"},
+        {"<table><tbody><tr><td>a<tbody><tr><td>b</table>", "table(tbody(tr(td('a'))) tbody(tr(td('b'))))"},
+        {"<table><thead><tr><th>a<tfoot><tr><td>b</table>", "table(thead(tr(th('a'))) tfoot(tr(td('b'))))"},
+        {"<table><caption>a<tbody><tr><td>b</table>", "table(caption('a') tbody(tr(td('b'))))"},
+        {"<table><colgroup><col><tbody><tr><td>b</table>", "table(colgroup(col) tbody(tr(td('b'))))"},
+    };
+    for (const auto& [html, body] : closing) {
+        P p;
+        CHECK(p.run(html, /*strict=*/false));
+        if (p.doc) CHECK_EQ(shape(p.doc.get()), "html(head body(" + std::string(body) + "))");
+    }
     // A construct that never ends is reported where it starts.
     P p;
     std::vector<HtmlParseError> reported;

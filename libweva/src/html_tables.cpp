@@ -54,7 +54,10 @@ static const std::unordered_set<std::string_view>& closes_open_p() {
     static const std::unordered_set<std::string_view> s = {
         "p", "div", "section", "article", "header", "footer", "nav",
         "aside", "main", "ul", "ol", "table", "form", "h1", "h2", "h3",
-        "h4", "h5", "h6", "pre", "address", "blockquote", "hr"};
+        "h4", "h5", "h6", "pre", "address", "blockquote", "hr", "center",
+        "details", "dialog", "dir", "fieldset", "figcaption", "figure",
+        "hgroup", "listing", "menu", "search", "summary", "xmp", "li", "dd",
+        "dt"};
     return s;
 }
 
@@ -80,10 +83,14 @@ bool should_implicitly_close(std::string_view current, std::string_view start) {
     if (current == "p") return closes_open_p().count(start) != 0;
     if (current == "li") return start == "li";
     if (current == "dt" || current == "dd") return start == "dt" || start == "dd";
-    if (current == "tr") return start == "tr";
+    const bool group = start == "tbody" || start == "thead" || start == "tfoot" ||
+                       start == "caption" || start == "colgroup";
+    if (current == "tr") return start == "tr" || group;
     if (current == "td" || current == "th") {
-        return start == "td" || start == "th" || start == "tr";
+        return start == "td" || start == "th" || start == "tr" || group;
     }
+    if (current == "tbody" || current == "thead" || current == "tfoot") return group;
+    if (current == "caption" || current == "colgroup") return start == "tr" || group;
     if (current == "option") return start == "option";
     return false;
 }
