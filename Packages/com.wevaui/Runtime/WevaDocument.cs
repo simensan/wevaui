@@ -32,6 +32,8 @@ namespace Weva
         TextAsset[] stylesheetAssets;
         [SerializeField, Tooltip("Documents paint in ascending order; equal orders paint in registration order.")]
         int sortingOrder;
+        [Tooltip("The only camera that draws the document (the base camera of a stack), also when it renders to a texture. Empty: every game camera that renders to the screen.")]
+        public Camera TargetCamera;
         [SerializeField, Tooltip("Answer prefers-color-scheme: dark.")]
         bool prefersDarkColorScheme;
         [TextArea(3, 12)] public string InlineHtml = "<body><h1>Weva</h1><p>Hosted by the native core.</p></body>";
@@ -939,6 +941,8 @@ namespace Weva
             _renderer.Draw(cmd, viewportWidth > 0 ? viewportWidth : _width, viewportHeight > 0 ? viewportHeight : _height, 0, false, target);
             _drawnSerial = _doc.DrawSerial;
         }
+
+        bool IUINativePaintSource.DrawsFor(Camera camera) => TargetCamera != null ? TargetCamera == camera : camera.targetTexture == null;
 
         // Asked by the renderer feature before the pass is enqueued; the sync
         // here is the one EmitNative would do (it is keyed on the draw serial).

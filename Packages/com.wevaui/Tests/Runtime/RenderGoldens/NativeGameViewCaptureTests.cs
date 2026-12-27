@@ -52,6 +52,7 @@ namespace Weva.Tests.RenderGoldens {
             doc.StylesheetAssets = new[] { css };
             doc.BasePath = Path.Combine(RepoRoot, "Assets", "UI");
             doc.AutoInput = false;
+            doc.TargetCamera = cam;
             docGo.SetActive(true);   // OnEnable creates the core document
             Assert.That(doc.Document, Is.Not.Null, "the native document was created: " + doc.LastError);
 

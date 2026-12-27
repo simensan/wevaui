@@ -59,7 +59,7 @@ namespace Weva.Tests.Rendering {
             Object.Destroy(camGo);
         }
 
-        static WevaDocument NewDocument(string name, string html, string css, int order = 0) {
+        WevaDocument NewDocument(string name, string html, string css, int order = 0) {
             var go = new GameObject(name);
             go.SetActive(false);
             var doc = go.AddComponent<WevaDocument>();
@@ -67,6 +67,7 @@ namespace Weva.Tests.Rendering {
             doc.InlineHtml = html;
             doc.InlineCss = css;
             doc.SortingOrder = order;
+            doc.TargetCamera = cam;   // Capture() renders it into a texture
             go.SetActive(true);
             Assert.That(doc.Document, Is.Not.Null, name + ": " + doc.LastError);
             doc.PrepareForRenderViewport(Width, Height);
@@ -202,6 +203,45 @@ namespace Weva.Tests.Rendering {
             AssertColour(Band(20, 140), 0f, 0f, 0f, "destroyed: nothing is drawn");
         }
 
+        // A minimap or a portrait camera beside the game's.
+        [UnityTest]
+        public IEnumerator Pass_LeavesARenderTextureCameraAlone_UnlessItIsTheTarget() {
+            var doc = NewDocument("doc-minimap", "<body><div id=panel></div></body>",
+                "html,body{margin:0;background:transparent}#panel{position:absolute;inset:0;background:#ff0000}");
+            doc.TargetCamera = null;
+            // A size that neither the screen nor the texture has.
+            doc.PrepareForRenderViewport(Width + 7, Height + 7);
+            Capture();
+            AssertColour(Band(0, Width), 0f, 0f, 0f, "the texture has no page in it");
+            doc.Document.Update(0);
+            Assert.That(doc.Query("#panel").Bounds.width, Is.EqualTo(Width + 7), "and the page kept its size");
+            Assert.That(((Weva.Native.IUINativePaintSource)doc).DrawsFor(cam), Is.True, "a camera on the screen draws it");
+
+            doc.TargetCamera = cam;
+            Capture();
+            AssertColour(Band(0, Width), 1f, 0f, 0f, "asked to, the camera draws it into its texture");
+            Assert.That(doc.Query("#panel").Bounds.width, Is.EqualTo(Width));
+            Object.Destroy(doc.gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator Pass_StaysInsideTheCamerasPartOfTheTarget() {
+            var doc = NewDocument("doc-split", "<body><div id=l></div><div id=r></div></body>",
+                "html,body{margin:0;background:transparent}#l,#r{position:absolute;top:0;width:50%;height:100%}#l{left:0;background:#ff0000}#r{left:50%;background:#0000ff}");
+            for (int i = 0; i < SettleFrames; i++) yield return null;
+            RenderTexture.active = rt;
+            GL.Clear(true, true, Color.black);
+            RenderTexture.active = null;
+            cam.rect = new Rect(0, 0, 0.5f, 1);
+            Capture();
+            AssertColour(Band(10, 70), 1f, 0f, 0f, "the page's left half is in the camera's left half");
+            AssertColour(Band(90, 150), 0f, 0f, 1f, "its right half beside it");
+            AssertColour(Band(170, 310), 0f, 0f, 0f, "and nothing beyond the camera");
+            Object.Destroy(doc.gameObject);
+            yield return null;
+        }
+
         [UnityTest]
         public IEnumerator Pass_FollowsAChange_WithoutAReload() {
             var doc = NewDocument("doc-change",
@@ -317,6 +357,7 @@ namespace Weva.Tests.Rendering {
             try {
                 var doc = go.AddComponent<WevaDocument>();
                 doc.AutoInput = false;
+                doc.TargetCamera = cam;
                 doc.SystemFontFallback = false;
                 doc.AssetReader = path => path.EndsWith("player-image.png", System.StringComparison.Ordinal) ? asset.bytes : null;
                 doc.InlineHtml = "<body><img src='player-image.png'><p id=label>{{ Name }}</p><button id=go on-click=Go>Go</button></body>";

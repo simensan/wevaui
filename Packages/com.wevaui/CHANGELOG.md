@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-development test players pass the rendering/asset/binding suite.
 
 ### Added (2.0 API surface)
+- `WevaDocument.TargetCamera`: the one camera that draws the document.
 - `WevaDocument.PrepareRenderer()` prepares CPU paint, textures, meshes and
   materials during loading, including while hidden. It does not draw or prewarm
   shader execution. Requires a graphics device; subsequent changes may rebuild.
@@ -28,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   component enable/disable behavior are unchanged.
 
 ### Changed
+- A camera that renders to a texture no longer draws the documents, nor lays
+  them out at its size. Set `WevaDocument.TargetCamera` to the camera that
+  should, also when the game's own view goes through a render texture.
 - Unity uploads ordinary meshes through one interleaved vertex buffer instead
   of separate position/color/UV lists. Paired inventory synchronization median
   improved 12.1% in the scoped editor CPU benchmark; tail results are mixed.

@@ -11,6 +11,7 @@ namespace Weva.EditorTools {
         SerializedProperty documentAssetProp;
         SerializedProperty stylesheetAssetsProp;
         SerializedProperty sortingOrderProp;
+        SerializedProperty targetCameraProp;
         SerializedProperty prefersDarkProp;
         SerializedProperty inlineHtmlProp;
         SerializedProperty inlineCssProp;
@@ -26,6 +27,7 @@ namespace Weva.EditorTools {
             documentAssetProp = serializedObject.FindProperty("documentAsset");
             stylesheetAssetsProp = serializedObject.FindProperty("stylesheetAssets");
             sortingOrderProp = serializedObject.FindProperty("sortingOrder");
+            targetCameraProp = serializedObject.FindProperty("TargetCamera");
             prefersDarkProp = serializedObject.FindProperty("prefersDarkColorScheme");
             inlineHtmlProp = serializedObject.FindProperty("InlineHtml");
             inlineCssProp = serializedObject.FindProperty("InlineCss");
@@ -45,6 +47,7 @@ namespace Weva.EditorTools {
             EditorGUILayout.PropertyField(documentAssetProp);
             EditorGUILayout.PropertyField(stylesheetAssetsProp, true);
             EditorGUILayout.PropertyField(sortingOrderProp);
+            EditorGUILayout.PropertyField(targetCameraProp);
             EditorGUILayout.PropertyField(prefersDarkProp);
 
             bool inlineInUse = documentAssetProp.objectReferenceValue == null || stylesheetAssetsProp.arraySize == 0;

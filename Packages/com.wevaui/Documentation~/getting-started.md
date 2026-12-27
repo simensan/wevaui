@@ -93,6 +93,7 @@ Inspector fields map to these properties:
 | `DocumentAsset` | The `.html` `TextAsset`. `InlineHtml` is used when none is set. |
 | `StylesheetAssets` | Zero or more `.css` `TextAsset`s, applied in order after the page's `<link>`s. |
 | `SortingOrder` | Paint order across multiple documents. |
+| `TargetCamera` | The only camera that draws the document, also into its render texture; of a camera stack, the base camera. Empty: every game camera that renders to the screen. |
 | `PrefersDarkColorScheme` | Answers `@media (prefers-color-scheme: dark)` / `light-dark()`. |
 | `Font` / `Bold` / `Italic` / `Fallbacks` | The UI face and its real bold/italic files; faces tried for code points it lacks. The package's Inter and symbol face when empty. |
 | `SystemFontFallback` | The machine's fonts: a family the page names in `font-family` resolves to the installed font of that name, and after the fallbacks the platform's UI and symbol fonts serve a script or glyph none of the faces carry (on by default; off for machine-independent output). |
@@ -162,19 +163,22 @@ Without the feature nothing draws: the core's draw list has no pass to land
 in.
 
 > **Screen-space only.** A `WevaDocument` draws as a screen-space overlay into
-> the camera colour target; layering across documents is `SortingOrder`. There
-> is no built-in **world-space** mode — UI mapped onto a 3D surface (a
-> diegetic in-world screen) would mean rendering the pass into a
-> `RenderTexture` and sampling that on a material yourself, which is outside
-> the supported surface today.
+> the camera colour target; layering across documents is `SortingOrder`. A
+> camera that renders to a texture (a minimap, a portrait) draws no document
+> unless it is the document's `TargetCamera`, and with several cameras on the
+> screen (split screen, a second display) each document wants a `TargetCamera`
+> too: a page has one size. There is no built-in **world-space** mode — for UI
+> on a 3D surface, give the document a `TargetCamera` with a `RenderTexture`
+> and sample that on a material yourself. `AutoInput` reads the screen's
+> pointer, so turn it off for such a page.
 
 ## Viewport sizing
 
 Weva uses a **logical pixel** model: `1px` = 1 logical pixel. `em` follows the
 element's font size and `rem` the root's; the default root size is 16px.
 The layout viewport — what `vw`/`vh`
-and `@media (width)` resolve against — is the render target the URP pass
-draws into: the document starts at `Screen.width × Screen.height` and follows
+and `@media (width)` resolve against — is what its camera covers, in pixels:
+the document starts at `Screen.width × Screen.height` and follows
 the pass's target size (`PrepareForRenderViewport`) when the Game view resizes.
 `FollowScreenSafeArea` pipes `Screen.safeArea` into `env(safe-area-inset-*)`,
 scaled to the document's viewport.
