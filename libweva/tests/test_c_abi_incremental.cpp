@@ -121,6 +121,37 @@ void check_with_sheet(const char* label, const char* html, const char* css, cons
 
 }   // namespace
 
+// What only paint reads, a hover underline above all, repaints one element.
+void test_paint_only_properties() {
+    const char* const rules[] = {
+        "text-decoration:underline", "text-decoration-color:red", "text-decoration-style:wavy", "text-decoration-thickness:4px",
+        "mask:linear-gradient(#000,transparent)", "mask-image:linear-gradient(#000,transparent)", "mask-size:50% 50%",
+        "border-image-source:linear-gradient(red,blue)", "border-image-slice:20%", "border-image-width:1px",
+        "background:linear-gradient(red,blue) text", "background-clip:text",
+    };
+    const char* const html = "<p id=a><u>one</u> two</p><p>three</p>";
+    for (const char* rule : rules) {
+        const std::string css = "p{border:4px solid red;background:#ccc}u{color:#00f}"
+                                "p{mask-image:linear-gradient(#000,#0008);border-image:linear-gradient(#0f0,#00f) 1}.on,.on u{" +
+                                std::string(rule) + "}";
+        check_with_sheet(rule, html, css.c_str(), "#a", "class", "on");
+        weva_config c = config();
+        const auto d = weva_document_create(&c);
+        weva_document_add_css(d, css.c_str(), css.size());
+        weva_document_load_html(d, html, std::strlen(html));
+        weva_document_update(d, 0);
+        weva_element_set_attribute(d, weva_document_query(d, "#a"), "class", "on");
+        weva_document_update(d, 0);
+        weva_element_change changes[8];
+        const size_t count = weva_document_changed_elements(d, changes, 8);
+        bool paint_only = count > 0 && count <= 8;
+        for (size_t i = 0; paint_only && i < count; ++i) paint_only = changes[i].kind == WEVA_CHANGE_PAINT;
+        CHECK(paint_only);
+        if (!paint_only) std::printf("     %s: %zu changes\n", rule, count);
+        weva_document_destroy(d);
+    }
+}
+
 void test_abi_incremental_generated_attr() {
     const char* html = "<div id=a data-badge=3 data-w=20>chip</div><div id=b data-badge=3>next</div>";
     const char* const sheets[] = {

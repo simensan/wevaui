@@ -83,10 +83,11 @@ including fractional border widths.
   no pointer events. An empty shape hides the element. `xywh()`, `path()`,
   `shape()`, and SVG references are not implemented. Polygon fill-rule keywords
   are not distinguished, and rounded inset parsing supports only simple forms.
-- `mask-image`: gradient and decoded URL layers can mask the background
+- `mask`, `mask-image`: gradient and decoded URL layers can mask the background
   raster, with alpha/luminance coverage and per-layer size, position and repeat.
   This is partial masking: borders, text and descendants are not masked, and
-  mask layers combine by addition. Use `clip-path` for supported subtree shapes.
+  mask layers combine by addition; `mask-origin`, `mask-clip` and
+  `mask-composite` do nothing. Use `clip-path` for supported subtree shapes.
 
 ## Color & compositing notes
 

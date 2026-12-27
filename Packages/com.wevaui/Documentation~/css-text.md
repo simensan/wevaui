@@ -37,13 +37,9 @@ Inter's metrics diverge slightly from Chrome's Arial — intentional, accepted.
 - `text-decoration`: underline, overline, and line-through.
 - `text-transform`: `uppercase`, `lowercase`, `capitalize`.
 - `color` (the text fill; honored in linear space).
-- `box-decoration-break: slice | clone` for inline boxes wrapping across
-  lines — paint AND layout per CSS Fragmentation L3 §6.1. `slice` (default)
-  suppresses decorations at break edges and reserves inline-axis
-  padding/border/margin only on the first fragment's start and last
-  fragment's end; `clone` decorates every fragment with full borders,
-  radius, and background, and every fragment reserves both edges (wrap
-  points shift exactly as in Chrome).
+- An inline box that wraps is sliced: its padding, border and margin sit at
+  its first start and its last end only, as in `box-decoration-break: slice`.
+  `clone` is not implemented.
 
 Out-of-flow (absolute/fixed) children no longer disturb inline alignment —
 `text-align: center/right/justify` applies per CSS 2.1 §9.2.1.1 even when the

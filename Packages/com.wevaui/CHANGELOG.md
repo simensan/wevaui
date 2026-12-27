@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays visible until a transition to `hidden` ends.
 
 ### Fixed
+- `order` places grid items, and decides which of two overlapping flex or grid
+  items is on top.
+- The `mask` shorthand works, and `background` sets and resets
+  `background-clip` and `background-attachment`.
+- Underlines, masks and border images that change on hover repaint without a
+  new layout, and an `<img decoding="async">` that arrives lays out itself only.
 - Input: wheel notches that arrive in one frame add up; a press and release in
   one frame is a click; a button pressed in one document is not pressed again
   in another it is dragged over; a held key stops repeating when the document

@@ -28,6 +28,16 @@ const char* const kPaintOnly[] = {
     "background-size",  "background-repeat",   "background-clip",
     "background-origin", "background-attachment", "background-blend-mode",
 
+    "mask-image",       "mask-mode",           "mask-position",
+    "mask-size",        "mask-repeat",         "mask-origin",
+    "mask-clip",        "mask-composite",
+
+    "border-image-source", "border-image-slice", "border-image-width",
+    "border-image-outset", "border-image-repeat",
+
+    "text-decoration",  "text-decoration-line", "text-decoration-color", "text-decoration-style",
+    "text-decoration-thickness",
+
     "border-color",     "border-top-color",    "border-right-color",
     "border-bottom-color", "border-left-color",
 

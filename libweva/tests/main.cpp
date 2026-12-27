@@ -160,6 +160,7 @@
     X(test_shorthand_expansion_gap) \
     X(test_shorthand_tokenizer) \
     X(test_shorthand_edges) \
+    X(test_layer_shorthands) \
     X(test_anchor_sides) \
     X(test_anchor_far_edge_properties) \
     X(test_anchor_size) \
@@ -276,6 +277,7 @@
     X(test_async_images) \
     X(test_async_image_arrival) \
     X(test_item_order) \
+    X(test_paint_only_properties) \
     X(test_focus_move) \
     X(test_background_image) \
     X(test_image_axis_raster_equivalence) \

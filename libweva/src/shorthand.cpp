@@ -4,6 +4,7 @@
 
 #include "weva/css_value.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <unordered_map>
@@ -264,6 +265,70 @@ bool expand_border_radius(const std::vector<std::string_view>& t,
     return true;
 }
 
+// `background` and `mask` (CSS Backgrounds 3, 3.10; CSS Masking 1, 6.9):
+// comma-separated layers, each part in any order, `/ size` after a position.
+bool expand_layers(const std::vector<std::string_view>& t, bool mask, std::vector<ShorthandLonghand>* out) {
+    const auto any_of = [](std::string_view s, std::initializer_list<std::string_view> words) {
+        return std::any_of(words.begin(), words.end(), [&](std::string_view w) { return iequals(s, w); });
+    };
+    enum { Image, Position, Size, Repeat, Origin, Clip, Last, kParts };   // Last: attachment, or composite
+    std::string lists[kParts], modes, color = "transparent";
+    for (size_t i = 0; i <= t.size(); ++i) {
+        std::string parts[kParts], mode;
+        bool after_slash = false, more_boxes = true;
+        const auto add = [](std::string* part, std::string_view word) {
+            if (!part->empty()) *part += ' ';
+            part->append(word);
+        };
+        for (; i < t.size() && t[i] != ","; ++i) {
+            const std::string_view tok = t[i];
+            if (tok == "/") { after_slash = true; continue; }
+            if (after_slash && (any_of(tok, {"auto", "cover", "contain"}) || is_length_or_percentage(tok))) {
+                add(&parts[Size], tok);
+                continue;
+            }
+            after_slash = false;
+            if (iequals(tok, "none") || istarts_with(tok, "url(") || tok.find("gradient(") != std::string_view::npos ||
+                istarts_with(tok, "image-set(") || istarts_with(tok, "cross-fade(")) parts[Image] = tok;
+            else if (any_of(tok, {"repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round"})) add(&parts[Repeat], tok);
+            else if (any_of(tok, {"left", "right", "top", "bottom", "center"}) || is_length_or_percentage(tok))
+                add(&parts[Position], tok);
+            // One box is both; of two, the first is the origin. `text` and
+            // `no-clip` only ever clip.
+            else if (any_of(tok, {"border-box", "padding-box", "content-box"})) {
+                if (parts[Origin].empty()) parts[Origin] = tok;
+                else if (more_boxes) { parts[Clip] = tok; more_boxes = false; }
+                else return false;
+            } else if (iequals(tok, mask ? "no-clip" : "text")) {
+                if (!more_boxes) return false;
+                parts[Clip] = tok;
+                more_boxes = false;
+            } else if (mask ? any_of(tok, {"add", "subtract", "intersect", "exclude"}) : any_of(tok, {"scroll", "fixed", "local"}))
+                parts[Last] = tok;
+            else if (mask && any_of(tok, {"alpha", "luminance", "match-source"})) mode = tok;
+            else if (!mask && is_color_token(tok)) color = std::string(tok);
+            else return false;
+        }
+        if (parts[Clip].empty()) parts[Clip] = parts[Origin].empty() ? "border-box" : parts[Origin];
+        const char* initial[kParts] = {"none", "0% 0%", "auto", "repeat", mask ? "border-box" : "padding-box", "", mask ? "add" : "scroll"};
+        for (int part = 0; part < kParts; ++part) {
+            if (!lists[part].empty()) lists[part] += ", ";
+            lists[part] += parts[part].empty() ? initial[part] : parts[part];
+        }
+        if (!modes.empty()) modes += ", ";
+        modes += mode.empty() ? "match-source" : mode;
+        if (i >= t.size()) break;
+    }
+    if (mask) emit(out, "mask-mode", modes);
+    else emit(out, "background-color", color);
+    static const char* const kBackground[kParts] = {"background-image", "background-position", "background-size", "background-repeat",
+                                                    "background-origin", "background-clip", "background-attachment"};
+    static const char* const kMask[kParts] = {"mask-image", "mask-position", "mask-size", "mask-repeat",
+                                              "mask-origin", "mask-clip", "mask-composite"};
+    for (int part = 0; part < kParts; ++part) emit(out, (mask ? kMask : kBackground)[part], lists[part]);
+    return true;
+}
+
 } // namespace
 
 // Splits on commas at paren depth 0, so `rgba(0, 0, 0, .5)` stays one piece.
@@ -385,7 +450,9 @@ const std::vector<std::string_view>* longhands_of(std::string_view name) {
         {"columns", {"column-width", "column-count"}},
         {"flex", {"flex-grow", "flex-shrink", "flex-basis"}},
         {"background", {"background-color", "background-image", "background-position", "background-size",
-                        "background-repeat"}},
+                        "background-repeat", "background-origin", "background-clip", "background-attachment"}},
+        {"mask", {"mask-mode", "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
+                  "mask-composite"}},
         {"font", {"font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
                   "font-family"}},
         {"gap", {"row-gap", "column-gap"}},
@@ -724,77 +791,7 @@ bool expand_shorthand(std::string_view name, std::string_view value,
     // <box>{1,2}`, and the colour only on the last. Attachment, origin and
     // clip are accepted and dropped. Every longhand is reset — the colour to
     // `transparent` — which is what makes `background: none` clear a box.
-    if (name == "background") {
-        if (t.empty()) return true;
-        const auto is_repeat_word = [](std::string_view s) {
-            return iequals(s, "repeat") || iequals(s, "no-repeat") || iequals(s, "repeat-x") ||
-                   iequals(s, "repeat-y") || iequals(s, "space") || iequals(s, "round");
-        };
-        const auto is_position_word = [](std::string_view s) {
-            return iequals(s, "left") || iequals(s, "right") || iequals(s, "top") ||
-                   iequals(s, "bottom") || iequals(s, "center");
-        };
-        const auto is_size_word = [](std::string_view s) {
-            return iequals(s, "auto") || iequals(s, "cover") || iequals(s, "contain");
-        };
-        const auto is_dropped_word = [](std::string_view s) {
-            return iequals(s, "scroll") || iequals(s, "fixed") || iequals(s, "local") ||
-                   iequals(s, "border-box") || iequals(s, "padding-box") ||
-                   iequals(s, "content-box") || iequals(s, "text");
-        };
-        const auto is_image = [](std::string_view s) {
-            return iequals(s, "none") || istarts_with(s, "url(") ||
-                   s.find("gradient(") != std::string_view::npos ||
-                   istarts_with(s, "image-set(") || istarts_with(s, "cross-fade(");
-        };
-        std::string images, positions, sizes, repeats;
-        std::string color = "transparent";
-        const auto join = [](std::string* list, std::string_view piece) {
-            if (!list->empty()) *list += ", ";
-            list->append(piece);
-        };
-        size_t i = 0;
-        while (i <= t.size()) {
-            std::string image = "none", position, size, repeat;
-            bool after_slash = false;
-            for (; i < t.size() && t[i] != ","; ++i) {
-                const std::string_view tok = t[i];
-                if (tok == "/") { after_slash = true; continue; }
-                if (after_slash && (is_size_word(tok) || is_length_or_percentage(tok))) {
-                    if (!size.empty()) size += ' ';
-                    size.append(tok);
-                    continue;
-                }
-                after_slash = false;
-                if (is_image(tok)) image = std::string(tok);
-                else if (is_repeat_word(tok)) {
-                    if (!repeat.empty()) repeat += ' ';
-                    repeat.append(tok);
-                } else if (is_position_word(tok) || is_length_or_percentage(tok)) {
-                    if (!position.empty()) position += ' ';
-                    position.append(tok);
-                } else if (is_dropped_word(tok)) {
-                    continue;
-                } else if (is_color_token(tok)) {
-                    color = std::string(tok);
-                } else {
-                    return false;
-                }
-            }
-            join(&images, image);
-            join(&positions, position.empty() ? "0% 0%" : position);
-            join(&sizes, size.empty() ? "auto" : size);
-            join(&repeats, repeat.empty() ? "repeat" : repeat);
-            if (i >= t.size()) break;
-            ++i;   // the comma
-        }
-        emit(out, "background-color", color);
-        emit(out, "background-image", images);
-        emit(out, "background-position", positions);
-        emit(out, "background-size", sizes);
-        emit(out, "background-repeat", repeats);
-        return true;
-    }
+    if (name == "background" || name == "mask") return t.empty() || expand_layers(t, name == "mask", out);
 
     if (name == "font") {
         if (t.empty()) return true;

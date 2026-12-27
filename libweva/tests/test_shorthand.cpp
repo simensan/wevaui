@@ -386,3 +386,37 @@ void test_shorthand_units() {
     CHECK_EQ(expand("columns", "3 10lh"), "column-width=10lh;column-count=3");
     CHECK_EQ(expand("padding", "1foo"), "<none>");
 }
+
+// Every part of a layer, in any order, and what each layer leaves out. The
+// answers are Chrome's.
+void test_layer_shorthands() {
+    const auto read = [](const char* name, const char* value) {
+        std::vector<ShorthandLonghand> out;
+        CHECK(expand_shorthand(name, value, &out));
+        std::string text;
+        const size_t prefix = std::string(name).size() + 1;
+        for (const auto& part : out) text += (text.empty() ? "" : "; ") + std::string(part.property).substr(prefix) + ": " + std::string(part.value);
+        return text;
+    };
+    CHECK_EQ(read("background", "red"), "color: red; image: none; position: 0% 0%; size: auto; repeat: repeat; "
+             "origin: padding-box; clip: border-box; attachment: scroll");
+    CHECK_EQ(read("background", "linear-gradient(red, blue) text"),
+             "color: transparent; image: linear-gradient(red, blue); position: 0% 0%; size: auto; repeat: repeat; "
+             "origin: padding-box; clip: text; attachment: scroll");
+    CHECK_EQ(read("background", "url(a.png) content-box, red padding-box border-box"),
+             "color: red; image: url(a.png), none; position: 0% 0%, 0% 0%; size: auto, auto; repeat: repeat, repeat; "
+             "origin: content-box, padding-box; clip: content-box, border-box; attachment: scroll, scroll");
+    CHECK_EQ(read("background", "border-box url(a.png) local text"),
+             "color: transparent; image: url(a.png); position: 0% 0%; size: auto; repeat: repeat; "
+             "origin: border-box; clip: text; attachment: local");
+    CHECK_EQ(read("mask", "url(a.png) center/contain no-repeat"),
+             "mode: match-source; image: url(a.png); position: center; size: contain; repeat: no-repeat; "
+             "origin: border-box; clip: border-box; composite: add");
+    CHECK_EQ(read("mask", "url(a.png) 10px 20% / 5px luminance, linear-gradient(red, blue) content-box add no-clip"),
+             "mode: luminance, match-source; image: url(a.png), linear-gradient(red, blue); position: 10px 20%, 0% 0%; "
+             "size: 5px, auto; repeat: repeat, repeat; origin: border-box, content-box; clip: border-box, no-clip; composite: add, add");
+    std::vector<ShorthandLonghand> out;
+    CHECK(!expand_shorthand("mask", "url(a.png) red", &out));
+    CHECK(!expand_shorthand("background", "url(a.png) luminance", &out));
+    CHECK(!expand_shorthand("background", "border-box padding-box content-box", &out));
+}

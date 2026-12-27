@@ -135,8 +135,19 @@ These are known limits of the current implementation.
 - A set of properties parse cleanly but are intentionally inert or reduced —
   `isolation: isolate` (mix-blend always blends against everything painted
   so far; isolated groups aren't bounded yet), `animation-composition: add`,
-  3D-transform properties, `font-feature-settings`, `font-variant-numeric`,
-  `font-size-adjust`, `font-synthesis-*`, container-query units, and others.
+  3D-transform properties (`transform-style`, `perspective-origin`,
+  `backface-visibility`), `transform-box`, `font-feature-settings`,
+  `font-variation-settings`, `font-variant-*`, `font-kerning`, `font-stretch`,
+  `font-optical-sizing`, `font-size-adjust`, `font-synthesis-*`,
+  `-webkit-text-stroke`, `text-emphasis-*`, `text-orientation`, `text-wrap`,
+  `white-space-collapse`, unprefixed `line-clamp`, `box-decoration-break`,
+  `paint-order`, `image-rendering`, `background-origin`,
+  `background-clip` other than `text`, `border-image-outset`, `mask-origin`,
+  `mask-clip`, `mask-composite`, `overflow-clip-margin`, `overscroll-behavior`,
+  `scrollbar-gutter`, `user-select`, `field-sizing`, `empty-cells`,
+  `column-fill`, `break-after`, `contain-intrinsic-block-size`,
+  `contain-intrinsic-inline-size`, `position-try-fallbacks`,
+  `transition-behavior`, `forced-color-adjust` and container-query units.
   See [CSS Visual](css-visual.md), [CSS Text](css-text.md) and
   [Animations](animations-transitions.md) for the behavior of these features.
 
