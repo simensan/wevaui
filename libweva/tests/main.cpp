@@ -87,6 +87,7 @@
     X(test_letter_spacing_restarts_at_a_line_break) \
     X(test_variables) \
     X(test_media_queries) \
+    X(test_media_condition_grammar) \
     X(test_container_size_queries) \
     X(test_container_conditional_cascade) \
     X(test_supports) \
@@ -519,6 +520,7 @@
     X(test_hostile_component_expansion) \
     X(test_hostile_var_without_output) \
     X(test_hostile_host_lists) \
+    X(test_hostile_condition_nesting) \
     X(test_hostile_nth_coefficients) \
     X(test_hostile_inflate_limit) \
     X(test_hostile_import_fanout) \

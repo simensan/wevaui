@@ -212,6 +212,37 @@ void test_media_queries() {
     CHECK(!evaluate_media_query("screen and (nonsense-feature: 3)", ctx));
 }
 
+// Every expectation here is what Chrome's matchMedia answers at 400x300.
+void test_media_condition_grammar() {
+    MediaContext ctx;
+    ctx.viewport_width_px = 400;
+    ctx.viewport_height_px = 300;
+    for (const char* query : {
+             // A leading `not` with a media type negates the whole query.
+             "not all and (min-width: 640px)", "not foo", "not print and (width)",
+             "(width >= 100px)", "(100px <= width <= 500px)", "(400px = width)", "(width = 400px)",
+             "(500px > width)", "not (width < 100px)", "(width > 0)", "(aspect-ratio > 1/1)",
+             "(1/2 < aspect-ratio < 2/1)", "(min-aspect-ratio: 1)", "(width: calc(200px + 200px))",
+             "(resolution >= 1dppx)", "(resolution: 1x)", "(min-resolution: 96dpi)",
+             "(((width)))", "(width)and (height)", "screen and ((width) or (height))",
+             "screen and not (min-width: 900px)", "(nonsense) or (width)",
+             "SCREEN AND (MIN-WIDTH:100PX)", "(min-width: 100px), bogus("}) {
+        CHECK_EQ(evaluate_media_query(query, ctx) ? query : "no match", query);
+    }
+    for (const char* query : {
+             "not all and (min-width: 100px)", "(width >= 600px)", "not screen and (width)",
+             // Unknown stays unknown when it is negated.
+             "not (nonsense: 3)", "(not (nonsense: 3))", "not foo(bar)", "not (orientation: banana)",
+             "not (hover: banana)",
+             // What does not parse matches nothing.
+             "not (hover) and (width)", "(width) and (height) or (width)", "screen and (width) or (height)",
+             "only (width)", "not not all", "(width) and(height)", "screen and(width)", "screen and",
+             "(width) and", "and", "not", "(min-width >= 100px)", "(min-width)", "(width > 100)",
+             "(min-width: 100)", "(orientation = landscape)", "only foo"}) {
+        CHECK_EQ(evaluate_media_query(query, ctx) ? "match" : query, query);
+    }
+}
+
 void test_supports() {
     // ---- a known property with a parseable value is supported
     CHECK(evaluate_supports("(display: grid)"));
@@ -242,4 +273,19 @@ void test_supports() {
     CHECK(!evaluate_supports(""));
     CHECK(!evaluate_supports("(display)"));
     CHECK(!evaluate_supports("garbage"));
+    CHECK(!evaluate_supports("not garbage"));
+    CHECK(!evaluate_supports("not not (color: red)"));
+    CHECK(!evaluate_supports("not (color: red) and (color: red)"));
+    CHECK(!evaluate_supports("(color: red) and (color: blue) or (color: red)"));
+
+    // ---- as Chrome's CSS.supports: an unknown form is unsupported, so its
+    // negation holds, unlike in @media
+    CHECK(evaluate_supports("not (foo bar)"));
+    CHECK(evaluate_supports("not foo(bar)"));
+    CHECK(evaluate_supports("not (not (color: red))"));
+    CHECK(evaluate_supports("selector(:is(a)) and (color: red)"));
+    CHECK(evaluate_supports("not selector(:foo)"));
+    CHECK(evaluate_supports("(selector(a))"));
+    CHECK(evaluate_supports("(--x: )"));
+    CHECK(evaluate_supports("(display: grid) AND (color: red)"));
 }

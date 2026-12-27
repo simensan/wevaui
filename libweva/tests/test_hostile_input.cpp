@@ -5,6 +5,7 @@
 #include "weva/dom.h"
 #include "weva/html.h"
 #include "weva/image_decode.h"
+#include "weva/media.h"
 #include "weva/selector.h"
 #include "weva_c.h"
 
@@ -265,6 +266,25 @@ void test_hostile_host_lists() {
     CHECK(computed(d, "x.b", "color") == "lime");
     CHECK(computed(d, "x.b + x", "color") == "blue");
     weva_document_destroy(d);
+}
+
+// A run of `not` and a run of parentheses recursed once each, in @media,
+// @supports and `<style media>`.
+void test_hostile_condition_nesting() {
+    const MediaContext media;
+    std::string nots, open, close;
+    for (int i = 0; i < 50000; ++i) {
+        nots += "not ";
+        open += "(not ";
+        close += ")";
+    }
+    CHECK(!evaluate_media_query(nots + "all", media));
+    CHECK(!evaluate_media_query(open + "(width)" + close, media));
+    CHECK(!evaluate_supports(nots + "(color: red)"));
+    CHECK(!evaluate_supports(open + "(color: red)" + close));
+    // Realistic nesting still evaluates.
+    CHECK(evaluate_media_query("(((min-width: 1px) and (min-height: 1px)))", media));
+    CHECK(evaluate_supports("(((color: red) and (not (nonsense: 1))))"));
 }
 
 // A DEFLATE stream of long back-references stops at the caller's limit.

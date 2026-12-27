@@ -1,11 +1,11 @@
 #include "weva/media.h"
-#include "weva/selector.h"
-
+#include "weva/box.h"
+#include "weva/charconv_compat.h"
+#include "weva/container_query.h"
+#include "weva/css_calc.h"
 #include "weva/css_properties.h"
 #include "weva/css_value.h"
-#include "weva/box.h"
-
-#include <cmath>
+#include "weva/selector.h"
 
 namespace weva {
 
@@ -30,335 +30,368 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(b, e - b));
 }
 
-// Splits on a top-level separator word (surrounded by whitespace, outside
-// parens), e.g. "and" / "or". Returns false when the word is not present.
-bool split_on_keyword(std::string_view s, std::string_view kw,
-                      std::vector<std::string>* parts) {
-    parts->clear();
+bool iequals(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && ascii_lower(a) == ascii_lower(b);
+}
+
+// Past the matching ')' of the '(' at `open`, or npos when it has none.
+std::size_t skip_parens(std::string_view s, std::size_t open) {
     int depth = 0;
-    std::size_t start = 0;
-    bool found = false;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '(') { ++depth; continue; }
-        if (s[i] == ')') { --depth; continue; }
-        if (depth != 0) continue;
-        if (i + kw.size() > s.size()) continue;
-        // Must be a standalone word.
-        bool left_ok = i == 0 || is_ws(s[i - 1]);
-        bool right_ok = i + kw.size() == s.size() || is_ws(s[i + kw.size()]);
-        if (!left_ok || !right_ok) continue;
-        if (ascii_lower(s.substr(i, kw.size())) != kw) continue;
-        parts->push_back(trim(s.substr(start, i - start)));
-        start = i + kw.size();
-        i += kw.size() - 1;
-        found = true;
+    char quote = '\0';
+    for (std::size_t i = open; i < s.size(); ++i) {
+        const char c = s[i];
+        if (quote != '\0') {
+            if (c == '\\') ++i;
+            else if (c == quote) quote = '\0';
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (c == '(') {
+            ++depth;
+        } else if (c == ')' && --depth == 0) {
+            return i + 1;
+        }
     }
-    if (!found) return false;
-    parts->push_back(trim(s.substr(start)));
+    return std::string_view::npos;
+}
+
+// Conditions recurse once per level of parentheses. Deeper than this, as in
+// ContainerSizeQuery, they do not apply.
+bool nested_too_deep(std::string_view s) {
+    int depth = 0;
+    for (char c : s) {
+        if (c == '(' && ++depth > 64) return true;
+        if (c == ')') --depth;
+    }
+    return false;
+}
+
+std::string_view take_word(std::string_view* s) {
+    std::size_t n = 0;
+    while (n < s->size()) {
+        const char c = (*s)[n];
+        const bool word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || static_cast<unsigned char>(c) >= 0x80;
+        if (!word) break;
+        ++n;
+    }
+    const std::string_view word = s->substr(0, n);
+    s->remove_prefix(n);
+    return word;
+}
+
+void skip_ws(std::string_view* s) {
+    while (!s->empty() && is_ws(s->front())) s->remove_prefix(1);
+}
+
+QueryTruth invert(QueryTruth v) {
+    if (v == QueryTruth::Unknown) return v;
+    return v == QueryTruth::True ? QueryTruth::False : QueryTruth::True;
+}
+
+// `a and b`; `a or b` is not (not a and not b).
+QueryTruth both(QueryTruth a, QueryTruth b) {
+    if (a == QueryTruth::False || b == QueryTruth::False) return QueryTruth::False;
+    return a == QueryTruth::True && b == QueryTruth::True ? QueryTruth::True : QueryTruth::Unknown;
+}
+
+// The grammar @media and @supports share: `not <operand>`, or operands joined
+// by `and` or by `or`, never by both. An operand is a parenthesised condition,
+// or something only the at-rule can judge: `leaf(name, text)` gets the text
+// inside `(...)` with an empty name, or that of the function `name(...)`.
+// False when `s` is not a condition, which differs from one that is unknown.
+template <class Leaf>
+bool evaluate_condition(std::string_view s, bool allow_or, const Leaf& leaf, QueryTruth* out) {
+    const auto operand = [&](QueryTruth* value) {
+        skip_ws(&s);
+        const std::string_view name = take_word(&s);
+        if (s.empty() || s.front() != '(') return false;
+        const std::size_t end = skip_parens(s, 0);
+        if (end == std::string_view::npos) return false;
+        const std::string_view inner = s.substr(1, end - 2);
+        s.remove_prefix(end);
+        if (!name.empty() || !evaluate_condition(inner, true, leaf, value)) *value = leaf(name, inner);
+        return true;
+    };
+    skip_ws(&s);
+    std::string_view rest = s;
+    if (iequals(take_word(&rest), "not") && !rest.empty() && is_ws(rest.front())) {
+        s = rest;
+        if (!operand(out)) return false;
+        *out = invert(*out);
+        skip_ws(&s);
+        return s.empty();
+    }
+    if (!operand(out)) return false;
+    std::string_view joined;
+    for (skip_ws(&s); !s.empty(); skip_ws(&s)) {
+        const std::string_view word = take_word(&s);
+        if (joined.empty()) joined = word;
+        const bool is_and = iequals(word, "and");
+        if (!iequals(word, joined) || !(is_and || (allow_or && iequals(word, "or"))) ||
+            s.empty() || !is_ws(s.front())) return false;
+        QueryTruth next;
+        if (!operand(&next)) return false;
+        *out = is_and ? both(*out, next) : invert(both(invert(*out), invert(next)));
+    }
     return true;
 }
 
-std::vector<std::string> split_top_level_commas(std::string_view s) {
-    std::vector<std::string> out;
+std::vector<std::string_view> split_top_level_commas(std::string_view s) {
+    std::vector<std::string_view> out;
     int depth = 0;
     std::size_t start = 0;
     for (std::size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '(') ++depth;
         else if (s[i] == ')') --depth;
         else if (s[i] == ',' && depth == 0) {
-            out.push_back(trim(s.substr(start, i - start)));
+            out.push_back(s.substr(start, i - start));
             start = i + 1;
         }
     }
-    out.push_back(trim(s.substr(start)));
+    out.push_back(s.substr(start));
     return out;
 }
 
-// Strips one layer of enclosing parens, if the whole string is wrapped.
-bool unwrap_parens(std::string_view s, std::string* inner) {
-    if (s.size() < 2 || s.front() != '(' || s.back() != ')') return false;
-    int depth = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '(') ++depth;
-        else if (s[i] == ')') {
-            --depth;
-            if (depth == 0 && i != s.size() - 1) return false;   // "(a) and (b)"
-        }
-    }
-    *inner = trim(s.substr(1, s.size() - 2));
-    return true;
-}
-
-// Resolves a length/number/resolution feature value to comparable units.
-bool feature_value_px(std::string_view text, const MediaContext& ctx, double* out) {
+// A length in pixels, or a plain number.
+bool feature_value(std::string_view text, const MediaContext& ctx, bool length, double* out) {
     CssParseError err;
-    CssValuePtr v = parse_css_value(text, &err);
+    const CssValuePtr v = parse_css_value(trim(text), &err);
     if (!v) return false;
     if (v->kind() == CssValueKind::Number) {
         *out = static_cast<const CssNumber&>(*v).value;
-        return true;
+        return !length || *out == 0;
     }
-    if (v->kind() == CssValueKind::Length) {
-        LengthContext lc;
-        lc.viewport_width_px = ctx.viewport_width_px;
-        lc.viewport_height_px = ctx.viewport_height_px;
-        lc.dpi_pixels_per_inch = ctx.dpi_pixels_per_inch;
-        return static_cast<const CssLength&>(*v).to_pixels(lc, out);
-    }
-    return false;
+    LengthContext lc;
+    lc.viewport_width_px = ctx.viewport_width_px;
+    lc.viewport_height_px = ctx.viewport_height_px;
+    lc.dpi_pixels_per_inch = ctx.dpi_pixels_per_inch;
+    if (!length) return false;
+    if (v->kind() == CssValueKind::Length) return static_cast<const CssLength&>(*v).to_pixels(lc, out);
+    if (v->kind() != CssValueKind::Calc) return false;
+    const auto& calc = static_cast<const CssCalc&>(*v);
+    return calc.expression && calc_classify(*calc.expression) == CalcType::Length &&
+           calc.evaluate(lc, out, nullptr);
 }
 
-enum class Range { Equals, Min, Max };
-
-bool compare_range(double actual, double expected, Range r) {
-    switch (r) {
-        case Range::Min: return actual >= expected;
-        case Range::Max: return actual <= expected;
-        case Range::Equals: return actual == expected;
-    }
-    return false;
+// `1.5dppx`, `2x`, `96dpi` and `38dpcm`, in dots per inch.
+bool resolution_value(std::string_view text, double* out) {
+    const std::string v = trim(text);
+    const char* end = v.data() + v.size();
+    const auto number = from_chars_double(v.data(), end, *out);
+    if (number.ec != std::errc{}) return false;
+    const std::string_view unit(number.ptr, static_cast<std::size_t>(end - number.ptr));
+    if (unit == "dppx" || unit == "x") *out *= 96;
+    else if (unit == "dpcm") *out *= 2.54;
+    else if (unit != "dpi") return false;
+    return true;
 }
 
-bool evaluate_feature(std::string_view raw, const MediaContext& ctx) {
-    std::string body = trim(raw);
-    std::string name, value;
-    if (auto colon = body.find(':'); colon != std::string::npos) {
-        name = ascii_lower(trim(std::string_view(body).substr(0, colon)));
-        value = trim(std::string_view(body).substr(colon + 1));
+bool is_range_feature(std::string_view name) {
+    return name == "width" || name == "height" || name == "aspect-ratio" || name == "resolution";
+}
+
+QueryTruth truth(bool v) { return v ? QueryTruth::True : QueryTruth::False; }
+
+// `op` is "<", "<=", ">", ">=" or "=", with the feature on its left.
+QueryTruth compare_feature(std::string_view name, std::string_view op, std::string_view value,
+                           const MediaContext& ctx) {
+    double actual = 0, expected = 0;
+    if (name == "width" || name == "height") {
+        actual = name == "width" ? ctx.viewport_width_px : ctx.viewport_height_px;
+        if (!feature_value(value, ctx, true, &expected)) return QueryTruth::Unknown;
+    } else if (name == "aspect-ratio") {
+        double denominator = 1;
+        const std::size_t slash = value.find('/');
+        if (!feature_value(value.substr(0, slash), ctx, false, &expected) ||
+            (slash != std::string_view::npos &&
+             !feature_value(value.substr(slash + 1), ctx, false, &denominator)) ||
+            denominator == 0 || ctx.viewport_height_px == 0) return QueryTruth::Unknown;
+        actual = ctx.viewport_width_px / ctx.viewport_height_px;
+        expected /= denominator;
+    } else if (name == "resolution") {
+        actual = ctx.dpi_pixels_per_inch;
+        if (!resolution_value(value, &expected)) return QueryTruth::Unknown;
     } else {
-        name = ascii_lower(body);
+        return QueryTruth::Unknown;
     }
-
-    Range range = Range::Equals;
-    std::string base = name;
-    if (base.rfind("min-", 0) == 0) { range = Range::Min; base = base.substr(4); }
-    else if (base.rfind("max-", 0) == 0) { range = Range::Max; base = base.substr(4); }
-
-    const bool boolean_form = value.empty();
-
-    if (base == "width" || base == "height") {
-        double actual = base == "width" ? ctx.viewport_width_px : ctx.viewport_height_px;
-        if (boolean_form) return actual != 0;
-        double expected = 0;
-        if (!feature_value_px(value, ctx, &expected)) return false;
-        return compare_range(actual, expected, range);
-    }
-    if (base == "orientation") {
-        if (boolean_form) return true;
-        std::string v = ascii_lower(value);
-        return (v == "landscape") == (ctx.orientation() == Orientation::Landscape);
-    }
-    if (base == "aspect-ratio") {
-        if (ctx.viewport_height_px == 0) return false;
-        double actual = ctx.viewport_width_px / ctx.viewport_height_px;
-        if (boolean_form) return true;
-        // "16/9" arrives as a list; parse the two numbers directly.
-        double num = 0, den = 1;
-        if (auto slash = value.find('/'); slash != std::string::npos) {
-            if (!feature_value_px(trim(std::string_view(value).substr(0, slash)), ctx, &num)) return false;
-            if (!feature_value_px(trim(std::string_view(value).substr(slash + 1)), ctx, &den)) return false;
-        } else if (!feature_value_px(value, ctx, &num)) {
-            return false;
-        }
-        if (den == 0) return false;
-        return compare_range(actual, num / den, range);
-    }
-    if (base == "resolution") {
-        if (boolean_form) return true;
-        // dppx and x are ratios of 96dpi; dpi/dpcm are absolute.
-        std::string v = ascii_lower(value);
-        double n = std::atof(v.c_str());
-        double actual = ctx.dpi_pixels_per_inch;
-        double expected = n;
-        if (v.find("dppx") != std::string::npos || v.find('x') != std::string::npos) {
-            expected = n * 96.0;
-        } else if (v.find("dpcm") != std::string::npos) {
-            expected = n * 2.54;
-        }
-        return compare_range(actual, expected, range);
-    }
-    if (base == "prefers-color-scheme") {
-        if (boolean_form) return true;
-        return ascii_lower(value) == (ctx.color_scheme == ColorScheme::Dark ? "dark" : "light");
-    }
-    if (base == "prefers-reduced-motion") {
-        if (boolean_form) return ctx.prefers_reduced_motion;
-        std::string v = ascii_lower(value);
-        return v == "reduce" ? ctx.prefers_reduced_motion : !ctx.prefers_reduced_motion;
-    }
-    if (base == "hover" || base == "any-hover") {
-        bool can_hover = ctx.hover == HoverCapability::Hover;
-        if (boolean_form) return can_hover;
-        return (ascii_lower(value) == "hover") == can_hover;
-    }
-    if (base == "pointer" || base == "any-pointer") {
-        if (boolean_form) return ctx.pointer != PointerCapability::None;
-        std::string v = ascii_lower(value);
-        if (v == "none") return ctx.pointer == PointerCapability::None;
-        if (v == "coarse") return ctx.pointer == PointerCapability::Coarse;
-        if (v == "fine") return ctx.pointer == PointerCapability::Fine;
-        return false;
-    }
-    // An unknown feature is FALSE, not true: an unrecognised condition must
-    // hide its block rather than apply unconditionally.
-    return false;
+    if (op == "<") return truth(actual < expected);
+    if (op == "<=") return truth(actual <= expected);
+    if (op == ">") return truth(actual > expected);
+    if (op == ">=") return truth(actual >= expected);
+    return truth(actual == expected);
 }
 
-bool evaluate_condition(std::string_view raw, const MediaContext& ctx);
-
-bool evaluate_media_type_or_condition(std::string_view raw, const MediaContext& ctx) {
-    std::string s = trim(raw);
-    if (s.empty()) return true;
-
-    std::string inner;
-    if (unwrap_parens(s, &inner)) {
-        // A parenthesised group may itself be a compound condition.
-        std::vector<std::string> parts;
-        if (split_on_keyword(inner, "and", &parts) || split_on_keyword(inner, "or", &parts)) {
-            return evaluate_condition(inner, ctx);
-        }
-        return evaluate_feature(inner, ctx);
-    }
-
-    std::string lower = ascii_lower(s);
-    if (lower == "all") return true;
-    if (lower == "screen") return ctx.type == MediaType::Screen;
-    if (lower == "print") return ctx.type == MediaType::Print;
-    // Unknown media types (tv, speech, ...) do not match.
-    if (lower.find('(') == std::string::npos) return false;
-    return evaluate_feature(s, ctx);
+std::string_view mirrored(std::string_view op) {
+    if (op == "<") return ">";
+    if (op == "<=") return ">=";
+    if (op == ">") return "<";
+    if (op == ">=") return "<=";
+    return op;
 }
 
-bool evaluate_condition(std::string_view raw, const MediaContext& ctx) {
-    std::string s = trim(raw);
-    if (s.empty()) return true;
+// `(width > 1px)`, `(1px < width)` and `(1px < width <= 2px)`.
+QueryTruth evaluate_range(std::string_view s, const MediaContext& ctx) {
+    std::string part[3];
+    std::string_view op[2];
+    int parts = 0;
+    for (;; ++parts) {
+        const std::size_t at = s.find_first_of("<>=");
+        part[parts] = trim(s.substr(0, at));
+        if (at == std::string_view::npos) break;
+        if (parts == 2) return QueryTruth::Unknown;
+        const std::size_t length = s[at] != '=' && s.substr(at + 1, 1) == "=" ? 2 : 1;
+        op[parts] = s.substr(at, length);
+        s.remove_prefix(at + length);
+    }
+    if (parts == 2) {
+        if (op[0] == "=" || op[0].front() != op[1].front()) return QueryTruth::Unknown;
+        return both(compare_feature(part[1], mirrored(op[0]), part[0], ctx),
+                    compare_feature(part[1], op[1], part[2], ctx));
+    }
+    if (is_range_feature(part[0])) return compare_feature(part[0], op[0], part[1], ctx);
+    return compare_feature(part[1], mirrored(op[0]), part[0], ctx);
+}
 
-    std::vector<std::string> parts;
-    // `or` binds looser than `and`, so split on it first.
-    if (split_on_keyword(s, "or", &parts)) {
-        for (const auto& p : parts) {
-            if (evaluate_condition(p, ctx)) return true;
-        }
-        return false;
+// One `(feature)`, `(feature: value)` or range, lowercased. A feature or value
+// this engine does not know is unknown, so neither it nor its negation applies.
+QueryTruth evaluate_feature(std::string_view text, const MediaContext& ctx) {
+    const std::size_t colon = text.find(':');
+    if (colon == std::string_view::npos && text.find_first_of("<>=") != std::string_view::npos)
+        return evaluate_range(text, ctx);
+
+    std::string name = trim(text.substr(0, colon));
+    if (colon == std::string_view::npos) {
+        if (name == "width") return truth(ctx.viewport_width_px != 0);
+        if (name == "height") return truth(ctx.viewport_height_px != 0);
+        if (name == "orientation" || name == "aspect-ratio" || name == "resolution" ||
+            name == "prefers-color-scheme") return QueryTruth::True;
+        if (name == "prefers-reduced-motion") return truth(ctx.prefers_reduced_motion);
+        if (name == "hover" || name == "any-hover") return truth(ctx.hover == HoverCapability::Hover);
+        if (name == "pointer" || name == "any-pointer") return truth(ctx.pointer != PointerCapability::None);
+        return QueryTruth::Unknown;
     }
-    if (split_on_keyword(s, "and", &parts)) {
-        for (const auto& p : parts) {
-            if (!evaluate_condition(p, ctx)) return false;
-        }
-        return true;
+
+    const std::string value = trim(text.substr(colon + 1));
+    std::string_view op = "=";
+    if (name.rfind("min-", 0) == 0) op = ">=";
+    else if (name.rfind("max-", 0) == 0) op = "<=";
+    if (op != "=") name.erase(0, 4);
+    if (is_range_feature(name)) return compare_feature(name, op, value, ctx);
+    if (op != "=") return QueryTruth::Unknown;
+
+    const auto either = [&](std::string_view yes, std::string_view no, bool now) {
+        return value == yes ? truth(now) : value == no ? truth(!now) : QueryTruth::Unknown;
+    };
+    if (name == "orientation")
+        return either("landscape", "portrait", ctx.orientation() == Orientation::Landscape);
+    if (name == "prefers-color-scheme") return either("dark", "light", ctx.color_scheme == ColorScheme::Dark);
+    if (name == "prefers-reduced-motion") return either("reduce", "no-preference", ctx.prefers_reduced_motion);
+    if (name == "hover" || name == "any-hover")
+        return either("hover", "none", ctx.hover == HoverCapability::Hover);
+    if (name == "pointer" || name == "any-pointer") {
+        if (value == "none") return truth(ctx.pointer == PointerCapability::None);
+        if (value == "coarse") return truth(ctx.pointer == PointerCapability::Coarse);
+        if (value == "fine") return truth(ctx.pointer == PointerCapability::Fine);
     }
-    std::string lower = ascii_lower(s);
-    if (lower.rfind("not ", 0) == 0) {
-        return !evaluate_condition(std::string_view(s).substr(4), ctx);
+    return QueryTruth::Unknown;
+}
+
+// One query of the list, lowercased: a condition, or
+// `[not | only]? <media type> [and <condition without or>]?`.
+bool evaluate_single_query(std::string_view s, const MediaContext& ctx) {
+    const auto feature = [&](std::string_view name, std::string_view text) {
+        return name.empty() ? evaluate_feature(text, ctx) : QueryTruth::Unknown;
+    };
+    QueryTruth result;
+    if (evaluate_condition(s, true, feature, &result)) return result == QueryTruth::True;
+
+    skip_ws(&s);
+    std::string_view type = take_word(&s);
+    const bool negated = type == "not";
+    if (negated || type == "only") {
+        skip_ws(&s);
+        type = take_word(&s);
     }
-    if (lower.rfind("only ", 0) == 0) {
-        // `only` exists to hide the query from CSS2 UAs; it has no effect here.
-        return evaluate_condition(std::string_view(s).substr(5), ctx);
+    if (type.empty() || type == "not" || type == "only" || type == "and" || type == "or") return false;
+    result = truth(type == "all" || (type == "screen" && ctx.type == MediaType::Screen) ||
+                   (type == "print" && ctx.type == MediaType::Print));
+    skip_ws(&s);
+    if (!s.empty()) {
+        QueryTruth condition;
+        if (take_word(&s) != "and" || s.empty() || !is_ws(s.front()) ||
+            !evaluate_condition(s, false, feature, &condition)) return false;
+        result = both(result, condition);
     }
-    return evaluate_media_type_or_condition(s, ctx);
+    return (negated ? invert(result) : result) == QueryTruth::True;
 }
 
 // CSS Conditional 4 §6.1: `selector(<complex-selector>)` is supported when the
-// selector parses. The whole argument is the selector, so a `:` inside it (a
-// pseudo-class) must not be read as a declaration's colon.
-bool is_supports_selector(std::string_view s) {
-    const std::string lowered = ascii_lower(trim(s));
-    return lowered.rfind("selector(", 0) == 0 && lowered.back() == ')';
-}
-
-bool evaluate_supports_selector(std::string_view s) {
-    const std::string body = trim(s);
-    const std::size_t open = body.find('(');
-    const std::size_t close = body.rfind(')');
-    if (open == std::string::npos || close == std::string::npos || close <= open) return false;
-    const std::string selector = trim(std::string_view(body).substr(open + 1, close - open - 1));
-    if (selector.empty()) return false;
+// selector parses.
+bool supports_selector(std::string_view text) {
     CompiledSelector compiled;
     SelectorParseError error;
-    return parse_selector(selector, &compiled, &error);
+    return parse_selector(trim(text), &compiled, &error);
 }
 
-bool evaluate_supports_condition(std::string_view raw) {
-    std::string s = trim(raw);
-    if (s.empty()) return false;
-    if (is_supports_selector(s)) return evaluate_supports_selector(s);
-
-    std::vector<std::string> parts;
-    if (split_on_keyword(s, "or", &parts)) {
-        for (const auto& p : parts) {
-            if (evaluate_supports_condition(p)) return true;
-        }
-        return false;
-    }
-    if (split_on_keyword(s, "and", &parts)) {
-        for (const auto& p : parts) {
-            if (!evaluate_supports_condition(p)) return false;
-        }
-        return true;
-    }
-    if (ascii_lower(s).rfind("not ", 0) == 0) {
-        return !evaluate_supports_condition(std::string_view(s).substr(4));
-    }
-
-    std::string inner;
-    if (unwrap_parens(s, &inner)) {
-        std::vector<std::string> sub;
-        if (split_on_keyword(inner, "and", &sub) || split_on_keyword(inner, "or", &sub) ||
-            ascii_lower(inner).rfind("not ", 0) == 0) {
-            return evaluate_supports_condition(inner);
-        }
-        if (is_supports_selector(inner)) return evaluate_supports_selector(inner);
-        auto colon = inner.find(':');
-        if (colon == std::string::npos) return false;
-        std::string prop = ascii_lower(trim(std::string_view(inner).substr(0, colon)));
-        std::string value = trim(std::string_view(inner).substr(colon + 1));
-        if (prop.empty() || value.empty()) return false;
-        // Supported means: we know the property AND we can parse the value.
-        // A custom property is always "supported" per the spec.
-        if (CssPropertyRegistry::is_custom_property(prop)) return true;
-        if (CssPropertyRegistry::instance().id_of(prop) == kCustomPropertyId) return false;
-        CssParseError err;
-        auto parsed = parse_css_value(value, &err);
-        if (!parsed) return false;
-        if (prop == "display") {
-            const auto lower = ascii_lower(value);
-            if (lower == "initial" || lower == "inherit" || lower == "unset" ||
-                lower == "revert" || lower == "revert-layer" ||
-                parsed->kind() == CssValueKind::VariableReference) return true;
-            if (parsed->kind() == CssValueKind::FunctionCall) {
-                const auto& call = static_cast<const CssFunctionCall&>(*parsed);
-                if (call.name == "var" && !call.arguments.empty()) {
-                    const auto& argument = *call.arguments.front();
-                    std::string_view name;
-                    if (argument.kind() == CssValueKind::Keyword)
-                        name = static_cast<const CssKeyword&>(argument).name;
-                    else if (argument.kind() == CssValueKind::Identifier)
-                        name = static_cast<const CssIdentifier&>(argument).name;
-                    return name.size() > 2 && name.substr(0, 2) == "--";
-                }
+bool supports_declaration(std::string_view inner) {
+    const auto colon = inner.find(':');
+    if (colon == std::string_view::npos) return false;
+    const std::string prop = ascii_lower(trim(inner.substr(0, colon)));
+    const std::string value = trim(inner.substr(colon + 1));
+    // Supported means: we know the property AND we can parse the value.
+    // A custom property is always "supported" per the spec, empty or not.
+    if (CssPropertyRegistry::is_custom_property(prop)) return true;
+    if (prop.empty() || value.empty()) return false;
+    if (CssPropertyRegistry::instance().id_of(prop) == kCustomPropertyId) return false;
+    CssParseError err;
+    auto parsed = parse_css_value(value, &err);
+    if (!parsed) return false;
+    if (prop == "display") {
+        const auto lower = ascii_lower(value);
+        if (lower == "initial" || lower == "inherit" || lower == "unset" ||
+            lower == "revert" || lower == "revert-layer" ||
+            parsed->kind() == CssValueKind::VariableReference) return true;
+        if (parsed->kind() == CssValueKind::FunctionCall) {
+            const auto& call = static_cast<const CssFunctionCall&>(*parsed);
+            if (call.name == "var" && !call.arguments.empty()) {
+                const auto& argument = *call.arguments.front();
+                std::string_view name;
+                if (argument.kind() == CssValueKind::Keyword)
+                    name = static_cast<const CssKeyword&>(argument).name;
+                else if (argument.kind() == CssValueKind::Identifier)
+                    name = static_cast<const CssIdentifier&>(argument).name;
+                return name.size() > 2 && name.substr(0, 2) == "--";
             }
-            DisplayKind display;
-            return try_parse_display(value, &display);
         }
-        return true;
+        DisplayKind display;
+        return try_parse_display(value, &display);
     }
-    return false;
+    return true;
 }
 
 } // namespace
 
 bool evaluate_media_query(std::string_view query, const MediaContext& ctx) {
-    std::string s = trim(query);
+    const std::string s = ascii_lower(trim(query));
     if (s.empty()) return true;   // `@media { }` applies
+    if (nested_too_deep(s)) return false;
     // A comma-separated list is an OR.
-    for (const auto& part : split_top_level_commas(s)) {
-        if (evaluate_condition(part, ctx)) return true;
+    for (const std::string_view part : split_top_level_commas(s)) {
+        if (evaluate_single_query(part, ctx)) return true;
     }
     return false;
 }
 
 bool evaluate_supports(std::string_view condition) {
-    return evaluate_supports_condition(condition);
+    // What this engine does not know is unsupported, not unknown: unlike in
+    // @media, its negation holds.
+    const auto supported = [](std::string_view name, std::string_view text) {
+        if (name.empty()) return truth(supports_declaration(text));
+        return truth(iequals(name, "selector") && supports_selector(text));
+    };
+    QueryTruth result;
+    return !nested_too_deep(condition) && evaluate_condition(condition, true, supported, &result) &&
+           result == QueryTruth::True;
 }
 
 } // namespace weva
