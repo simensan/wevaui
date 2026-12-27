@@ -445,7 +445,8 @@ const std::vector<std::string_view>* longhands_of(std::string_view name) {
         {"border-radius", {"border-top-left-radius", "border-top-right-radius",
                            "border-bottom-right-radius", "border-bottom-left-radius"}},
         {"column-rule", {"column-rule-width", "column-rule-style", "column-rule-color"}},
-        {"text-decoration", {"text-decoration-line", "text-decoration-style", "text-decoration-color"}},
+        {"text-decoration", {"text-decoration-line", "text-decoration-style", "text-decoration-color",
+                             "text-decoration-thickness"}},
         {"flex-flow", {"flex-direction", "flex-wrap"}},
         {"columns", {"column-width", "column-count"}},
         {"flex", {"flex-grow", "flex-shrink", "flex-basis"}},
@@ -635,7 +636,8 @@ bool expand_shorthand(std::string_view name, std::string_view value,
         std::string line;
         std::string_view style = "solid";
         std::string_view color = "currentcolor";
-        bool has_line = false, has_style = false, has_color = false;
+        std::string_view thickness = "auto";
+        bool has_line = false, has_style = false, has_color = false, has_thickness = false;
         for (std::string_view v : t) {
             if (is_line(v)) {
                 // `none` cannot join a set: it is the absence of one.
@@ -655,12 +657,18 @@ bool expand_shorthand(std::string_view name, std::string_view value,
                 has_color = true;
                 continue;
             }
-            // A token belonging to none of the three drops the declaration.
+            if (!has_thickness && (iequals(v, "auto") || iequals(v, "from-font") || is_length_or_percentage(v))) {
+                thickness = v;
+                has_thickness = true;
+                continue;
+            }
+            // A token belonging to none of the four drops the declaration.
             return true;
         }
         emit(out, "text-decoration-line", has_line ? std::string_view(line) : "none");
         emit(out, "text-decoration-style", style);
         emit(out, "text-decoration-color", color);
+        emit(out, "text-decoration-thickness", thickness);
         return true;
     }
 

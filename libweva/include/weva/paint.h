@@ -163,6 +163,14 @@ struct ClipNode;
 struct OverflowClip;
 struct ColorFilter;
 
+// A block whose text-decoration reaches the text in it. Its style's version
+// stands for the values it was painted with.
+struct DecoratingBlock {
+    const ComputedStyle* style = nullptr;
+    int64_t version = 0;
+    std::shared_ptr<const DecoratingBlock> parent{};
+};
+
 // Incoming paint inputs at a retained layout boundary. Clips and filters are
 // immutable snapshots; equality compares their values, not pointer identities.
 struct PaintReplayInputs {
@@ -183,7 +191,9 @@ struct PaintReplayInputs {
     const Element* fixed_cb_element = nullptr;
     // The nearest box that clips its background to its text, and where it is.
     const Element* text_clip_element = nullptr;
+    int64_t text_clip_version = 0;
     Rect text_clip_area{};
+    std::shared_ptr<const DecoratingBlock> decorated_by{};
     bool operator==(const PaintReplayInputs& other) const;
 };
 

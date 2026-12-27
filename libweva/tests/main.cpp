@@ -361,6 +361,7 @@
     X(test_decorations_reach_into_a_clip) \
     X(test_numbers_written_as_functions) \
     X(test_filter_arguments) \
+    X(test_decorations_reach_descendants) \
     X(test_text_decoration_layers) \
     X(test_background_clip_text_reaches_nested_text) \
     X(test_clips_agree_between_paint_and_hits) \

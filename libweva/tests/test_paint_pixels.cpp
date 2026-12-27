@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <array>
 #include <vector>
 
 using namespace weva;
@@ -544,4 +545,63 @@ void test_filter_arguments() {
         "<div style='left:20px;top:80px;filter:blur(calc(2px * 2))'></div>");
     CHECK(p.near(60, 30, 255, 0, 0) && p.near(140, 30, 0, 255, 0) && p.near(216, 30, 255, 0, 0));
     CHECK(p.near(18, 90, 166, 166, 255, 12));
+}
+
+// An underline goes through everything in the flow of the element that asks
+// for it, in that element's colour and place, and stops at what is out of it.
+// Where the lines run is Chrome's.
+void test_decorations_reach_descendants() {
+    const std::string style = "<style>body{font:20px/30px sans-serif}p,div{margin:0;color:#f00}p{height:30px}i{font-style:normal;color:#00f}"
+                              ".u{text-decoration:underline 4px}</style>";
+    struct Case { const char* html; const char* id; std::array<int, 3> color; bool lined; };
+    const Case cases[] = {
+        {"<p class=u>MM<i id=x>MM</i></p>", "#x", {255, 0, 0}, true},
+        {"<p class=u>MM<i id=x style='text-decoration:none'>MM</i></p>", "#x", {255, 0, 0}, true},
+        {"<p class=u>MM<i><i><i id=x>MM</i></i></i></p>", "#x", {255, 0, 0}, true},
+        {"<p>MM<u style='text-decoration-thickness:4px'><i id=x>MM</i></u></p>", "#x", {255, 0, 0}, true},
+        {"<div class=u style='color:#0a0'><p id=x style='width:20px'>MM</p></div>", "#x", {0, 170, 0}, true},
+        {"<div class=u style='color:#0a0;display:flex'><i id=x>MM</i></div>", "#x", {0, 170, 0}, true},
+        {"<p class=u>MM<i id=x style='font-size:10px'>MMMM</i></p>", "#x", {255, 0, 0}, true},
+        {"<p class=u>MM <i id=x>MM</i></p>", "#x", {255, 0, 0}, true},
+        {"<p class=u style='visibility:hidden'>MM<i id=x style='visibility:visible'>MM</i></p>", "#x", {255, 0, 0}, true},
+        {"<p class=u>MM<i id=x style='display:inline-block'>MM</i></p>", "#x", {255, 0, 0}, false},
+        {"<p class=u><i id=x style='float:left'>MM</i>MM</p>", "#x", {255, 0, 0}, false},
+        {"<p class=u style='position:relative'>MM<i id=x style='position:absolute;left:60px;top:0'>MM</i></p>", "#x", {255, 0, 0}, false},
+    };
+    const auto lined = [](const Page& p, const char* id, const std::array<int, 3>& color) {
+        double x = 0, y = 0, w = 0, h = 0;
+        CHECK(weva_element_bounds(p.doc, weva_document_query(p.doc, id), &x, &y, &w, &h) == WEVA_OK && w > 8);
+        int rows = 0;
+        for (int row = 15; row < 30; ++row) {
+            bool all = true;
+            for (double at = x + 1; at < x + w - 1; ++at) {
+                const uint8_t* px = &p.pixels[(static_cast<size_t>(row) * p.width + static_cast<size_t>(at)) * 4];
+                for (int c = 0; c < 3; ++c) all = all && std::abs(px[c] - color[c]) < 3;
+            }
+            rows += all;
+        }
+        return rows >= 3 && rows <= 5;
+    };
+    for (const Case& c : cases) {
+        const Page p(style + c.html);
+        const bool same = lined(p, c.id, c.color) == c.lined;
+        CHECK(same);
+        if (!same) std::printf("     %s\n", c.html);
+    }
+
+    // Both reach blocks that are painted from what was kept of the last update.
+    for (const char* rule : {"text-decoration:underline 4px #0a0", "background:linear-gradient(#0a0,#0a0) text;color:#0000"}) {
+        const std::string css = style + "<style>p{color:inherit}.u{text-decoration:none}.on{" + rule + "}</style>";
+        for (const char* first : {"", "u"}) {
+            Page live(css + "<div class='" + first + "' id=d><section><p id=x>MM</p><p>MM</p></section></div>");
+            weva_element_set_attribute(live.doc, weva_document_query(live.doc, "#d"), "class", "on");
+            live.render();
+            CHECK(live.pixels == Page(css + "<div class=on id=d><section><p id=x>MM</p><p>MM</p></section></div>").pixels);
+            weva_element_set_style(live.doc, weva_document_query(live.doc, "#d"), "text-decoration-color", "red");
+            weva_element_set_style(live.doc, weva_document_query(live.doc, "#d"), "background-image", "linear-gradient(red,red)");
+            live.render();
+            CHECK(live.pixels == Page(css + "<div class=on id=d style='text-decoration-color:red;background-image:linear-gradient(red,red)'>"
+                                            "<section><p id=x>MM</p><p>MM</p></section></div>").pixels);
+        }
+    }
 }

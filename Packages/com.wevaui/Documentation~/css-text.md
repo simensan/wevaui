@@ -34,7 +34,10 @@ Inter's metrics diverge slightly from Chrome's Arial — intentional, accepted.
   and bottom align the margin box to the line; they differ from `text-top`
   and `text-bottom`, which are not implemented for inline content. Other
   inline `vertical-align` values and alignment of text spans remain unsupported.
-- `text-decoration`: underline, overline, and line-through.
+- `text-decoration`: underline, overline, and line-through, with style, color
+  and thickness. As in a browser the line runs through everything inside the
+  element, whatever that says of its own `text-decoration`, except floats,
+  absolute boxes and `inline-block`s.
 - `text-transform`: `uppercase`, `lowercase`, `capitalize`.
 - `color` (the text fill; honored in linear space).
 - An inline box that wraps is sliced: its padding, border and margin sit at

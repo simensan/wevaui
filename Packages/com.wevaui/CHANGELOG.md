@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `order` places grid items, and decides which of two overlapping flex or grid
   items is on top.
+- An underline runs through nested elements, in the color of the element that
+  asks for it, and `text-decoration` takes a thickness.
 - The `mask` shorthand works, and `background` sets and resets
   `background-clip` and `background-attachment`.
 - Underlines, masks and border images that change on hover repaint without a

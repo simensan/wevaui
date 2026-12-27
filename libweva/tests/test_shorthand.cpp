@@ -289,33 +289,36 @@ void test_shorthand_text_decoration() {
     // The three parts, in any order.
     CHECK_EQ(expand("text-decoration", "underline dotted red"),
              "text-decoration-line=underline;text-decoration-style=dotted;"
-             "text-decoration-color=red");
+             "text-decoration-color=red;text-decoration-thickness=auto");
     CHECK_EQ(expand("text-decoration", "red dotted underline"),
              "text-decoration-line=underline;text-decoration-style=dotted;"
-             "text-decoration-color=red");
+             "text-decoration-color=red;text-decoration-thickness=auto");
 
     // The parts left out take their initial values, which is what makes a
     // bare `text-decoration: underline` mean solid and currentcolor.
     CHECK_EQ(expand("text-decoration", "underline"),
              "text-decoration-line=underline;text-decoration-style=solid;"
-             "text-decoration-color=currentcolor");
+             "text-decoration-color=currentcolor;text-decoration-thickness=auto");
 
     // The line part is itself a SET: two lines at once is one declaration.
     CHECK_EQ(expand("text-decoration", "underline overline"),
              "text-decoration-line=underline overline;text-decoration-style=solid;"
-             "text-decoration-color=currentcolor");
+             "text-decoration-color=currentcolor;text-decoration-thickness=auto");
 
     // `none` cannot join that set -- it is the absence of one -- so it is
     // valid alone and invalid beside another line.
     CHECK_EQ(expand("text-decoration", "none"),
              "text-decoration-line=none;text-decoration-style=solid;"
-             "text-decoration-color=currentcolor");
+             "text-decoration-color=currentcolor;text-decoration-thickness=auto");
     CHECK_EQ(expand("text-decoration", "none underline"), "<none>");
     CHECK_EQ(expand("text-decoration", "underline none"), "<none>");
 
     // A token belonging to none of the three drops the declaration rather
     // than setting part of it.
-    CHECK_EQ(expand("text-decoration", "underline 4px"), "<none>");
+    CHECK_EQ(expand("text-decoration", "underline 4px solid 5px"), "<none>");
+    CHECK_EQ(expand("text-decoration", "underline 4px"),
+             "text-decoration-line=underline;text-decoration-style=solid;"
+             "text-decoration-color=currentcolor;text-decoration-thickness=4px");
     // And a second of the same kind is not a valid pair.
     CHECK_EQ(expand("text-decoration", "dotted dashed"), "<none>");
 }

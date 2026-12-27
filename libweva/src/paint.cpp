@@ -315,11 +315,16 @@ bool PaintReplayInputs::operator==(const PaintReplayInputs& o) const {
         scissor.has_value() != o.scissor.has_value() ||
         !same_owner(absolute_cb, absolute_cb_element, o.absolute_cb, o.absolute_cb_element) ||
         !same_owner(fixed_cb, fixed_cb_element, o.fixed_cb, o.fixed_cb_element) ||
-        text_clip_element != o.text_clip_element || text_clip_area.x != o.text_clip_area.x ||
+        text_clip_element != o.text_clip_element || text_clip_version != o.text_clip_version ||
+        text_clip_area.x != o.text_clip_area.x ||
         text_clip_area.y != o.text_clip_area.y || text_clip_area.width != o.text_clip_area.width ||
         text_clip_area.height != o.text_clip_area.height || blend != o.blend) return false;
     if (scissor && (scissor->x != o.scissor->x || scissor->y != o.scissor->y ||
                     scissor->width != o.scissor->width || scissor->height != o.scissor->height)) return false;
+    const DecoratingBlock *da = decorated_by.get(), *db = o.decorated_by.get();
+    for (; da && db; da = da->parent.get(), db = db->parent.get())
+        if (da->style != db->style || da->version != db->version) return false;
+    if (da || db) return false;
     const ClipNode* a = clip.get();
     const ClipNode* b = o.clip.get();
     while (a && b) {
@@ -1669,6 +1674,8 @@ struct PaintState {
     // text below shows that background.
     BoxId text_clip = kNoBox;
     Rect text_clip_area;
+    // The blocks around whose text-decoration goes through this one's text.
+    std::shared_ptr<const DecoratingBlock> decorated_by;
 };
 
 std::string_view trim_view(std::string_view s);
@@ -2188,14 +2195,20 @@ int decoration_flags_of(const ComputedStyle* style) {
     if (!style) return kNoDecoration;
     // The longhand first; the shorthand's other components (style, colour,
     // thickness) are read separately, and either may carry the line.
-    std::string raw(get(style, WEVA_PROP("text-decoration-line")));
-    if (raw.empty() || raw == "none") raw = std::string(get(style, WEVA_PROP("text-decoration")));
+    std::string_view raw = get(style, WEVA_PROP("text-decoration-line"));
+    if (raw.empty() || raw == "none") raw = get(style, WEVA_PROP("text-decoration"));
     if (raw.empty() || raw == "none") return kNoDecoration;
     int flags = kNoDecoration;
-    if (raw.find("underline") != std::string::npos) flags |= kUnderline;
-    if (raw.find("overline") != std::string::npos) flags |= kOverline;
-    if (raw.find("line-through") != std::string::npos) flags |= kLineThrough;
+    if (raw.find("underline") != std::string_view::npos) flags |= kUnderline;
+    if (raw.find("overline") != std::string_view::npos) flags |= kOverline;
+    if (raw.find("line-through") != std::string_view::npos) flags |= kLineThrough;
     return flags;
+}
+
+bool takes_decoration(const Box& b) {
+    return !b.is_inline_block && b.display != DisplayKind::InlineFlex && b.display != DisplayKind::InlineGrid &&
+           b.display != DisplayKind::InlineTable && b.position != PositionType::Absolute &&
+           b.position != PositionType::Fixed && !b.is_float();
 }
 
 // Calls `emit(offset, extent)` for each dash of a line `length` long, a dash
@@ -2308,6 +2321,31 @@ const FontMetrics* control_metrics(const LayoutContext& ctx, const ComputedStyle
     if (weight < 600 && !italic) return base;
     const FontMetrics* v = ctx.variant_metrics(ctx.variant_user, base, weight, italic);
     return v ? v : base;
+}
+
+// The lines through one run: its own element's, those of the inline elements
+// around it on the line, and those of the blocks around that, outermost first.
+// Each takes its colour, thickness and place from the element that asks for it.
+void paint_run_decorations(const BoxTree& tree, const Box& run, double x, double baseline, bool struck,
+                           const LayoutContext& ctx, const PaintState& state, const PaintContext& paint, const Transform2D* xf) {
+    const bool on_line = run.parent != kNoBox && tree[run.parent].kind == BoxKind::Line;
+    const ComputedStyle* const block = on_line ? tree[run.parent].style : nullptr;
+    std::vector<const ComputedStyle*> from;
+    const auto add = [&](const ComputedStyle* s) {
+        const int flags = decoration_flags_of(s);
+        if (struck ? flags & kLineThrough : flags & ~kLineThrough) from.push_back(s);
+    };
+    if (on_line) for (const ComputedStyle* s = run.style; s && s != block; s = s->inherit_parent()) add(s);
+    for (const DecoratingBlock* d = state.decorated_by.get(); d; d = d->parent.get()) add(d->style);
+    for (auto it = from.rbegin(); it != from.rend(); ++it) {
+        const double font_size = font_size_px(*it, nullptr, ctx);
+        const FontMetrics* metrics = control_metrics(ctx, *it);
+        const int flags = decoration_flags_of(*it);
+        paint_text_decorations(struck ? flags & kLineThrough : flags & ~kLineThrough, x, baseline, run.width,
+                               metrics ? metrics->ascent(font_size) : font_size * 0.8, font_size, *it, ctx,
+                               resolve_color(*it, "color"), paint, state.opacity, xf,
+                               state.scissor ? &*state.scissor : nullptr, state.clip.get(), state.filter.get());
+    }
 }
 
 // CSS UI 4 §5.5 accent-color; `auto` is the platform default, the runtime's
@@ -3618,7 +3656,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             inputs.absolute_cb_element = tree.valid(state.absolute_cb) ? tree[state.absolute_cb].element : nullptr;
             inputs.fixed_cb_element = tree.valid(state.fixed_cb) ? tree[state.fixed_cb].element : nullptr;
             inputs.text_clip_element = tree.valid(state.text_clip) ? tree[state.text_clip].element : nullptr;
+            inputs.text_clip_version = inputs.text_clip_element ? tree[state.text_clip].style->version() : 0;
             inputs.text_clip_area = state.text_clip_area;
+            inputs.decorated_by = state.decorated_by;
             if (paint.reuse->replay(id, inputs)) return;
         } else if (paint.reuse->replay(id)) return;
     }
@@ -3899,6 +3939,13 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         state.text_clip = id;
         state.text_clip_area = border_box;
     }
+    if (b.kind == BoxKind::Block && b.style) {
+        // An inline-block, a float and an absolute box are not reached from
+        // outside (CSS Text Decoration 3, 2.1).
+        if (state.decorated_by && !takes_decoration(b)) state.decorated_by = nullptr;
+        if (decoration_flags_of(b.style))
+            state.decorated_by = std::make_shared<const DecoratingBlock>(DecoratingBlock{b.style, b.style->version(), state.decorated_by});
+    }
     bool background_done = id == canvas_owner || !decorated || hidden || blurred || clip_text;
     if (!background_done && b.style && b.width > 0 && b.height > 0) {
         std::vector<BackgroundLayer> layers = layers_of(b, paint);
@@ -4176,40 +4223,21 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
         if (clip_owner != kNoBox && text_color.a < 1)
             color_text_from_background(tree, clip_owner, clip_area, text_color, ctx, paint, &text);
-        const int deco = decoration_flags_of(b.style);
-        double dascent = 0, run_w = 0;
-        if (deco) {
-            const FontMetrics* dm = control_metrics(ctx, b.style);
-            dascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
-            for (const Vertex& v : text.vertices) run_w = std::max<double>(run_w, v.position.x - x);
-            if (run_w <= 0) run_w = b.width;
-        }
-        const auto rules = [&](int flags) {
-            paint_text_decorations(flags, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
-                                   text_color, paint, state.opacity, xf,
-                                   state.scissor ? &*state.scissor : nullptr, state.clip.get(),
-                                   state.filter.get());
-        };
-        // A line-through strikes the glyphs; the other rules lie under them.
-        rules(deco & ~kLineThrough);
+        // Rules lie under the glyphs, a line-through strikes them.
+        paint_run_decorations(tree, b, x, baseline, false, ctx, state, paint, xf);
         // The handle from the single up-front upload, never a fresh one: see
         // prepare_glyphs.
         draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
-        rules(deco & kLineThrough);
+        paint_run_decorations(tree, b, x, baseline, true, ctx, state, paint, xf);
     }
 
     // A preserved tab has no glyph ink, but text decoration spans its advance.
     if (b.kind == BoxKind::Text && !b.vertical_text && b.preserved_tab && !hidden && paint.font && paint.atlas) {
-        if (const int deco = decoration_flags_of(b.style)) {
-            const BoxId line = b.parent;
-            const double baseline = line != kNoBox && tree[line].kind == BoxKind::Line
-                ? origin_y + tree[line].baseline : y + b.height;
-            const FontMetrics* dm = control_metrics(ctx, b.style);
-            const double ascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
-            paint_text_decorations(deco, x, baseline, b.width, ascent, b.font_size,
-                b.style, ctx, resolve_color(b.style, "color"), paint, state.opacity,
-                xf, state.scissor ? &*state.scissor : nullptr, state.clip.get(), state.filter.get());
-        }
+        const BoxId line = b.parent;
+        const double baseline = line != kNoBox && tree[line].kind == BoxKind::Line
+            ? origin_y + tree[line].baseline : y + b.height;
+        paint_run_decorations(tree, b, x, baseline, false, ctx, state, paint, xf);
+        paint_run_decorations(tree, b, x, baseline, true, ctx, state, paint, xf);
     }
 
     // The caret, in the run that was found to hold it. Which run, and how far
