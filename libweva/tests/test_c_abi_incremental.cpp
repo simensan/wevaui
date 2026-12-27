@@ -3569,6 +3569,22 @@ void test_abi_incremental_out_of_flow_sizes() {
         }
 }
 
+// Percentages of a size that a row or an area took from its contents.
+void test_abi_incremental_percentage_of_content() {
+    check_steps_match_fresh("width", "<div class=f><div class=f><div style='width:80%'><div id=t></div></div></div></div>",
+        ".f{display:flex}#t{background:#123;height:9px}",
+        {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:19px"}, {"#t", "style", ""}});
+    check_steps_match_fresh("height", "<div style='display:grid'><div style='display:flex'><div style='height:100%'>"
+        "<div id=t style='height:70px'></div></div></div></div><p>aa</p>", "#t{background:#123}",
+        {{"#t", "style", "height:20px"}, {"#t", "style", "height:30px"}, {"#t", "style", ""}});
+}
+
+// An inline box between blocks that has nothing to show until it has padding.
+void test_abi_incremental_empty_inline_box() {
+    check_steps_match_fresh("empty inline box", "<div></div><span id=t></span>", "#t{background:#123}",
+        {{"#t", "style", "color:#123"}, {"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:9px"}});
+}
+
 // Vertical text beside something that changes, laid out twice at one size.
 void test_abi_incremental_vertical_grid_item() {
     check_steps_match_fresh("vertical grid item",

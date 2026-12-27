@@ -5267,8 +5267,11 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     if (pending == Invalidation::Layout && !subtree_layout &&
         pending_at_entry < Invalidation::Layout && !doc->styles.changes.empty()) {
         bool edge_only = true;
+        // An empty inline box between blocks has no box until it has edges.
+        const auto& boxes = doc->incremental_layout.style_boxes();
         for (const auto& change : doc->styles.changes)
-            if (change.second >= Invalidation::Layout && !doc->styles.only_box_edges_changed(change.first))
+            if (change.second >= Invalidation::Layout &&
+                (!doc->styles.only_box_edges_changed(change.first) || !boxes.count(change.first)))
                 edge_only = false;
         if (edge_only) reflow_boxes = prepare_block_tree_reflow(&doc->tree, doc->root);
     }
