@@ -207,7 +207,11 @@ struct Resolver {
 bool resolve_variables(std::string_view value, const ComputedStyle& style,
                        std::string* resolved) {
     Resolver r{style, kMaxTotalBytes, {}, {}};
-    return r.resolve(value, 0, resolved);
+    if (!r.resolve(value, 0, resolved)) return false;
+    // An empty custom property leaves its spaces. Nothing but one is a value
+    // of no property.
+    *resolved = trim(*resolved);
+    return !resolved->empty();
 }
 
 void resolve_own_variables(ComputedStyle* style) {
@@ -219,6 +223,7 @@ void resolve_own_variables(ComputedStyle* style) {
         if (!has_var(text)) continue;
         std::string value;
         if (!r.resolve_name(name, 0, &value)) value.clear();
+        else if (value.empty()) value = " ";
         if (r.limited) break;
         resolved.emplace_back(name, std::move(value));
     }

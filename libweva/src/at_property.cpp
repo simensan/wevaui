@@ -231,8 +231,6 @@ std::optional<PropertyDescriptor> PropertyDescriptor::try_create(
     const std::optional<std::string>& inherits_text) {
     if (name.size() < 2 || name.substr(0, 2) != "--") return std::nullopt;
     if (!syntax || syntax->empty()) return std::nullopt;
-    // Present-but-empty is valid here (universal syntax); absent is not.
-    if (!initial_value) return std::nullopt;
     if (!inherits_text || inherits_text->empty()) return std::nullopt;
 
     const std::string inherits_lower = ascii_lower(trim(*inherits_text));
@@ -248,16 +246,20 @@ std::optional<PropertyDescriptor> PropertyDescriptor::try_create(
     }
     if (syn.empty()) return std::nullopt;
 
+    // Only the universal syntax can do without an initial value. A property
+    // that has none is invalid until it is set, which empty text stands for.
+    if (!initial_value && syn != "*") return std::nullopt;
+    const std::string_view initial = initial_value ? std::string_view(*initial_value) : std::string_view();
     // CSS Properties & Values L1 §3.4: an initial-value may not reference a
     // variable, since it has to be computable without an element.
-    if (contains_variable_reference(*initial_value)) return std::nullopt;
+    if (contains_variable_reference(initial)) return std::nullopt;
 
-    if (syn != "*" && !validate(syn, *initial_value)) return std::nullopt;
+    if (syn != "*" && !validate(syn, initial)) return std::nullopt;
 
     PropertyDescriptor d;
     d.name = std::string(name);
     d.syntax = std::string(syn);
-    d.initial_value = *initial_value;
+    d.initial_value = std::string(initial);
     d.inherits = inherits;
     return d;
 }

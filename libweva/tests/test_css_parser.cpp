@@ -284,6 +284,8 @@ void test_css_error_recovery_matches_chrome() {
         {".a{&:not(.x)){top:1px} color:red}.b{color:blue}", ".a{&:not(.x)){top:1px;}{color:red;}}.b{color:blue;}"},
         {".a) .c{top:1px} .b{color:blue}", ".a) .c{top:1px;}.b{color:blue;}"},
         {"@import url(x.css) ) ; .b{top:1px}", "@import url(x.css) ){}.b{top:1px;}"},
+        // Nothing at all is a value for a custom property only.
+        {".a{--x: ;--y:;--z:!important;color: ;top: !important;left:1px}", ".a{--x: ;--y: ;--z: !;left:1px;}"},
         // One closer inside the other kind of block is only a token.
         {".a{top:(];color:red) ;left:1px}.b{color:blue}", ".a{top:(];color:red);left:1px;}.b{color:blue;}"},
         {".a{x:[;];top:1px}", ".a{x:[;];top:1px;}"},

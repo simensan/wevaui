@@ -87,10 +87,11 @@ void test_at_property_descriptor() {
     // `syntax: ""` is non-empty as written but empty once unquoted.
     CHECK(!desc("--a", "\"\"", "0px", "false").has_value());
 
-    // ---- present-but-empty initial-value is valid under the universal syntax,
-    // which is exactly why a missing descriptor cannot be modelled as "".
+    // ---- under the universal syntax the initial value can be empty, or
+    // missing altogether
     CHECK(desc("--a", "*", "", "false").has_value());
     CHECK_EQ(desc("--a", "*", "", "false")->initial_value, "");
+    CHECK(desc("--a", "*", nullptr, "false").has_value());
 
     // ---- §3.4: an initial-value may not reference a variable
     CHECK(!desc("--a", "*", "var(--b)", "false").has_value());

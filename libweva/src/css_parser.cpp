@@ -181,7 +181,6 @@ bool try_parse_declaration(Ctx& ctx, std::vector<Declaration>* out) {
 
     std::string sb;
     int paren = 0, bracket = 0;
-    bool saw_non_ws = false;
     while (!ctx.is_eof()) {
         const CssToken& t = ctx.current();
         if (t.kind == CssTokenKind::Semicolon && paren == 0 && bracket == 0) break;
@@ -196,7 +195,6 @@ bool try_parse_declaration(Ctx& ctx, std::vector<Declaration>* out) {
             int& open = t.kind == CssTokenKind::RParen ? paren : bracket;
             if (open > 0) --open;
         }
-        if (t.kind != CssTokenKind::Whitespace) saw_non_ws = true;
         sb += css_token_source(t);
         ctx.advance();
     }
@@ -204,7 +202,12 @@ bool try_parse_declaration(Ctx& ctx, std::vector<Declaration>* out) {
 
     std::string raw = trim(sb);
     bool important = strip_important(&raw);
-    if (!saw_non_ws) return false;
+    if (raw.empty()) {
+        // Only a custom property can be empty. A space says so: with no text
+        // at all it is an invalid one.
+        if (property.compare(0, 2, "--") != 0) return false;
+        raw = " ";
+    }
 
     Declaration d;
     d.property = std::move(property);

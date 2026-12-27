@@ -185,6 +185,14 @@ void test_custom_property_computes_where_declared() {
         {"--z: var(--own); color: var(--z)", "", "color", "lime"},
         {"--any: var(--nope); color: var(--any, teal)", "", "color", "teal"},
         {"--any: initial; color: var(--any, teal)", "", "color", "pink"},
+        {"color: var(--none, red)", "", "color", "red"},
+        {"--none: teal; color: var(--none, red)", "", "color", "teal"},
+        // An empty value is a value, and no other property's.
+        {"--e: ; color: var(--e, red)", "", "color", "black"},
+        {"--e: ; --f: var(--e); color: var(--f, red)", "", "color", "black"},
+        {"--f: var(--nope,); color: var(--f, red)", "", "color", "black"},
+        {"--e:; color: var(--e) red", "", "color", "red"},
+        {"--e:; padding: var(--e) 3px var(--e) 4px", "", "padding-left", "4px"},
         // An important declaration beats a style attribute.
         {"--accent: teal !important; color: var(--accent)", "style='--accent: navy'", "color", "teal"},
         // A chain of a hundred names is past the depth that is resolved, but
@@ -194,7 +202,8 @@ void test_custom_property_computes_where_declared() {
     std::string root = "@property --len { syntax: '<length>'; inherits: true; initial-value: 5px }"
                        "@property --own { syntax: '<color>'; inherits: false; initial-value: lime }"
                        "@property --any { syntax: '*'; inherits: true; initial-value: pink }"
-                       "html { --any: gold; --accent: red; --btn: var(--accent); --deep: var(--btn); --a: var(--b, green);"
+                       "@property --none { syntax: '*'; inherits: false }"
+                       "html { --any: gold; --none: gold; --accent: red; --btn: var(--accent); --deep: var(--btn); --a: var(--b, green);"
                        " --b: var(--a, blue); --len: 7px; --safe: env(safe-area-inset-top, 9px); --bad: env(nope) }"
                        "body { --accent: blue }";
     for (int i = 0; i < 100; ++i)
