@@ -419,7 +419,7 @@ double layout_multicol(BoxTree* tree, BoxId container, double content_width, dou
             if (used <= count || !(shortage > 1e-6) || !std::isfinite(shortage)) break;
             height += shortage;
         }
-        pack(units, height, set_top, &column, &start, &shortage);
+        const int used_columns = pack(units, height, set_top, &column, &start, &shortage);
 
         // Move each unit to its column: right by the column's offset, up by
         // the flow the earlier columns took. A line moves within its block; a
@@ -449,7 +449,7 @@ double layout_multicol(BoxTree* tree, BoxId container, double content_width, dou
         // A group of blocks (not lines) whose children span columns is
         // handled the same way through its children's own extents.
         refit_groups(tree, groups, extend_to);
-        (*tree)[container].column_sets.emplace_back(set_top, height);
+        (*tree)[container].column_sets.push_back({set_top, height, used_columns});
         (*tree)[container].column_height_used = std::max((*tree)[container].column_height_used, height);
         return height;
     };

@@ -312,6 +312,7 @@
     X(test_glyph_atlas) \
     X(test_text_geometry) \
     X(test_blurred_text_shadow_is_one_blurred_run) \
+    X(test_column_rules_between_filled_columns) \
     X(test_abi_version_and_lifecycle) \
     X(test_abi_stylesheet_replacement) \
     X(test_abi_field_selection_memory) \
@@ -524,6 +525,8 @@
     X(test_abi_set_style_is_one_declaration) \
     X(test_abi_text_direction_chunks) \
     X(test_hostile_nested_intrinsic_layout) \
+    X(test_hostile_paint_pattern_counts) \
+    X(test_hostile_gradient_stops) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
     X(test_opaque_gradient_raster_equivalence) \

@@ -209,14 +209,14 @@ void test_box_tree_replacement_recycles_storage() {
     const auto leaf=tree.create(BoxKind::Text);
     tree.append_child(root,discarded); tree.append_child(root,retained); tree.append_child(retained,leaf);
     tree[discarded].text=tree.own_text("discarded"); tree[discarded].width=90;
-    tree[discarded].column_sets={{1,2},{3,4}};
+    tree[discarded].column_sets={{1,2,2},{3,4,2}};
     tree[leaf].text=tree.own_text("retained text");
     const auto source=replacement.create(BoxKind::Block);
     const auto keep=replacement.create(BoxKind::Block);
     replacement[keep]=tree[retained];
     replacement[keep].parent=replacement[keep].first_child=replacement[keep].last_child=kNoBox;
     replacement[keep].retained_from=retained;
-    replacement[keep].column_sets={{5,6}};
+    replacement[keep].column_sets={{5,6,2}};
     replacement.append_child(source,keep);
     tree.replace_subtree(root,replacement,source);
     replacement.reset();
@@ -226,7 +226,7 @@ void test_box_tree_replacement_recycles_storage() {
     CHECK(tree[root].first_child==retained && tree[root].last_child==retained);
     CHECK(tree[retained].first_child==leaf && tree[retained].last_child==leaf);
     CHECK(tree[leaf].text=="retained text");
-    CHECK(tree[retained].column_sets.size()==1 && tree[retained].column_sets[0].first==5);
+    CHECK(tree[retained].column_sets.size()==1 && tree[retained].column_sets[0].top==5);
     const auto recycled=tree.create(BoxKind::AnonymousBlock);
     CHECK(recycled==discarded);
     CHECK(tree[recycled].contains_inlines && tree[recycled].kind==BoxKind::AnonymousBlock);

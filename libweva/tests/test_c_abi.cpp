@@ -1195,7 +1195,8 @@ void test_abi_content_size() {
 namespace {
 
 // Every solid (untextured) rect the document draws, as (x, y, w, h, r, g, b).
-// Decorations are rects, so this is how a test sees one.
+// Decorations are rects, so this is how a test sees one. A mesh of quads
+// counts each of them: the dashes of a line share one draw.
 struct SolidRect {
     double x, y, w, h;
     float r, g, b;
@@ -1207,16 +1208,21 @@ std::vector<SolidRect> solid_rects(weva_document_t d) {
     const weva_draw* draws = weva_document_draws(d, &count);
     for (size_t i = 0; i < count; ++i) {
         if (draws[i].texture_id != 0 || draws[i].vertex_count == 0) continue;
-        double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-        for (size_t v = 0; v < draws[i].vertex_count; ++v) {
-            const weva_vertex& vt = draws[i].vertices[v];
-            x0 = std::min(x0, static_cast<double>(vt.x));
-            y0 = std::min(y0, static_cast<double>(vt.y));
-            x1 = std::max(x1, static_cast<double>(vt.x));
-            y1 = std::max(y1, static_cast<double>(vt.y));
+        const bool quads = draws[i].vertex_count % 4 == 0 &&
+                           draws[i].index_count == draws[i].vertex_count / 4 * 6;
+        const size_t step = quads ? 4 : draws[i].vertex_count;
+        for (size_t start = 0; start < draws[i].vertex_count; start += step) {
+            double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            for (size_t v = start; v < start + step; ++v) {
+                const weva_vertex& vt = draws[i].vertices[v];
+                x0 = std::min(x0, static_cast<double>(vt.x));
+                y0 = std::min(y0, static_cast<double>(vt.y));
+                x1 = std::max(x1, static_cast<double>(vt.x));
+                y1 = std::max(y1, static_cast<double>(vt.y));
+            }
+            const weva_vertex& first = draws[i].vertices[start];
+            out.push_back({x0, y0, x1 - x0, y1 - y0, first.r, first.g, first.b});
         }
-        const weva_vertex& first = draws[i].vertices[0];
-        out.push_back({x0, y0, x1 - x0, y1 - y0, first.r, first.g, first.b});
     }
     return out;
 }

@@ -153,6 +153,8 @@ prevented.
 | `var()` substitution | 2 MiB per value, Chrome's `kMaxVariableBytes` |
 | `@import` | Depth 8, and 256 loads per document |
 | PNG inflate | Output stops at the header's scanline size |
+| Dashes | Only those the scissor leaves visible are built, and a line that would show more than 8,192 is drawn solid |
+| Column rules | One between each two columns with content, however large `column-count` is |
 | Host lengths | Binding values 64 MiB, assets 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,

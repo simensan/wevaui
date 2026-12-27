@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -2265,6 +2266,41 @@ int decoration_flags_of(const ComputedStyle* style) {
     return flags;
 }
 
+// Calls `emit(offset, extent)` for each dash of a line `length` long, a dash
+// and a gap of the same size in turn, leaving out those outside `visible_from`
+// .. `visible_to`. The page chooses the length and the dash freely, so a line
+// that would still take more dashes than any screen shows is drawn solid.
+template <typename Emit>
+void for_each_dash(double length, double dash, double visible_from, double visible_to, Emit&& emit) {
+    constexpr double kMaxDashes = 8192;
+    const double from = std::max(0.0, visible_from), to = std::min(length, visible_to);
+    if (!(to > from)) return;
+    const double period = dash * 2;
+    const double first = std::floor(from / period), last = std::ceil(to / period);
+    if (!(last - first <= kMaxDashes)) {
+        emit(from, to - from);
+        return;
+    }
+    const int count = static_cast<int>(last - first);
+    for (int i = 0; i < count; ++i) {
+        const double at = (first + i) * period;
+        if (at < length) emit(at, std::min(dash, length - at));
+    }
+}
+
+// The part of an axis the scissor leaves visible, from `origin`; all of it
+// when there is no scissor, or a transform between the two.
+struct VisibleSpan {
+    double from = -std::numeric_limits<double>::infinity(), to = std::numeric_limits<double>::infinity();
+};
+VisibleSpan visible_span(const Recti* scissor, bool horizontal, double origin) {
+    VisibleSpan span;
+    if (!scissor) return span;
+    span.from = (horizontal ? scissor->x : scissor->y) - origin;
+    span.to = span.from + (horizontal ? scissor->width : scissor->height);
+    return span;
+}
+
 // Solid, and everything else drawn as solid for now: a dashed or wavy rule is
 // a pattern of rects, and getting the line there at all is the difference
 // between a link that looks like one and a link that does not.
@@ -2272,7 +2308,7 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
                             double font_size, const ComputedStyle* style,
                             const LayoutContext& ctx, const LinearColor& text_color,
                             const PaintContext& paint, double opacity,
-                            const Transform2D* xf, const ClipNode* clip,
+                            const Transform2D* xf, const Recti* scissor, const ClipNode* clip,
                             const ColorFilter* filter) {
     if (flags == kNoDecoration || width <= 0) return;
     // CSS Text Decoration L4 3.2: `auto` is the font's own, and this is the
@@ -2300,11 +2336,9 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
     // places -- and `wavy` is drawn as dashed by both, since a sine needs a
     // curve primitive neither renderer has.
     const std::string_view deco_style = get(style, WEVA_PROP("text-decoration-style"));
+    Mesh mesh;
     const auto segment = [&](double sx, double sy, double sw) {
-        if (sw <= 0) return;
-        Mesh m;
-        tessellate_rect(Rect(sx, sy, sw, thickness), color, &m, false);
-        draw_mesh(std::move(m), paint.backend, {}, opacity, xf, clip, filter);
+        if (sw > 0) tessellate_rect(Rect(sx, sy, sw, thickness), color, &mesh, false);
     };
     const auto line = [&](double y) {
         if (deco_style == "double") {
@@ -2319,10 +2353,9 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
             // overrunning it.
             const double dot = deco_style == "dotted" ? std::max(1.0, thickness)
                                                       : std::max(2.0, thickness * 3.0);
-            const double period = dot * 2.0;
-            for (double cursor = x; cursor < x + width; cursor += period) {
-                segment(cursor, y, std::min(dot, x + width - cursor));
-            }
+            const VisibleSpan span = visible_span(xf ? nullptr : scissor, true, x);
+            for_each_dash(width, dot, span.from, span.to,
+                          [&](double at, double extent) { segment(x + at, y, extent); });
             return;
         }
         segment(x, y, width);
@@ -2332,6 +2365,7 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
     if (flags & kUnderline) line(baseline + ascent / 8.0 + extra);
     if (flags & kOverline) line(baseline - ascent);
     if (flags & kLineThrough) line(baseline - ascent * 0.4);
+    draw_mesh(std::move(mesh), paint.backend, {}, opacity, xf, clip, filter);
 }
 
 const FontMetrics* control_metrics(const LayoutContext& ctx, const ComputedStyle* style) {
@@ -2595,7 +2629,7 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
         }
         if (deco) {
             paint_text_decorations(deco, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
-                                   state.opacity, xf, text_clip, state.filter.get());
+                                   state.opacity, xf, &clip, text_clip, state.filter.get());
         }
 
         // The caret, at the character the cursor sits before. Its x is the
@@ -3360,14 +3394,16 @@ void paint_table_borders(const std::vector<TableBorderSegment>& segments, double
             fill(width * .5 - stripe, stripe, color);
         } else if (kind == TableBorderStyle::Dotted || kind == TableBorderStyle::Dashed) {
             const double dash = kind == TableBorderStyle::Dotted ? width : 3 * width;
-            for (double at = 0; at < segment.length; at += dash * 2) {
-                const Rect r = rect(at, -width * .5, std::min(dash, segment.length - at), width);
+            const VisibleSpan span = visible_span(xf || !state.scissor ? nullptr : &*state.scissor, segment.horizontal,
+                                                  segment.horizontal ? x + segment.x : y + segment.y);
+            for_each_dash(segment.length, dash, span.from, span.to, [&](double at, double extent) {
+                const Rect r = rect(at, -width * .5, extent, width);
                 if (kind == TableBorderStyle::Dotted) {
                     BorderRadii radius;
                     radius.top_left = radius.top_right = radius.bottom_left = radius.bottom_right = {width * .5, width * .5};
                     tessellate_rounded_rect(r, radius, color, &mesh);
                 } else tessellate_rect(r, color, &mesh, false);
-            }
+            });
         } else if (kind == TableBorderStyle::Inset || kind == TableBorderStyle::Ridge ||
                    kind == TableBorderStyle::Outset || kind == TableBorderStyle::Groove) {
             const bool ridge = kind == TableBorderStyle::Inset || kind == TableBorderStyle::Ridge;
@@ -3383,7 +3419,7 @@ void paint_table_borders(const std::vector<TableBorderSegment>& segments, double
 // accepting those values so an ordinary fill/border does not resolve them again.
 void paint_resolved_decorations(const Box& b, const Rect& border_box, const BorderRadii& radii,
                                 const LinearColor& bg, Mesh* out, bool with_background,
-                                bool skip_border) {
+                                bool skip_border, const Recti* scissor = nullptr) {
     ProfileScope prof(&g_paint_profile.decoration_build);
     if (!b.style || b.width <= 0 || b.height <= 0) return;
     // Background under the border: transparent borders reveal it.
@@ -3410,10 +3446,11 @@ void paint_resolved_decorations(const Box& b, const Rect& border_box, const Bord
     }
 
     // CSS Multi-column §7: the column rule, drawn in the middle of each gap
-    // for the height of each balanced set, taking no space of its own. Its
+    // between two columns that both have content, for the height of the
+    // balanced set they are in, taking no space of its own. Its
     // width and style are the border's kinds; `none` and `hidden` draw
     // nothing, and a width wider than the gap is clipped to it.
-    if (b.is_multicol && b.column_count_used > 1 && !b.column_sets.empty() && b.style) {
+    if (b.is_multicol && b.column_count_used > 0 && !b.column_sets.empty() && b.style) {
         const std::string_view rule_style = get(b.style, WEVA_PROP("column-rule-style"));
         if (!rule_style.empty() && !border_keyword(rule_style, "none") && !border_keyword(rule_style, "hidden")) {
             double width = std::min(b.column_rule_width_used, b.column_gap_used);
@@ -3424,21 +3461,23 @@ void paint_resolved_decorations(const Box& b, const Rect& border_box, const Bord
                 const double content_left = border_box.x + b.border_left + b.padding_left;
                 const double content_width = b.content_width();
                 const double stride = (content_width + b.column_gap_used) / b.column_count_used;
-                for (int k = 1; k < b.column_count_used; ++k) {
-                    // The gap before column k, from the previous column's right edge.
-                    const double gap_start = rtl ? content_width - k * stride + (stride - b.column_width_used) - b.column_gap_used
-                                                 : k * stride - b.column_gap_used;
-                    const double x = content_left + gap_start + (b.column_gap_used - width) * 0.5;
-                    for (const auto& set : b.column_sets) {
-                        const Rect rule(x, border_box.y + set.first, width, set.second);
+                for (const ColumnSet& set : b.column_sets) {
+                    const VisibleSpan span = visible_span(scissor, false, border_box.y + set.top);
+                    for (int k = 1; k < set.columns; ++k) {
+                        // The gap before column k, from the previous column's right edge.
+                        const double gap_start = rtl ? content_width - k * stride + (stride - b.column_width_used) - b.column_gap_used
+                                                     : k * stride - b.column_gap_used;
+                        const double x = content_left + gap_start + (b.column_gap_used - width) * 0.5;
+                        const Rect rule(x, border_box.y + set.top, width, set.height);
                         if (border_keyword(rule_style, "double") && width >= 3) {
                             const double stripe = width / 3;
                             tessellate_rect(Rect(rule.x, rule.y, stripe, rule.height), color, out, false);
                             tessellate_rect(Rect(rule.x + width - stripe, rule.y, stripe, rule.height), color, out, false);
                         } else if (border_keyword(rule_style, "dotted") || border_keyword(rule_style, "dashed")) {
                             const double dash = border_keyword(rule_style, "dotted") ? width : 3 * width;
-                            for (double at = 0; at < rule.height; at += dash * 2)
-                                tessellate_rect(Rect(rule.x, rule.y + at, width, std::min(dash, rule.height - at)), color, out, false);
+                            for_each_dash(rule.height, dash, span.from, span.to, [&](double at, double extent) {
+                                tessellate_rect(Rect(rule.x, rule.y + at, width, extent), color, out, false);
+                            });
                         } else {
                             tessellate_rect(rule, color, out, false);
                         }
@@ -3955,8 +3994,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
 
         Mesh mesh;
-        paint_resolved_decorations(b, border_box, radii, bg_color, &mesh, !background_done,
-                                   border_image_drawn);
+        paint_resolved_decorations(b, border_box, radii, bg_color, &mesh, !background_done, border_image_drawn,
+                                   xf || !state.scissor ? nullptr : &*state.scissor);
         {
             ProfileScope decoration_draw(&g_paint_profile.decoration_draw);
             draw_mesh(std::move(mesh), paint.backend, {}, state.opacity, xf, state.clip.get(), state.filter.get());
@@ -4177,7 +4216,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             for (const Vertex& v : text.vertices) run_w = std::max<double>(run_w, v.position.x - x);
             if (run_w <= 0) run_w = b.width;
             paint_text_decorations(deco, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
-                                   text_color, paint, state.opacity, xf, state.clip.get(),
+                                   text_color, paint, state.opacity, xf,
+                                   state.scissor ? &*state.scissor : nullptr, state.clip.get(),
                                    state.filter.get());
         }
         // The handle from the single up-front upload, never a fresh one: see
@@ -4195,7 +4235,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             const double ascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
             paint_text_decorations(deco, x, baseline, b.width, ascent, b.font_size,
                 b.style, ctx, resolve_color(b.style, "color"), paint, state.opacity,
-                xf, state.clip.get(), state.filter.get());
+                xf, state.scissor ? &*state.scissor : nullptr, state.clip.get(), state.filter.get());
         }
     }
 

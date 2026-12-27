@@ -5,9 +5,11 @@
 #include "weva/dom.h"
 #include "weva/glyph_atlas.h"
 #include "weva/tessellate.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <string_view>
 
 namespace {
 bool counting = false;
@@ -247,7 +249,12 @@ int main() {
         paint.caret.selection_from = 1; paint.caret.selection_to = 4;
         paint.caret.composition_from = 5; paint.caret.composition_to = 8;
         paint_tree(tree, root, ctx, paint);
-        check(backend.draws.size() >= 7, "input paints text and double decorations with edit markers");
+        check(backend.draws.size() >= 5, "input paints text, its decorations and the edit markers");
+        // Two double lines are four rects in one draw, until a rotated clip
+        // cuts them into other shapes.
+        check(std::string_view(transform) != "none" || std::any_of(backend.draws.begin(), backend.draws.end(),
+                          [](const Mesh& m) { return m.vertices.size() == 16 && m.indices.size() == 24; }),
+              "input paints both double decorations");
         output.add(backend.geometry()); output.add(backend.events.value);
     }
     std::printf("draw mesh allocations: %d cases, %d checks, %d failures; geometry hash %016llx\n",

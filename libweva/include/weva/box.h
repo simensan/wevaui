@@ -102,6 +102,13 @@ struct ParentLayoutInput {
     bool operator!=(const ParentLayoutInput& o) const { return !(*this == o); }
 };
 
+// One balanced run of a multi-column box: where it sits, and how many columns
+// its content filled.
+struct ColumnSet {
+    double top = 0, height = 0;
+    int columns = 0;
+};
+
 struct Box {
     BoxKind kind = BoxKind::Block;
 
@@ -194,10 +201,10 @@ struct Box {
     // `column-rule-width` resolved (thin/medium/thick or a length), for
     // paint, which has no layout context of its own.
     double column_rule_width_used = 0;
-    // Where the sets sit, as (top, height) pairs in the box's own
-    // coordinates: a `column-span: all` block separates one set from the
-    // next, and a rule runs the height of each set, not through the spanner.
-    std::vector<std::pair<double, double>> column_sets;
+    // Where the sets sit, in the box's own coordinates: a `column-span: all`
+    // block separates one set from the next, and a rule runs the height of
+    // each set, not through the spanner.
+    std::vector<ColumnSet> column_sets;
     // CSS Writing Modes §7.3: a `writing-mode: vertical-*` box in a
     // horizontal flow. Laid out on rotated styles and transposed back
     // (writing_mode.h); it is an independent formatting context, so its

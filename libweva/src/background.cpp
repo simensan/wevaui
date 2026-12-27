@@ -730,7 +730,17 @@ Srgb sample_stops(const PreparedGradient& p, double t) {
     }
     if (t <= first) return colors[0];
     if (t >= last) return colors[count - 1];
-    for (const PreparedGradient::Segment& seg : p.segments) {
+    // The segments are in order and each starts where the last one ended.
+    // Walking to `t` is quickest over the few an ordinary gradient has.
+    constexpr size_t kWalkedSegments = 16;
+    auto from = p.segments.begin();
+    if (p.segments.size() > kWalkedSegments) {
+        from = std::partition_point(from, p.segments.end(), [&](const PreparedGradient::Segment& seg) {
+            return !seg.terminal && seg.p1 < t;
+        });
+    }
+    for (auto at = from; at != p.segments.end(); ++at) {
+        const PreparedGradient::Segment& seg = *at;
         if (seg.terminal) return colors[seg.first];
         if (t < seg.p0 || t > seg.p1) continue;
         const ColorSpan& span = p.color_spans[static_cast<size_t>(seg.first)];
@@ -1565,6 +1575,13 @@ void rasterize_background(const BackgroundPlan& prepared, std::vector<uint8_t>* 
         return static_cast<uint8_t>(scaled + 0.5f);
     };
 
+    // Whether a position, moved by `shift`, lies in [lo, hi]. They ascend.
+    const auto reaches = [](const std::vector<double>& positions, double shift, double lo, double hi) {
+        const auto at = std::partition_point(positions.begin(), positions.end(),
+                                             [&](double pos) { return pos + shift < lo; });
+        return at != positions.end() && *at + shift <= hi;
+    };
+
     // True when the texel's t-range reaches a stop, so the value across it is
     // not one straight ramp.
     const auto steps_here = [&](size_t i, double t, double half_width) {
@@ -1574,20 +1591,14 @@ void rasterize_background(const BackgroundPlan& prepared, std::vector<uint8_t>* 
             if (2 * half_width >= e.span) return true;
             const double base = e.positions.front();
             const double w = base + wrap_positive(t - base, e.span);
-            for (const double pos : e.positions) {
-                for (int k = -1; k <= 1; ++k) {
-                    const double q = pos + k * e.span;
-                    if (q >= w - half_width && q <= w + half_width) return true;
-                }
+            for (int k = -1; k <= 1; ++k) {
+                if (reaches(e.positions, k * e.span, w - half_width, w + half_width)) return true;
             }
             return false;
         }
         // Outside the first and last stop the colour is flat, but the knee at
         // each end is itself a corner in the ramp.
-        for (const double pos : e.positions) {
-            if (pos >= lo && pos <= hi) return true;
-        }
-        return false;
+        return reaches(e.positions, 0, lo, hi);
     };
 
     // True when tile i is not one straight ramp across texel (px, py): the
