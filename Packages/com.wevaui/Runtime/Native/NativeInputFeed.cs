@@ -71,6 +71,7 @@ namespace Weva.Native
         private Vector2 _pointer = new Vector2(float.NaN, float.NaN);
         private bool _pointerCleared = true;
         private bool _touchDown, _touchPanning, _touchCovered;
+        private bool _repeating;
         private Vector2 _touchStart, _touchLast;
         // Gamepad: a held direction repeats after the delay, then at the interval,
         // the way Godot's repeat_navigation steps a held pad through a list.
@@ -153,9 +154,18 @@ namespace Weva.Native
             // The Input System reports edges; a browser repeats a held key and
             // reads two quick presses as a double click. The core owns both
             // once told to (ABI minor 39).
-            _doc.SetKeyRepeat(KeyRepeatDelay, KeyRepeatInterval);
+            SetRepeating(true);
             _doc.SetDoubleClick(DoubleClickWindow, DoubleClickDistance);
             s_feeds.Add(this);
+        }
+
+        // A key whose release cannot arrive must not repeat for ever: the core
+        // repeats only while this document is given the keyboard.
+        private void SetRepeating(bool on)
+        {
+            if (_repeating == on) return;
+            _repeating = on;
+            if (_doc.IsAlive) _doc.SetKeyRepeat(on ? KeyRepeatDelay : 0, on ? KeyRepeatInterval : 0);
         }
 
         /// <summary>Whether a document painted over this one accepts the pointer at a document-space point.</summary>
@@ -177,6 +187,7 @@ namespace Weva.Native
         public void Dispose()
         {
             s_feeds.Remove(this);
+            SetRepeating(false);
             if (_subscribed != null)
             {
                 _subscribed.onTextInput -= OnTextInput;
@@ -318,6 +329,7 @@ namespace Weva.Native
                 }
             }
 
+            SetRepeating(focused && AcceptsKeyboard);
             if (focused && AcceptsKeyboard)
             {
                 if (FeedGamepad(Gamepad.current, keyboard, modifiers)) return;

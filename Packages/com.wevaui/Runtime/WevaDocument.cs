@@ -681,6 +681,13 @@ namespace Weva
                 {
                     if (!TickInput()) return;
                 }
+                else if (_input != null)
+                {
+                    // Switched off with a key or button down: the feed takes
+                    // what it holds with it.
+                    _input.Dispose();
+                    _input = null;
+                }
 #endif
                 // Two clocks, deliberately different. Animations run on scaled
                 // time so Time.timeScale pauses them with the rest of the game;

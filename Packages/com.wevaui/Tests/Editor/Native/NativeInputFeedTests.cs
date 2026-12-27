@@ -174,6 +174,30 @@ namespace Weva.Tests.EditorTests.Native
             finally { Object.DestroyImmediate(go); }
         }
 
+        [Test]
+        public void SwitchingAutoInputOffLetsGoOfAHeldKey()
+        {
+            var go = new GameObject("auto-input-off");
+            var host = go.AddComponent<WevaDocument>();
+            try
+            {
+                host.AutoInput = false;
+                host.InlineHtml = "<input id=f value=abcdef>";
+                host.Reload();
+                NativeDocument document = host.Document;
+                document.SetFocus(document.Query("#f"));
+                document.Key(weva_key.WEVA_KEY_END, true); document.Key(weva_key.WEVA_KEY_END, false);
+                host.Input.HasFocus = () => true;
+                host.TickInput();
+                Press(_keyboard.backspaceKey); host.TickInput();
+                go.SendMessage("Update");                           // the next frame, with AutoInput off
+                Release(_keyboard.backspaceKey);
+                document.Update(0, 2);
+                Assert.That(document.ElementValue(document.Query("#f")), Is.EqualTo("abcde"));
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void InputHandoffStillReleasesKeysFromThePreviousFrame(bool gamepad)
@@ -554,6 +578,41 @@ namespace Weva.Tests.EditorTests.Native
             Tick();
             Release(_mouse.leftButton); Tick();
             Assert.That(Clicks(), Is.EqualTo(0), "the button went down before this document was there");
+        }
+
+        // What takes the keyboard away while a key is down: its release then
+        // never arrives, and the core would repeat the key without end.
+        [TestCase("accepts")]
+        [TestCase("focus")]
+        [TestCase("dispose")]
+        public void AHeldKeyStopsRepeatingWhenItsReleaseCannotArrive(string gate)
+        {
+            Load("<input id=f value=abcdefghij>");
+            _doc.SetFocus(_doc.Query("#f"));
+            _doc.Key(weva_key.WEVA_KEY_END, true); _doc.Key(weva_key.WEVA_KEY_END, false);
+            Tick();
+            Press(_keyboard.backspaceKey); Tick();
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"));
+            if (gate == "accepts") _feed.AcceptsKeyboard = false;
+            else if (gate == "focus") _feed.HasFocus = () => false;
+            else _feed.Dispose();
+            if (gate != "dispose") Tick();
+            Release(_keyboard.backspaceKey);
+            if (gate != "dispose") Tick();
+            _doc.Update(0, 2);
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"), "the key is up; nothing more is deleted");
+
+            // Given back, a held key repeats as before.
+            if (gate == "dispose") _feed = new NativeInputFeed(_doc);
+            _feed.AcceptsKeyboard = true;
+            _feed.HasFocus = () => true;
+            InputSystem.Update(); Tick();
+            _doc.Update(0, 2);
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"));
+            Press(_keyboard.backspaceKey); Tick();
+            _doc.Update(0, 0.55);
+            Assert.That(Value("#f"), Is.EqualTo("abcdef"), "one for the edge, two for the repeat");
+            Release(_keyboard.backspaceKey); Tick();
         }
 
         private const string Column =
