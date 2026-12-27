@@ -194,7 +194,7 @@ public:
     Iterator rend() const { return {this, kNoBox, true}; }
     int size() const { return count_; }
 private:
-    struct Entry { BoxId id; int z; int sequence; bool positioned_zero; uint64_t top_order; };
+    struct Entry { BoxId id; int z; int order; int sequence; bool positioned_zero; uint64_t top_order; };
     const BoxTree& tree_;
     BoxId first_ = kNoBox, last_ = kNoBox;
     int count_ = 0;

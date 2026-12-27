@@ -64,6 +64,7 @@ const int kId_overflow_x = CssPropertyRegistry::instance().id_of("overflow-x");
 const int kId_overflow_y = CssPropertyRegistry::instance().id_of("overflow-y");
 const int kId_will_change = CssPropertyRegistry::instance().id_of("will-change");
 const int kId_z_index = CssPropertyRegistry::instance().id_of("z-index");
+const int kId_order = CssPropertyRegistry::instance().id_of("order");
 const int kId_top = CssPropertyRegistry::instance().id_of("top");
 const int kId_right = CssPropertyRegistry::instance().id_of("right");
 const int kId_bottom = CssPropertyRegistry::instance().id_of("bottom");
@@ -851,7 +852,10 @@ ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(t
         const Box& cb = tree[c];
         const bool is_positioned =
             cb.style && cb.kind == BoxKind::Block && cb.position != PositionType::Static;
-        int z = 0;
+        int z = 0, order = 0;
+        // Out of flow counts as 0 (Flexbox 5.4).
+        if (items_stack && cb.style && cb.position != PositionType::Absolute && cb.position != PositionType::Fixed)
+            css_integer(cb.style->get(kId_order), &order);
         if (cb.z_index && is_positioned) {
             z = *cb.z_index;
         } else if (items_stack && cb.style && cb.kind == BoxKind::Block) {
@@ -863,13 +867,14 @@ ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(t
         const Element* host = cb.element ? cb.element : cb.pseudo_host;
         const uint64_t top_order = b.parent == kNoBox && cb.kind == BoxKind::Block && host
             ? host->top_layer_order() : 0;
-        return Entry{c, z, sequence, z == 0 && is_positioned, top_order};
+        return Entry{c, z, order, sequence, z == 0 && is_positioned, top_order};
     };
     const auto by_z = [](const Entry& a, const Entry& c) {
         if (a.top_order != c.top_order) return a.top_order < c.top_order;
         if (a.top_order) return a.sequence < c.sequence;
         if (a.z != c.z) return a.z < c.z;
         if (a.positioned_zero != c.positioned_zero) return !a.positioned_zero;
+        if (a.order != c.order) return a.order < c.order;
         return a.sequence < c.sequence;
     };
     Entry previous{};

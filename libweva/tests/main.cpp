@@ -275,6 +275,7 @@
     X(test_image_decode) \
     X(test_async_images) \
     X(test_async_image_arrival) \
+    X(test_item_order) \
     X(test_focus_move) \
     X(test_background_image) \
     X(test_image_axis_raster_equivalence) \

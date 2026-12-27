@@ -36,6 +36,7 @@ const int kId_align_self = CssPropertyRegistry::instance().id_of("align-self");
 const int kId_justify_self = CssPropertyRegistry::instance().id_of("justify-self");
 const int kId_align_items = CssPropertyRegistry::instance().id_of("align-items");
 const int kId_justify_items = CssPropertyRegistry::instance().id_of("justify-items");
+const int kId_order = CssPropertyRegistry::instance().id_of("order");
 const int kId_grid_auto_flow = CssPropertyRegistry::instance().id_of("grid-auto-flow");
 const int kId_min_width = CssPropertyRegistry::instance().id_of("min-width");
 const int kId_margin_left = CssPropertyRegistry::instance().id_of("margin-left");
@@ -1279,8 +1280,10 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
     struct Pending {
         BoxId box = kNoBox;
         AxisPlacement col, row;
+        int order = 0;
     };
     std::vector<Pending> pending;
+    bool reordered = false;
     int explicit_columns = static_cast<int>(columns.size()) - (default_implicit_column ? 1 : 0);
     int explicit_rows = static_cast<int>(rows.size());
     if (!column_names.empty() || !areas.empty()) column_names.resize(explicit_columns + 1);
@@ -1306,6 +1309,8 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
         }
         Pending p;
         p.box = c;
+        css_integer(get(cb.style, kId_order), &p.order);
+        reordered = reordered || p.order != 0;
         const std::string_view area = trim(get(cb.style, kId_grid_area));
         {
             LineSpec cs, ce, rs, re;
@@ -1336,6 +1341,9 @@ GridPlacement place_grid_items(const BoxTree* tree, BoxId container,
         }
         pending.push_back(p);
     }
+    // Everything after this meets the items in `order` (CSS Grid L1 6.3).
+    if (reordered)
+        std::stable_sort(pending.begin(), pending.end(), [](const Pending& a, const Pending& b) { return a.order < b.order; });
 
     // Implicit tracks preceding line 1 shift the explicit grid and every
     // definite item together. Auto-placement starts at the implicit grid edge.

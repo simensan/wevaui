@@ -879,3 +879,68 @@ void test_abi_range_directions() {
         CHECK_EQ(std::string(value),std::to_string(row.value));
     }
 }
+
+// `order` places grid items as it places flex items, decides who is on top
+// where they overlap, and moves them when it changes. Boxes from Chrome.
+void test_item_order() {
+    weva_config config{};
+    config.viewport_width = 400;
+    config.viewport_height = 300;
+    config.use_user_agent_stylesheet = 1;
+    const auto load = [&](const std::string& html) {
+        const auto d = weva_document_create(&config);
+        weva_document_load_html(d, html.data(), html.size());
+        weva_document_update(d, 0);
+        return d;
+    };
+    const auto places = [](weva_document_t d, const char* ids) {
+        std::string out;
+        for (; *ids; ++ids) {
+            const char selector[] = {'#', *ids, 0};
+            double x = -1, y = -1, w = 0, h = 0;
+            weva_element_bounds(d, weva_document_query(d, selector), &x, &y, &w, &h);
+            out += std::to_string(std::lround(x)) + "," + std::to_string(std::lround(y)) + (ids[1] ? " " : "");
+        }
+        return out;
+    };
+    const auto fixed = load(
+        "<style>body{margin:0}.g{display:grid;grid-template-columns:50px 50px 50px;width:150px}i{height:20px}</style>"
+        "<div class=g><i id=a style='order:3'></i><i id=b style='order:1'></i><i id=c style='order:2'></i>"
+        "<i id=d style='order:-1;grid-column:2'></i></div>"
+        "<div class=g style='grid-auto-flow:column;grid-template-rows:20px 20px'>"
+        "<i id=e style='order:2'></i><i id=f></i><i id=h style='order:1'></i></div>");
+    CHECK(places(fixed, "abcdefh") == "50,20 100,0 0,20 50,0 50,40 0,40 0,60");
+    weva_document_destroy(fixed);
+
+    const auto live = load(
+        "<style>body{margin:0}.g{display:grid;grid-template-columns:50px 50px 50px;width:150px}"
+        ".f{display:flex;width:150px;height:40px}i{width:50px;height:20px}"
+        ".o{order:2}.c{grid-column:3}.s{align-self:end}</style>"
+        "<div class=g><i id=a></i><i id=b></i><i id=c></i></div><div class=f><i id=d></i><i id=e></i><i id=f></i></div>");
+    struct Step { const char *id, *name, *boxes; };
+    const Step steps[] = {
+        {"#a", "o", "100,0 0,0 50,0 0,20 50,20 100,20"}, {"#b", "c", "50,20 100,0 0,20 0,40 50,40 100,40"},
+        {"#c", "o", "0,20 100,0 50,20 0,40 50,40 100,40"}, {"#a", "", "0,0 100,0 0,20 0,40 50,40 100,40"},
+        {"#d", "o", "0,0 100,0 0,20 100,40 0,40 50,40"}, {"#e", "s", "0,0 100,0 0,20 100,40 0,60 50,40"},
+        {"#f", "o", "0,0 100,0 0,20 50,40 0,60 100,40"}, {"#d", "", "0,0 100,0 0,20 0,40 50,60 100,40"},
+    };
+    for (const Step& step : steps) {
+        weva_element_set_attribute(live, weva_document_query(live, step.id), "class", step.name);
+        weva_document_update(live, 0);
+        const std::string got = places(live, "abcdef");
+        CHECK(got == step.boxes);
+        if (got != step.boxes) std::printf("     %s='%s': %s, Chrome %s\n", step.id, step.name, got.c_str(), step.boxes);
+    }
+    weva_document_destroy(live);
+
+    const auto pile = load(
+        "<style>body{margin:0}div{display:flex;width:200px;height:40px}i{width:50px;height:40px;margin-right:-25px}</style>"
+        "<div><i id=a style='order:1'></i><i></i></div>"
+        "<div style='display:grid;grid-template-columns:50px 50px'><i id=b style='order:1;grid-area:1/1;margin:0'></i>"
+        "<i style='grid-area:1/1;margin:0 0 0 25px'></i></div>"
+        "<div><i id=c style='order:1;position:relative'></i><i style='position:relative'></i></div>");
+    CHECK(weva_document_element_at(pile, 30, 10) == weva_document_query(pile, "#a"));
+    CHECK(weva_document_element_at(pile, 30, 50) == weva_document_query(pile, "#b"));
+    CHECK(weva_document_element_at(pile, 30, 90) == weva_document_query(pile, "#c"));
+    weva_document_destroy(pile);
+}

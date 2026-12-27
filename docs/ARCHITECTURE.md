@@ -825,8 +825,9 @@ texture ownership contract.
 `<img decoding="async">` opts into nonblocking PNG/JPEG decoding. The asset reader
 still runs on the caller thread; two shared workers receive owned encoded bytes
 and return owned pixels. `ImageStore::poll` publishes completions at the start
-of a document update and requests layout for changed intrinsic sizes and paint
-for the new pixels. `weva_document_is_animating` stays true until these jobs have
+of a document update. The elements that waited are laid out and painted again
+through the incremental path; a file that a background or a marker asked for
+meanwhile lays out the page. `weva_document_is_animating` stays true until these jobs have
 been published, including for hosts that otherwise skip idle updates. Pending
 images are not reported as missing. Clear and reader/base-path replacement
 retire the generation without joining a decoder. The generation owns its queued
