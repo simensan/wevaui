@@ -3531,3 +3531,23 @@ void test_abi_incremental_percentage_height() {
     run("percentage of the whole page", "<div id=w style='height:100%'><div id=h><p id=t>aa</p></div></div>",
         "html{min-height:50%}p{margin:0}#w{width:200px}#h{height:100%;background:#123}");
 }
+
+// Out-of-flow boxes whose size comes from their containing block, whose
+// contents change, and whose containing block does.
+void test_abi_incremental_out_of_flow_sizes() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* box : {"left:0;top:0;width:100%;height:100%", "left:0;top:0;width:50%;max-height:50%;overflow:hidden",
+                            "inset:0;max-width:90px;margin:auto", "left:40%;top:5px", "right:10%;min-height:60%",
+                            "inset:0;margin:auto;height:50%", "width:30%;height:19.2px;bottom:0"})
+        for (const char* display : {"block", "flex;flex-direction:column", "flex;align-items:center", "grid"}) {
+            const std::string html = std::string("<div id=w><div id=cb><div id=b style='") + box + ";display:" + display +
+                "'><p id=t>aa</p><p style='height:50%'>a</p></div><p id=u>aaa</p></div></div>" + rest;
+            check_steps_match_fresh(box, html.c_str(),
+                "p{margin:0;background:#345}#w{width:300px;padding:9px}"
+                "#cb{position:relative;padding:11px;min-height:80px;background:#567}#b{position:absolute;background:#123}",
+                {{"#t", nullptr, "aaaaa aaaa aaaa aaaaa aa aaaa aaaaa aa a aaaaaa aaa aaaa"}, {"#t", "style", "padding:7px"},
+                 {"#u", "style", "height:150px"}, {"#t", nullptr, "a"}, {"#w", "style", "width:210px"},
+                 {"#t", "style", "height:50%"}, {"#u", "style", ""}});
+        }
+}

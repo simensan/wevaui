@@ -1294,8 +1294,8 @@ bool BlockLayout::has_intrinsic_width_keyword(BoxId id) const {
            is_intrinsic_keyword(get(style, kId_max_width));
 }
 
-double BlockLayout::shrink_to_fit(BoxId id, double available_width,
-                                  const ComputedStyle* parent_style) {
+double BlockLayout::shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,
+                                  double inset) {
     // A vertical float or inline-block hugs its content on its own axes:
     // the orthogonal layout fits it against the block size available to it
     // and its physical width is its content's block size.
@@ -1381,7 +1381,7 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width,
     const Box& b = (*tree_)[id];
     const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
     const double margin_x = b.margin_left + b.margin_right;
-    double avail = available_width - margin_x;
+    double avail = available_width - inset - margin_x;
     if (avail < 0) avail = 0;
 
     const Element* element = b.element;

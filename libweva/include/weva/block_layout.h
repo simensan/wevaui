@@ -227,8 +227,10 @@ public:
 
     // CSS 2.1 §10.3.5. Used by floats, inline-block atoms and grid items that
     // are not stretched, all of which hug their content rather than filling
-    // their containing block. Returns the box's font size.
-    double shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style);
+    // their containing block. Returns the box's font size. An out-of-flow box
+    // has `inset` less to fill, but the same width for its percentages.
+    double shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,
+                         double inset = 0);
     // CSS Sizing L3 §5: a `width` of min-content, max-content, fit-content or
     // fit-content(<length>), which shrink_to_fit reads off the style and
     // sizes by the same two probes a float uses. False for any other width.

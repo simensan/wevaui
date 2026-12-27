@@ -171,3 +171,49 @@ void test_aspect_ratio_from_a_definite_height() {
                 "</div><span id=c style='display:inline-block;height:40px;aspect-ratio:2'></span>",
                 {{"a", 0, 0, 100, 50}, {"b", 100, 0, 100, 100}, {"c", 0, 100, 80, 40}});
 }
+
+// An absolute or fixed box takes its percentages, its bounds and the space it
+// may fill from its containing block, and its contents are laid out in the
+// size that comes out.
+void test_out_of_flow_sizes() {
+    const std::string in = "<div style='position:relative;width:200px;height:100px'>";
+    check_boxes("padding box", "<div style='position:relative;width:200px;padding:20px'>"
+                "<div id=a style='position:absolute;top:0;left:0;width:100%;height:100%'></div>"
+                "<i style='height:30px'></i></div>", {{"a", 0, 0, 240, 70}});
+    check_boxes("viewport", "<div style='width:300px'><div id=a style='position:fixed;left:0;top:0;width:100%;"
+                "height:50%'><i id=b style='width:50%;height:50%'></i></div></div>",
+                {{"a", 0, 0, 800, 300}, {"b", 0, 0, 400, 150}});
+    check_boxes("centred contents", "<div style='position:relative;width:200px'><i style='height:90px'></i>"
+                "<div id=a style='position:absolute;top:0;left:0;width:100%;height:100%;display:flex;"
+                "align-items:center'><i id=b style='width:10px;height:10px'></i></div></div>",
+                {{"a", 0, 0, 200, 90}, {"b", 0, 40, 10, 10}});
+    check_boxes("bounded between insets", in + "<div id=a style='position:absolute;left:0;right:0;top:5px;"
+                "max-width:120px;margin:auto;height:20px'><i id=b style='height:5px'></i></div>"
+                "<div id=c style='position:absolute;inset:0;max-height:40px;min-width:300px;margin:auto'></div>"
+                "<div id=d style='position:absolute;left:0;top:0;bottom:0;width:50px;max-height:60%;display:flex;"
+                "flex-direction:column'><div id=e style='flex:1'></div></div></div>",
+                {{"a", 40, 5, 120, 20}, {"b", 40, 5, 120, 5}, {"c", 0, 30, 300, 40}, {"d", 0, 0, 50, 60},
+                 {"e", 0, 0, 50, 60}});
+    check_boxes("bounded content", in + "<div id=a style='position:absolute;left:0;top:0;width:100px;max-height:50%;"
+                "overflow:auto'><i style='height:300px'></i></div><div id=b style='position:absolute;right:0;top:0;"
+                "min-width:50%;min-height:50%;display:flex;align-items:center'>"
+                "<i id=c style='width:5px;height:10px'></i></div></div>",
+                {{"a", 0, 0, 100, 50}, {"b", 100, 0, 100, 50}, {"c", 100, 20, 5, 10}});
+    check_boxes("one inset", in + "<div id=a style='position:absolute;left:50%;top:0;margin:0 10px'>"
+                "aaaa aaaa aaaa</div><div id=b style='position:absolute;right:130px;bottom:0'>aaaa aaaa</div>"
+                "<div id=c style='position:absolute;left:150px;top:0;width:fit-content'>aaaa aaaa</div></div>",
+                {{"a", 110, 0, 80, 60}, {"b", 0, 60, 70, 40}, {"c", 150, 0, 50, 40}});
+    check_boxes("no inset", in + "<div style='margin-left:120px'><div id=a style='position:absolute'>"
+                "aaaa aaaa aaaa</div></div></div>", {{"a", 120, 0, 80, 60}});
+    check_boxes("one auto margin", in + "<div id=a style='position:absolute;inset:0;margin-left:auto;"
+                "margin-top:auto;width:50px;height:20px'></div></div>", {{"a", 150, 80, 50, 20}});
+    check_boxes("percentage inside a percentage", in + "<div id=a style='position:absolute;right:0;bottom:0;"
+                "width:50%;height:50%'><div id=b style='height:50%'></div></div></div>",
+                {{"a", 100, 50, 100, 50}, {"b", 100, 50, 100, 25}});
+    check_boxes("empty containing block", "<div style='position:relative;width:200px'>"
+                "<div id=a style='position:absolute;left:0;top:0;height:100%'>x</div></div>", {{"a", 0, 0, 10, 0}});
+    check_boxes("aspect ratio", in + "<div id=a style='position:absolute;height:50%;aspect-ratio:1'></div>"
+                "<div id=b style='position:absolute;top:0;bottom:0;aspect-ratio:1'></div>"
+                "<div id=c style='position:absolute;inset:0;aspect-ratio:1'></div></div>",
+                {{"a", 0, 0, 50, 50}, {"b", 0, 0, 100, 100}, {"c", 0, 0, 200, 200}});
+}
