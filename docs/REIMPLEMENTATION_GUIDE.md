@@ -867,7 +867,7 @@ Current boundaries to preserve in any accurate description include:
 - no OS accessibility tree merely because `aria-*` attributes are stored;
 - incomplete physical IME/gamepad/touch acceptance and platform qualification;
 - live image working sets/decode peaks outside the retention target;
-- unassigned historical process growth, despite passing scoped newer controls.
+- unassigned historical process growth in an external host, despite passing scoped newer controls.
 
 The last completed pre-cleanup checkpoint is the
 [parser-memory receipt](verification/parser-memory-20261101.md): 21 GCC and

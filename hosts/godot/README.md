@@ -35,8 +35,8 @@ Godot's public canvas API cannot expose a same-frame parent snapshot to a child
 viewport. This host therefore defers an owner's filter to the group's composite.
 A descendant filter that would read that owner's filtered backdrop is explicitly
 unsupported: the host reports `unsupported backdrop dependency` and rejects the
-frame. It does not silently flatten opacity or sample a previous frame. Agentic
-and Unity have different render APIs and do not share this Godot-specific limit.
+frame. It does not silently flatten opacity or sample a previous frame. Unity
+and other external hosts have different render APIs and do not share this Godot-specific limit.
 
 Godot 4.7.2's Vulkan backbuffer copy forces alpha to one, including transparent
 viewports. Vulkan group-local backdrop filters require the owning-engine patch

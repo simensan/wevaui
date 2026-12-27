@@ -413,7 +413,7 @@
     "build-audit-unity/Release/weva_core.dll": "18e2491d928ab182f66978a50df868495b5aa62d9e54b140984b82fa706f8cf9",
     "hosts/godot/project/addons/weva/bin/libweva_godot.so": "533c8b3381c6cd546b9274e68b5d9abdf5e4f647ea86d5a02a8dcb1612f73dc4"
   },
-  "evidence_root": "E:\\Convoy_Agentic-slots\\weva-glyph-batches\\build",
+  "evidence_root": "build folder of a private worktree",
   "known_limit": "Ancestor opacity does not establish a backdrop root. Nested-half remains red255 in Chrome but red128 in software and red127 in Godot; documented CSS group-opacity limitation, not claimed fixed. Linear render targets keep their existing linear blending contract.",
   "correction": "The pinned base already returns before painting zero-opacity subtrees. The remaining defect fixed here is partial opacity; historical zero-opacity claims are not a fresh reproduction."
 }

@@ -94,9 +94,9 @@
     "build/opacity-groups-chrome-20261203-captures/overlap.png"
   ],
   "limits": [
-    "Godot rejects a descendant backdrop filter that depends on an opacity owner's deferred parent filter; Agentic and Unity do not share this public-API limitation.",
+    "Godot rejects a descendant backdrop filter that depends on an opacity owner's deferred parent filter; other external hosts and Unity do not share this public-API limitation.",
     "Godot 4.7.2 Vulkan transparent backbuffer alpha needs the retained renderer patch; only the patched Linux editor and GL/Vulkan fixtures were qualified, not stock/export templates.",
     "macOS native packages and other graphics backends were not exercised.",
-    "Native SDK packaging and downstream Agentic/Wavebound adoption have separate receipts."
+    "Native SDK packaging and downstream host adoption have separate receipts."
   ]
 }

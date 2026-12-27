@@ -34,3 +34,8 @@ with an answer somewhere inside it.
 Unchanged, and staying that way. The rule above applies to what gets written
 next; applying it backwards would mean editing evidence to make it prettier,
 which is the one thing this directory is for not doing.
+
+One exception: a private project name or a path on someone's machine is not
+evidence and does not belong in a public repository. It is replaced by what it
+stood for ("an external host", "a private worktree"), and nothing around it
+changes.
