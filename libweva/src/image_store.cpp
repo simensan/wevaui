@@ -257,7 +257,7 @@ bool ImageStore::poll(Arrivals* arrivals) {
     bool changed = false;
     for (auto& entry : ready) {
         if (arrivals && entry.second.valid()) {
-            arrivals->urls.insert(entry.first);
+            arrivals->urls.push_back(entry.first);
             if (wanted_elsewhere_.count(entry.first)) arrivals->wanted_elsewhere = true;
         }
         erase_pending(entry.first);

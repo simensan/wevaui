@@ -23,6 +23,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <forward_list>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -3611,7 +3612,7 @@ struct PaintLayer : LayerPlace {
 
 struct PaintLayers {
     std::vector<PaintLayer> items;
-    std::list<PaintState> states;   // one for each box that had some of them as children
+    std::forward_list<PaintState> states;   // one for each box that had some of them as children
 };
 
 std::shared_ptr<const OverflowClip> applicable_overflow(const BoxTree& tree, BoxId cb,
@@ -3686,186 +3687,40 @@ bool paints_apart(const BoxTree& tree, const Box& b, const LayoutContext& ctx) {
 
 // `apart`: the layers under this box are painted by a box around it. With
 // `layers`, nothing is painted: they are only collected.
-void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double origin_x,
-                     double origin_y, const PaintContext& paint, TextureHandle atlas_texture,
-                     BoxId canvas_owner, PaintState state, BoxPart part = BoxPart::Whole,
-                     bool apart = false, PaintLayers* layers = nullptr) {
+// What paint_recursive() needs only while it is at one box is in functions of
+// its own that are never inlined: a page can nest 512 boxes, and a host may
+// paint it on a thread with a small stack.
+#if defined(_MSC_VER)
+#define WEVA_OUT_OF_LINE __declspec(noinline)
+#else
+#define WEVA_OUT_OF_LINE __attribute__((noinline))
+#endif
+
+WEVA_OUT_OF_LINE bool replay_tracked(const BoxTree& tree, BoxId id, double x, double y, BoxId canvas_owner,
+                                     const PaintState& state, PaintReuse* reuse) {
+    PaintReplayInputs inputs{x, y, state.opacity, state.scissor, state.transformed,
+                                    state.xform, state.clip, state.filter, canvas_owner,
+                                    state.overflow, state.absolute_cb, state.fixed_cb, state.blend};
+    inputs.canvas_element = tree.valid(canvas_owner) ? tree[canvas_owner].element : nullptr;
+    inputs.absolute_cb_element = tree.valid(state.absolute_cb) ? tree[state.absolute_cb].element : nullptr;
+    inputs.fixed_cb_element = tree.valid(state.fixed_cb) ? tree[state.fixed_cb].element : nullptr;
+    inputs.text_clip_element = tree.valid(state.text_clip) ? tree[state.text_clip].element : nullptr;
+    inputs.text_clip_version = inputs.text_clip_element ? tree[state.text_clip].style->version() : 0;
+    inputs.text_clip_area = state.text_clip_area;
+    inputs.decorated_by = state.decorated_by;
+    return reuse->replay(id, inputs);
+}
+
+// Everything a box draws for itself, under its children. What applies to them
+// as well, such as a filter, is left in `state`. True for a blurred box, whose
+// background and borders are in the one blurred picture.
+WEVA_OUT_OF_LINE bool paint_own_box(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double origin_x,
+                                    double origin_y, double x, double y, double fs, const Rect& border_box,
+                                    const BorderRadii& radii, const PaintContext& paint,
+                                    TextureHandle atlas_texture, BoxId canvas_owner, bool decorated,
+                                    bool hidden, bool isolated, PaintState& state) {
     const Box& b = tree[id];
-    struct RestoreScissor {
-        RenderInterface* backend;
-        std::optional<Recti> before;
-        bool changed = false;
-        ~RestoreScissor() { if (changed && backend) backend->set_scissor(before ? &*before : nullptr); }
-    } restore_scissor{paint.backend, state.scissor};
-    if (state.overflow && (b.position == PositionType::Absolute || b.position == PositionType::Fixed)) {
-        const BoxId cb = (b.position == PositionType::Absolute
-            ? resolve_absolute_containing_block(tree, id, ctx) : resolve_fixed_containing_block(tree, id, ctx)).box;
-        double scroll_x = 0, scroll_y = 0;
-        auto overflow = applicable_overflow(tree, cb, state.overflow, &scroll_x, &scroll_y);
-        if (overflow != state.overflow) {
-            origin_x += scroll_x; origin_y += scroll_y;
-            state.overflow = std::move(overflow);
-            state.scissor.reset();
-            for (auto node = state.overflow; node; node = node->parent)
-                state.scissor = state.scissor ? intersect(*state.scissor, node->rect) : node->rect;
-            state.clip = applicable_clip_polygons(tree, cb, state.clip);
-            restore_scissor.changed = true;
-            if (paint.backend) paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
-        }
-    }
-    const bool lifted_below = b.has_layers || b.negative_below;
-    // A sticky box is drawn where the sticky pass pinned it; its natural
-    // position stays in the tree.
-    const double x = origin_x + b.x + b.sticky_offset_x;
-    const double y = origin_y + b.y + b.sticky_offset_y;
-    // What a box draws is one run of the draw list only while its layers are
-    // drawn with it.
-    PaintReuse* const reuse = part == BoxPart::Whole && !layers && !(apart && lifted_below) ? paint.reuse : nullptr;
-    if (reuse) {
-        if (reuse->tracks_inputs(id)) {
-            PaintReplayInputs inputs{x, y, state.opacity, state.scissor, state.transformed,
-                                            state.xform, state.clip, state.filter, canvas_owner,
-                                            state.overflow, state.absolute_cb, state.fixed_cb, state.blend};
-            inputs.canvas_element = tree.valid(canvas_owner) ? tree[canvas_owner].element : nullptr;
-            inputs.absolute_cb_element = tree.valid(state.absolute_cb) ? tree[state.absolute_cb].element : nullptr;
-            inputs.fixed_cb_element = tree.valid(state.fixed_cb) ? tree[state.fixed_cb].element : nullptr;
-            inputs.text_clip_element = tree.valid(state.text_clip) ? tree[state.text_clip].element : nullptr;
-            inputs.text_clip_version = inputs.text_clip_element ? tree[state.text_clip].style->version() : 0;
-            inputs.text_clip_area = state.text_clip_area;
-            inputs.decorated_by = state.decorated_by;
-            if (reuse->replay(id, inputs)) return;
-        } else if (reuse->replay(id)) return;
-    }
-    struct Capture {
-        PaintReuse* reuse;
-        BoxId id;
-        Capture(PaintReuse* r, BoxId b) : reuse(r), id(b) { if (reuse) reuse->begin_box(id); }
-        ~Capture() { if (reuse) reuse->end_box(id); }
-    } capture(reuse, id);
-
-    // Nothing this box or anything under it can paint reaches the clip it is
-    // inside, so the whole subtree is skipped here rather than walked and
-    // thrown away a mesh at a time.
-    //
-    // This is what makes a long list cheap. The clip already rejected the
-    // meshes, but building them cost 2 microseconds a box -- so scrolling a
-    // 2,000-row list, 46,000 boxes to show twenty of them, took 100 ms a frame.
-    // The rectangle comes from compute_visual_overflow, which stops the union
-    // at a clipping box so a scroll never invalidates it. It is in the
-    // parent's coordinates, so under a transform it says nothing about the
-    // screen; the geometry clip deals with those.
-    if ((state.scissor || state.clip) && !state.transformed && b.subtree_known && (!b.ink.empty() || b.first_child == kNoBox)) {
-        const bool blank = b.ink.empty();   // at most letters squeezed to no width
-        const double cx0 = x + (blank ? 0 : b.ink.x0) - kGlyphLean;
-        const double cy0 = y + (blank ? 0 : b.ink.y0) - kGlyphLean;
-        const double cx1 = x + (blank ? b.width : b.ink.x1) + kGlyphLean;
-        const double cy1 = y + (blank ? b.height : b.ink.y1) + kGlyphLean;
-        // The scissor first, because a plain rectangular scroller is ONLY a
-        // scissor -- the ClipNode chain is pushed for rounded corners, so a
-        // test that looked at the clip alone never fired for the ordinary
-        // case, which is the one that matters.
-        if (state.scissor) {
-            const Recti& r = *state.scissor;
-            // An empty one, where a scroller is out of the view of another,
-            // shows nothing at all.
-            if ((r.width <= 0 || r.height <= 0 || cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
-                !subtree_has_overflow_escape(tree, id)) return;
-        }
-        for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
-            if (!n->intersects_box(cx0, cy0, cx1, cy1) && !subtree_has_overflow_escape(tree, id)) return;
-        }
-    }
-
-    // Line boxes carry their container's style for inline layout's sake and
-    // anonymous boxes are not elements: neither has a background or border of
-    // its own to paint. Painting a line box with its <th>'s background drew a
-    // bar behind every header's text.
-    const bool decorated = b.kind != BoxKind::Line && b.kind != BoxKind::AnonymousBlock &&
-                           b.kind != BoxKind::AnonymousInline && b.kind != BoxKind::Text;
-    const auto containing_blocks = containing_block_kinds(b);
-    if (containing_blocks.absolute) state.absolute_cb = id;
-    if (containing_blocks.fixed) state.fixed_cb = id;
-    const double own_opacity = decorated && b.style ? resolve_opacity(b.style) : 1.0;
-    // Group opacity cannot be undone by a descendant. Keep layout and hit
-    // testing intact, but do not rasterize gradients, glyphs or shadows whose
-    // final alpha is zero. Capture an empty subtree so a later opacity change
-    // invalidates/repaints it through the normal retained-paint path.
-    if (own_opacity <= 0) return;
-    // `mix-blend-mode`: told to the backend once per box, and again when the
-    // box's subtree is done, so a sibling painted after it is back to the
-    // parent's mode.
-    const BlendMode inherited_blend = state.blend;
-    if (decorated && b.style) {
-        const BlendMode own = blend_mode_of(get(b.style, WEVA_PROP("mix-blend-mode")));
-        if (own != BlendMode::Normal) state.blend = own;
-    }
-    // A group's surface starts out empty, so a draw in it has nothing of the
-    // page to mix with. Where a mode is in effect each draw fades by itself.
-    const bool isolated = own_opacity < 1.0 && state.blend == BlendMode::Normal && !paints_apart(tree, b, ctx);
-    if (!isolated) state.opacity *= own_opacity;
-    struct OpacityGroupScope {
-        RenderInterface* backend;
-        ~OpacityGroupScope() { if (backend) backend->end_opacity_group(); }
-    } opacity_group{isolated ? paint.backend : nullptr};
-    if (opacity_group.backend) opacity_group.backend->begin_opacity_group(static_cast<float>(own_opacity));
-    struct RestoreBlend {
-        RenderInterface* backend;
-        BlendMode before;
-        ~RestoreBlend() { if (backend) backend->set_blend_mode(before); }
-    } restore_blend{paint.backend, inherited_blend};
-    if (paint.backend) paint.backend->set_blend_mode(state.blend);
-    // `visibility: hidden` paints nothing of the box itself; its children
-    // inherit the value and paint nothing either unless they override it.
-    static const int kVisibility = CssPropertyRegistry::instance().id_of("visibility");
-    const bool hidden = layers || part == BoxPart::Content || part == BoxPart::Scrollbars ||
-                        (b.style && b.style->get(kVisibility) == "hidden");
-
-    const BoxId parent = b.parent;
-    const ComputedStyle* ps = parent == kNoBox ? nullptr : tree[parent].style;
-    const double fs = b.style ? font_size_px(b.style, ps, ctx) : ctx.root_font_size_px;
-    Rect border_box(x, y, b.width, b.height);
-    if (b.display == DisplayKind::Table || b.display == DisplayKind::InlineTable) {
-        double top_captions = 0, bottom_captions = 0;
-        for (BoxId child : tree.children(id)) {
-            const Box& caption = tree[child];
-            if (caption.display != DisplayKind::TableCaption) continue;
-            const double extent = caption.margin_top + caption.height + caption.margin_bottom;
-            if (get(caption.style, WEVA_PROP("caption-side")) == "bottom") bottom_captions += extent;
-            else top_captions += extent;
-        }
-        // Layout retains the wrapper (including captions) for flow and input.
-        // The table's own background and border decorate only its grid frame.
-        border_box.y += top_captions;
-        border_box.height = std::max(0.0, border_box.height - top_captions - bottom_captions);
-    }
-    const BorderRadii radii =
-        decorated && b.style ? resolve_border_radii(b.style, border_box.width, border_box.height, ctx, fs)
-                             : BorderRadii::zero();
-
-    // A transform applies to the box and everything in it, about its origin
-    // in the box, in the frame its ancestors' transforms already set.
-    if (decorated && b.style && b.width > 0 && b.height > 0) {
-        Transform2D local;
-        if (parse_transform(b.style, ctx, fs, b.width, b.height, &local)) {
-            const Transform2D about_box =
-                Transform2D::translate(static_cast<float>(-x), static_cast<float>(-y))
-                    .multiply(local)
-                    .multiply(Transform2D::translate(static_cast<float>(x), static_cast<float>(y)));
-            state.xform = state.transformed ? about_box.multiply(state.xform) : about_box;
-            state.transformed = true;
-        }
-    }
-    const Transform2D* xf = state.transformed ? &state.xform : nullptr;
-
-    // `clip-path` clips the box's own paint and everything below it.
-    if (decorated && b.style) {
-        std::vector<ClipPoint> poly;
-        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) {
-            if (poly.size() < 3) return;
-            push_clip(&state, std::move(poly));
-        }
-    }
-
+    const Transform2D* const xf = state.transformed ? &state.xform : nullptr;
     // `filter`'s colour functions apply to the box and its subtree, composed
     // under any filter already in force; drop-shadow()s paint as outer
     // shadows of the border box.
@@ -4337,6 +4192,220 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                         caret_color, &bar, false);
         draw_mesh(std::move(bar), paint.backend, {}, state.opacity, xf, state.clip.get(), state.filter.get());
     }
+    return blurred;
+}
+
+// Clips what comes after to the padding box of a box that asks for it.
+WEVA_OUT_OF_LINE void clip_children_of(const Box& b, BoxId id, double x, double y, const BorderRadii& radii,
+                                       const PaintContext& paint, PaintState& state) {
+    const Transform2D* const xf = state.transformed ? &state.xform : nullptr;
+    const double px0 = x + b.border_left, py0 = y + b.border_top;
+    const double px1 = x + b.width - b.border_right, py1 = y + b.height - b.border_bottom;
+    double cx0 = px0, cy0 = py0, cx1 = px1, cy1 = py1;
+    if (xf) {
+        // The scissor follows the transform as the bounding box of the
+        // transformed padding box: exact for translation and scale. A
+        // box turned or skewed off the axes is cut geometrically below.
+        const double xs[4] = {px0, px1, px1, px0}, ys[4] = {py0, py0, py1, py1};
+        cx0 = cy0 = 1e300;
+        cx1 = cy1 = -1e300;
+        for (int k = 0; k < 4; ++k) {
+            double tx = 0, ty = 0;
+            xf->apply(xs[k], ys[k], &tx, &ty);
+            cx0 = std::min(cx0, tx); cy0 = std::min(cy0, ty);
+            cx1 = std::max(cx1, tx); cy1 = std::max(cy1, ty);
+        }
+    }
+    Recti r{static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
+            std::max(0, static_cast<int>(std::ceil(cx1)) - static_cast<int>(std::floor(cx0))),
+            std::max(0, static_cast<int>(std::ceil(cy1)) - static_cast<int>(std::floor(cy0)))};
+    state.overflow = std::make_shared<OverflowClip>(OverflowClip{id, r, b.scroll_x, b.scroll_y, state.overflow, b.element});
+    if (state.scissor) r = intersect(*state.scissor, r);
+    state.scissor = r;
+    paint.backend->set_scissor(&r);
+    // A rounded scroller clips to its rounded padding box (§11.1.1 with
+    // Backgrounds §5.3): the corners are cut geometrically, since the
+    // scissor is only the bounding rectangle.
+    const bool slanted = xf && std::fabs(xf->a) + std::fabs(xf->d) > 1e-5 &&
+                         std::fabs(xf->b) + std::fabs(xf->c) > 1e-5;
+    const BorderRadii inner =
+        inset_radii(clamp_radii_to_rect(radii, b.width, b.height), b.border_top, b.border_right, b.border_bottom, b.border_left);
+    if (slanted || !inner.top_left.is_zero() || !inner.top_right.is_zero() ||
+        !inner.bottom_right.is_zero() || !inner.bottom_left.is_zero()) {
+        push_clip(&state, rounded_rect_outline(Rect(px0, py0, px1 - px0, py1 - py0), inner), id, b.element);
+    }
+}
+
+void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double origin_x,
+                     double origin_y, const PaintContext& paint, TextureHandle atlas_texture,
+                     BoxId canvas_owner, PaintState state, BoxPart part = BoxPart::Whole,
+                     bool apart = false, PaintLayers* layers = nullptr) {
+    const Box& b = tree[id];
+    struct RestoreScissor {
+        RenderInterface* backend;
+        std::optional<Recti> before;
+        bool changed = false;
+        ~RestoreScissor() { if (changed && backend) backend->set_scissor(before ? &*before : nullptr); }
+    } restore_scissor{paint.backend, state.scissor};
+    if (state.overflow && (b.position == PositionType::Absolute || b.position == PositionType::Fixed)) {
+        const BoxId cb = (b.position == PositionType::Absolute
+            ? resolve_absolute_containing_block(tree, id, ctx) : resolve_fixed_containing_block(tree, id, ctx)).box;
+        double scroll_x = 0, scroll_y = 0;
+        auto overflow = applicable_overflow(tree, cb, state.overflow, &scroll_x, &scroll_y);
+        if (overflow != state.overflow) {
+            origin_x += scroll_x; origin_y += scroll_y;
+            state.overflow = std::move(overflow);
+            state.scissor.reset();
+            for (auto node = state.overflow; node; node = node->parent)
+                state.scissor = state.scissor ? intersect(*state.scissor, node->rect) : node->rect;
+            state.clip = applicable_clip_polygons(tree, cb, state.clip);
+            restore_scissor.changed = true;
+            if (paint.backend) paint.backend->set_scissor(state.scissor ? &*state.scissor : nullptr);
+        }
+    }
+    const bool lifted_below = b.has_layers || b.negative_below;
+    // A sticky box is drawn where the sticky pass pinned it; its natural
+    // position stays in the tree.
+    const double x = origin_x + b.x + b.sticky_offset_x;
+    const double y = origin_y + b.y + b.sticky_offset_y;
+    // What a box draws is one run of the draw list only while its layers are
+    // drawn with it.
+    PaintReuse* const reuse = part == BoxPart::Whole && !layers && !(apart && lifted_below) ? paint.reuse : nullptr;
+    if (reuse) {
+        if (reuse->tracks_inputs(id) ? replay_tracked(tree, id, x, y, canvas_owner, state, reuse) : reuse->replay(id)) return;
+    }
+    struct Capture {
+        PaintReuse* reuse;
+        BoxId id;
+        Capture(PaintReuse* r, BoxId b) : reuse(r), id(b) { if (reuse) reuse->begin_box(id); }
+        ~Capture() { if (reuse) reuse->end_box(id); }
+    } capture(reuse, id);
+
+    // Nothing this box or anything under it can paint reaches the clip it is
+    // inside, so the whole subtree is skipped here rather than walked and
+    // thrown away a mesh at a time.
+    //
+    // This is what makes a long list cheap. The clip already rejected the
+    // meshes, but building them cost 2 microseconds a box -- so scrolling a
+    // 2,000-row list, 46,000 boxes to show twenty of them, took 100 ms a frame.
+    // The rectangle comes from compute_visual_overflow, which stops the union
+    // at a clipping box so a scroll never invalidates it. It is in the
+    // parent's coordinates, so under a transform it says nothing about the
+    // screen; the geometry clip deals with those.
+    if ((state.scissor || state.clip) && !state.transformed && b.subtree_known && (!b.ink.empty() || b.first_child == kNoBox)) {
+        const bool blank = b.ink.empty();   // at most letters squeezed to no width
+        const double cx0 = x + (blank ? 0 : b.ink.x0) - kGlyphLean;
+        const double cy0 = y + (blank ? 0 : b.ink.y0) - kGlyphLean;
+        const double cx1 = x + (blank ? b.width : b.ink.x1) + kGlyphLean;
+        const double cy1 = y + (blank ? b.height : b.ink.y1) + kGlyphLean;
+        // The scissor first, because a plain rectangular scroller is ONLY a
+        // scissor -- the ClipNode chain is pushed for rounded corners, so a
+        // test that looked at the clip alone never fired for the ordinary
+        // case, which is the one that matters.
+        if (state.scissor) {
+            const Recti& r = *state.scissor;
+            // An empty one, where a scroller is out of the view of another,
+            // shows nothing at all.
+            if ((r.width <= 0 || r.height <= 0 || cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
+                !subtree_has_overflow_escape(tree, id)) return;
+        }
+        for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
+            if (!n->intersects_box(cx0, cy0, cx1, cy1) && !subtree_has_overflow_escape(tree, id)) return;
+        }
+    }
+
+    // Line boxes carry their container's style for inline layout's sake and
+    // anonymous boxes are not elements: neither has a background or border of
+    // its own to paint. Painting a line box with its <th>'s background drew a
+    // bar behind every header's text.
+    const bool decorated = b.kind != BoxKind::Line && b.kind != BoxKind::AnonymousBlock &&
+                           b.kind != BoxKind::AnonymousInline && b.kind != BoxKind::Text;
+    const auto containing_blocks = containing_block_kinds(b);
+    if (containing_blocks.absolute) state.absolute_cb = id;
+    if (containing_blocks.fixed) state.fixed_cb = id;
+    const double own_opacity = decorated && b.style ? resolve_opacity(b.style) : 1.0;
+    // Group opacity cannot be undone by a descendant. Keep layout and hit
+    // testing intact, but do not rasterize gradients, glyphs or shadows whose
+    // final alpha is zero. Capture an empty subtree so a later opacity change
+    // invalidates/repaints it through the normal retained-paint path.
+    if (own_opacity <= 0) return;
+    // `mix-blend-mode`: told to the backend once per box, and again when the
+    // box's subtree is done, so a sibling painted after it is back to the
+    // parent's mode.
+    const BlendMode inherited_blend = state.blend;
+    if (decorated && b.style) {
+        const BlendMode own = blend_mode_of(get(b.style, WEVA_PROP("mix-blend-mode")));
+        if (own != BlendMode::Normal) state.blend = own;
+    }
+    // A group's surface starts out empty, so a draw in it has nothing of the
+    // page to mix with. Where a mode is in effect each draw fades by itself.
+    const bool isolated = own_opacity < 1.0 && state.blend == BlendMode::Normal && !paints_apart(tree, b, ctx);
+    if (!isolated) state.opacity *= own_opacity;
+    struct OpacityGroupScope {
+        RenderInterface* backend;
+        ~OpacityGroupScope() { if (backend) backend->end_opacity_group(); }
+    } opacity_group{isolated ? paint.backend : nullptr};
+    if (opacity_group.backend) opacity_group.backend->begin_opacity_group(static_cast<float>(own_opacity));
+    struct RestoreBlend {
+        RenderInterface* backend;
+        BlendMode before;
+        ~RestoreBlend() { if (backend) backend->set_blend_mode(before); }
+    } restore_blend{paint.backend, inherited_blend};
+    if (paint.backend) paint.backend->set_blend_mode(state.blend);
+    // `visibility: hidden` paints nothing of the box itself; its children
+    // inherit the value and paint nothing either unless they override it.
+    static const int kVisibility = CssPropertyRegistry::instance().id_of("visibility");
+    const bool hidden = layers || part == BoxPart::Content || part == BoxPart::Scrollbars ||
+                        (b.style && b.style->get(kVisibility) == "hidden");
+
+    const BoxId parent = b.parent;
+    const ComputedStyle* ps = parent == kNoBox ? nullptr : tree[parent].style;
+    const double fs = b.style ? font_size_px(b.style, ps, ctx) : ctx.root_font_size_px;
+    Rect border_box(x, y, b.width, b.height);
+    if (b.display == DisplayKind::Table || b.display == DisplayKind::InlineTable) {
+        double top_captions = 0, bottom_captions = 0;
+        for (BoxId child : tree.children(id)) {
+            const Box& caption = tree[child];
+            if (caption.display != DisplayKind::TableCaption) continue;
+            const double extent = caption.margin_top + caption.height + caption.margin_bottom;
+            if (get(caption.style, WEVA_PROP("caption-side")) == "bottom") bottom_captions += extent;
+            else top_captions += extent;
+        }
+        // Layout retains the wrapper (including captions) for flow and input.
+        // The table's own background and border decorate only its grid frame.
+        border_box.y += top_captions;
+        border_box.height = std::max(0.0, border_box.height - top_captions - bottom_captions);
+    }
+    const BorderRadii radii =
+        decorated && b.style ? resolve_border_radii(b.style, border_box.width, border_box.height, ctx, fs)
+                             : BorderRadii::zero();
+
+    // A transform applies to the box and everything in it, about its origin
+    // in the box, in the frame its ancestors' transforms already set.
+    if (decorated && b.style && b.width > 0 && b.height > 0) {
+        Transform2D local;
+        if (parse_transform(b.style, ctx, fs, b.width, b.height, &local)) {
+            const Transform2D about_box =
+                Transform2D::translate(static_cast<float>(-x), static_cast<float>(-y))
+                    .multiply(local)
+                    .multiply(Transform2D::translate(static_cast<float>(x), static_cast<float>(y)));
+            state.xform = state.transformed ? about_box.multiply(state.xform) : about_box;
+            state.transformed = true;
+        }
+    }
+    const Transform2D* xf = state.transformed ? &state.xform : nullptr;
+
+    // `clip-path` clips the box's own paint and everything below it.
+    if (decorated && b.style) {
+        std::vector<ClipPoint> poly;
+        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) {
+            if (poly.size() < 3) return;
+            push_clip(&state, std::move(poly));
+        }
+    }
+
+    const bool blurred = paint_own_box(tree, id, ctx, origin_x, origin_y, x, y, fs, border_box, radii, paint, atlas_texture,
+                                       canvas_owner, decorated, hidden, isolated, state);
 
     // `overflow` other than visible clips the children to the padding box
     // (§11.1.1) — a rectangle for now: the corners of a rounded scroller are
@@ -4346,43 +4415,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     std::optional<PaintState> table_border_state;
     if (table_segments) table_border_state = state;
     const std::optional<Recti> outer_scissor = state.scissor;
-    if (decorated && b.style && clips_children(b.style)) {
-        const double px0 = x + b.border_left, py0 = y + b.border_top;
-        const double px1 = x + b.width - b.border_right, py1 = y + b.height - b.border_bottom;
-        double cx0 = px0, cy0 = py0, cx1 = px1, cy1 = py1;
-        if (xf) {
-            // The scissor follows the transform as the bounding box of the
-            // transformed padding box: exact for translation and scale. A
-            // box turned or skewed off the axes is cut geometrically below.
-            const double xs[4] = {px0, px1, px1, px0}, ys[4] = {py0, py0, py1, py1};
-            cx0 = cy0 = 1e300;
-            cx1 = cy1 = -1e300;
-            for (int k = 0; k < 4; ++k) {
-                double tx = 0, ty = 0;
-                xf->apply(xs[k], ys[k], &tx, &ty);
-                cx0 = std::min(cx0, tx); cy0 = std::min(cy0, ty);
-                cx1 = std::max(cx1, tx); cy1 = std::max(cy1, ty);
-            }
-        }
-        Recti r{static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
-                std::max(0, static_cast<int>(std::ceil(cx1)) - static_cast<int>(std::floor(cx0))),
-                std::max(0, static_cast<int>(std::ceil(cy1)) - static_cast<int>(std::floor(cy0)))};
-        state.overflow = std::make_shared<OverflowClip>(OverflowClip{id, r, b.scroll_x, b.scroll_y, state.overflow, b.element});
-        if (state.scissor) r = intersect(*state.scissor, r);
-        state.scissor = r;
-        paint.backend->set_scissor(&r);
-        // A rounded scroller clips to its rounded padding box (§11.1.1 with
-        // Backgrounds §5.3): the corners are cut geometrically, since the
-        // scissor is only the bounding rectangle.
-        const bool slanted = xf && std::fabs(xf->a) + std::fabs(xf->d) > 1e-5 &&
-                             std::fabs(xf->b) + std::fabs(xf->c) > 1e-5;
-        const BorderRadii inner =
-            inset_radii(clamp_radii_to_rect(radii, b.width, b.height), b.border_top, b.border_right, b.border_bottom, b.border_left);
-        if (slanted || !inner.top_left.is_zero() || !inner.top_right.is_zero() ||
-            !inner.bottom_right.is_zero() || !inner.bottom_left.is_zero()) {
-            push_clip(&state, rounded_rect_outline(Rect(px0, py0, px1 - px0, py1 - py0), inner), id, b.element);
-        }
-    }
+    if (decorated && b.style && clips_children(b.style)) clip_children_of(b, id, x, y, radii, paint, state);
 
     // CSS 2.1 Appendix E: layers with a negative z-index, then the flow in tree
     // order, then the other layers by z-index and tree order. Mostly each
@@ -4403,7 +4436,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         std::vector<PaintLayer>& items = into.items;
         const PaintState* kept = nullptr;
         const auto lift = [&](BoxId c, const StackingLayer& at, BoxPart what) {
-            if (!kept) kept = sorts ? &state : &into.states.emplace_back(state);
+            if (!kept) kept = sorts ? &state : &into.states.emplace_front(state);
             items.push_back(PaintLayer{{at, 2 * items.size()}, what, c, child_x, child_y, kept});
         };
         for (const BoxId c : ChildPaintOrder(tree, id, ChildPaintOrder::Flow)) {

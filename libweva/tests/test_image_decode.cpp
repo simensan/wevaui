@@ -1768,7 +1768,7 @@ void test_async_images() {
         if (elsewhere) CHECK(shared.get(url) == nullptr);
         ImageStore::Arrivals arrivals;
         while (shared.pending()) shared.poll(&arrivals);
-        CHECK(arrivals.urls == std::set<std::string>{url} && arrivals.wanted_elsewhere == elsewhere);
+        CHECK(arrivals.urls == std::vector<std::string>{url} && arrivals.wanted_elsewhere == elsewhere);
     }
 }
 

@@ -64,7 +64,7 @@ public:
     // deferred <img> (a background, a marker, a plain <img>) asked for one
     // while it was loading.
     struct Arrivals {
-        std::set<std::string> urls;
+        std::vector<std::string> urls;   // at most one batch: a list, which is free while empty
         bool wanted_elsewhere = false;
     };
     // Publish finished images on the document thread. True requires layout

@@ -4242,7 +4242,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         // Only the elements that waited have anything new to show.
         images_changed = false;
         for (const auto& [e, style] : doc->styles.by_element)
-            if (e->tag_name() == "img" && arrivals.urls.count(doc->images.resolve(e->get_attribute("src"))))
+            if (e->tag_name() == "img" && std::find(arrivals.urls.begin(), arrivals.urls.end(),
+                                                    doc->images.resolve(e->get_attribute("src"))) != arrivals.urls.end())
                 doc->styles.pending_content_inputs.push_back(e);
     }
     const auto lap = [&](const char* what) {
