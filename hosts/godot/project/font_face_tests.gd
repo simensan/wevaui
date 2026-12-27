@@ -120,6 +120,18 @@ func _ready() -> void:
 	native_bold.update_document()
 	_check(width(native_bold, "#a") == mono_width, "and a null font removes it")
 
+	# Editing a bold font resource redraws the page, also after another family
+	# was registered.
+	var edited := FontVariation.new()
+	edited.base_font = sans
+	native_bold.register_font_face("Camp Mono", edited, 700, false)
+	native_bold.register_font_family("Other", mono)
+	native_bold.update_document()
+	_check(width(native_bold, "#a") == sans_width, "the bold resource draws bold text")
+	edited.base_font = mono
+	native_bold.update_document()
+	_check(width(native_bold, "#a") == mono_width, "a change to the bold resource reaches the page")
+
 	# Replacing the stylesheet without the rule releases the family.
 	doc.css = SIZES + ' #a { font-family: "Camp Mono"; }'
 	doc.update_document()

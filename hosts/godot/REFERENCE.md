@@ -994,10 +994,10 @@ loads; the lines say where it may not be what was meant.
 
 A blended element's draws go on a child canvas item with a `CanvasItemMaterial`:
 `multiply` as MUL, `screen` / `lighten` / `color-dodge` as ADD (the closest
-Godot has), everything else as MIX, i.e. normal. Child items draw after the
-node's own commands, so a blended box overlaps its later siblings; the
-retained-batch prototype and the backdrop-filter layered path leave blending
-out.
+Godot has), everything else as MIX, i.e. normal. A page with a blended box, an
+opacity group or a backdrop filter puts all its draws on such items, in paint
+order, below the document's own child nodes. They use no z index, so nodes
+after the document draw over it as they do over a plain page.
 
 **Hot reload**
 

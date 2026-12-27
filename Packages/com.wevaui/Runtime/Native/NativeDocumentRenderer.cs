@@ -27,6 +27,7 @@ namespace Weva.Native
     internal sealed unsafe class NativeDocumentRenderer : IDisposable
     {
         private static readonly int IdViewport = Shader.PropertyToID("_WevaNativeViewport");
+        private static readonly int IdTarget = Shader.PropertyToID("_WevaNativeTarget");
         private static readonly int IdFlip = Shader.PropertyToID("_WevaNativeFlip");
         private static readonly int IdGamma = Shader.PropertyToID("_WevaNativeGamma");
         private static readonly int IdTex = Shader.PropertyToID("_WevaTex");
@@ -448,6 +449,9 @@ namespace Weva.Native
         {
             if (cmd == null) throw new ArgumentNullException(nameof(cmd));
             cmd.SetGlobalVector(IdViewport, Viewport(width, height));
+            // The pixels drawn into, which are not the document's under URP's
+            // render scale. A group and a backdrop copy have the same size.
+            cmd.SetGlobalVector(IdTarget, target.IsSet ? Viewport(target.Descriptor.width, target.Descriptor.height) : Viewport(width, height));
             cmd.SetGlobalInt(IdFlip, flip);
             cmd.SetGlobalInt(IdGamma, gamma ? 1 : 0);
             var groups = new Stack<(NativeRenderTarget parent, float opacity)>();

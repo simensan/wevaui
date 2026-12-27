@@ -226,8 +226,8 @@ namespace Weva.Native
                 case bool b: return b ? "true" : "false";
                 case float f: return f.ToString("R", CultureInfo.InvariantCulture);
                 case double d: return d.ToString("R", CultureInfo.InvariantCulture);
-                case IFormattable n: return n.ToString(null, CultureInfo.InvariantCulture);
-                default: return value.ToString();
+                case IFormattable n: return n.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty;
+                default: return value.ToString() ?? string.Empty;
             }
         }
 
@@ -353,21 +353,23 @@ namespace Weva.Native
                 if (found != null) *found = 0;
                 return 0;
             }
-            string text;
+            // No exception may leave: the caller is native code.
             try
             {
-                if (!self.TryResolve(self.PathOf(path), out text))
-                {
-                    if (found != null) *found = 0;
-                    return 0;
-                }
+                bool resolved = self.TryResolve(self.PathOf(path), out string text);
+                nuint length = resolved ? Encode(text, buffer, capacity) : 0;
+                if (found != null) *found = resolved ? 1 : 0;
+                return length;
             }
             catch (Exception)
             {
                 if (found != null) *found = 0;
                 return 0;
             }
-            if (found != null) *found = 1;
+        }
+
+        private static nuint Encode(string text, byte* buffer, nuint capacity)
+        {
             int length = Encoding.UTF8.GetByteCount(text);
             if (buffer != null && capacity > 0)
             {

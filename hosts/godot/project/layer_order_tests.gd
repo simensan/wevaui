@@ -12,6 +12,10 @@ extends Node
 # material, and it was a CHILD of the node's item. Godot draws a parent's
 # commands before its children, so a normal element painted after the blended
 # one appeared beneath it. Needs a real renderer; skipped headless.
+#
+# Paint order around the page: its layers were ordered by z index, which Godot
+# sorts across the whole canvas, so a page with an opacity group, a blend mode
+# or a backdrop filter covered the nodes that come after it.
 
 var checks := 0
 var failures := 0
@@ -83,11 +87,73 @@ func _blend_layer_order() -> void:
 	check(blended.b > 0.9 and blended.r < 0.1, "the blended element still multiplies over white: %s" % str(blended))
 	view.queue_free()
 
+func _pixel(at: Vector2i) -> Color:
+	for i in 4:
+		await RenderingServer.frame_post_draw
+	return viewport.get_texture().get_image().get_pixelv(at)
+
+func _is_green(color: Color) -> bool:
+	return color.g > 0.9 and color.r < 0.1 and color.b < 0.1
+
+func _later_nodes_cover_a_layered_page() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	for effect in ["opacity:.5", "mix-blend-mode:multiply", "backdrop-filter:invert(1)"]:
+		var view := WevaDocument.new()
+		view.document_size = Vector2(200, 100)
+		view.css = "html,body{margin:0;background:rgb(255,255,255)} div{position:absolute;left:0;top:0;width:200px;height:100px;background:rgb(255,0,0)}"
+		view.html = '<div style="%s"></div><div style="left:150px"></div>' % effect
+		# A child of the document, then a sibling and a second document after it.
+		var child := ColorRect.new()
+		child.color = Color(0, 1, 0)
+		child.size = Vector2(40, 100)
+		view.add_child(child)
+		viewport.add_child(view)
+		var sibling := ColorRect.new()
+		sibling.color = Color(0, 1, 0)
+		sibling.position = Vector2(50, 0)
+		sibling.size = Vector2(40, 100)
+		viewport.add_child(sibling)
+		var second := WevaDocument.new()
+		second.position = Vector2(100, 0)
+		second.document_size = Vector2(40, 100)
+		second.css = "html,body{margin:0;height:100%;background:rgb(0,255,0)}"
+		second.html = "<body></body>"
+		viewport.add_child(second)
+		var color := await _pixel(Vector2i(20, 50))
+		check(_is_green(color), "%s: the document's own child node is on top: %s" % [effect, str(color)])
+		color = await _pixel(Vector2i(70, 50))
+		check(_is_green(color), "%s: a later sibling is on top: %s" % [effect, str(color)])
+		color = await _pixel(Vector2i(120, 50))
+		check(_is_green(color), "%s: a later document is on top: %s" % [effect, str(color)])
+		color = await _pixel(Vector2i(170, 50))
+		check(color.r > 0.9 and color.g < 0.1, "%s: the page itself is drawn: %s" % [effect, str(color)])
+		for node in [view, sibling, second]:
+			node.queue_free()
+		await get_tree().process_frame
+
+# A blended box and the plain one after it take a layer each, so these pass 4096: the highest z index
+# Godot accepts, past which a layer used to land beneath the page.
+func _many_layers_keep_their_order() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var view := WevaDocument.new()
+	view.document_size = Vector2(200, 100)
+	view.css = "html,body{margin:0;background:rgb(255,255,255)} div,b,p{position:absolute;margin:0;left:0;top:0;width:200px;height:100px} div{background:rgb(255,0,0);mix-blend-mode:multiply} b{background:rgb(255,0,0)} p{background:rgb(0,255,0)}"
+	view.html = "<div></div><b></b>".repeat(2100) + "<p></p>"
+	viewport.add_child(view)
+	var color := await _pixel(Vector2i(100, 50))
+	check(_is_green(color), "the last of 4200 layers is on top: %s" % str(color))
+	view.queue_free()
+	await get_tree().process_frame
+
 func _ready() -> void:
 	viewport = SubViewport.new()
 	viewport.size = Vector2i(320, 120)
 	add_child(viewport)
 	await _reload_during_delivery()
 	await _blend_layer_order()
+	await _later_nodes_cover_a_layered_page()
+	await _many_layers_keep_their_order()
 	print("godot layer order: %d checks, %d failures" % [checks, failures])
 	get_tree().quit(1 if failures else 0)

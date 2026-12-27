@@ -580,16 +580,24 @@ bool WevaDocument::register_font_family(const String& family, const Ref<Font>& f
         family_fonts_.erase(it);
     }
     if (font.is_valid()) family_fonts_[key] = font;
-    if (family_font_changed_.is_null())
-        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
-    for (const auto& entry : family_fonts_)
-        if (!entry.second->is_connected("changed", family_font_changed_))
-            entry.second->connect("changed", family_font_changed_);
+    connect_family_fonts();
     font_resource_changed();
     return true;
 }
 
 void WevaDocument::family_font_resource_changed() { font_resource_changed(); }
+
+void WevaDocument::connect_family_fonts() {
+    if (family_font_changed_.is_null())
+        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
+    for (const auto& entry : family_fonts_)
+        if (!entry.second->is_connected("changed", family_font_changed_))
+            entry.second->connect("changed", family_font_changed_);
+    for (const auto& family : family_variants_)
+        for (const auto& variant : family.second)
+            if (!variant.second->is_connected("changed", family_font_changed_))
+                variant.second->connect("changed", family_font_changed_);
+}
 
 void WevaDocument::disconnect_family_fonts() {
     for (const auto& entry : family_fonts_)
@@ -621,15 +629,7 @@ bool WevaDocument::register_font_face(const String& family, const Ref<Font>& fon
     }
     if (font.is_valid()) variants[slot] = font;
     if (variants.empty()) family_variants_.erase(key);
-    if (family_font_changed_.is_null())
-        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
-    for (const auto& entry : family_fonts_)
-        if (!entry.second->is_connected("changed", family_font_changed_))
-            entry.second->connect("changed", family_font_changed_);
-    for (const auto& entry : family_variants_)
-        for (const auto& variant : entry.second)
-            if (!variant.second->is_connected("changed", family_font_changed_))
-                variant.second->connect("changed", family_font_changed_);
+    connect_family_fonts();
     font_resource_changed();
     return true;
 }
@@ -820,13 +820,15 @@ RID WevaDocument::acquire_item(const RID& parent) {
         rs->canvas_item_clear(item);
         rs->canvas_item_set_material(item, RID());
         rs->canvas_item_set_copy_to_backbuffer(item, false, Rect2());
-        rs->canvas_item_set_z_index(item, 0);
     } else {
         item = rs->canvas_item_create();
         layer_items_.push_back(item);
     }
     rs->canvas_item_set_parent(item, parent);
-    rs->canvas_item_set_draw_index(item, static_cast<int32_t>(items_used_));
+    // Draw index, never z: Godot sorts z across the whole canvas, which put a
+    // layered page above the nodes after it. The negative range keeps the
+    // layers below the document's own child nodes, as the retained path does.
+    rs->canvas_item_set_draw_index(item, -2147483647 + static_cast<int32_t>(items_used_));
     ++items_used_;
     return item;
 }
@@ -3130,10 +3132,8 @@ bool WevaDocument::toggle_element_class(const godot::String& selector, const god
                                         bool on) {
     const uint32_t e = resolve(selector, false);
     if (e == WEVA_ELEMENT_NONE || name.is_empty()) return false;
-    char buffer[512];
-    const size_t n = weva_element_attribute(doc_, e, "class", buffer, sizeof(buffer));
-    if (n >= sizeof(buffer)) return false;
-    PackedStringArray tokens = String(buffer).split(" ", false);
+    // Markup may write the list over several lines.
+    const PackedStringArray tokens = attribute_of(e, "class").replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ", false);
     PackedStringArray kept;
     bool present = false;
     for (int i = 0; i < tokens.size(); ++i) {
@@ -3802,20 +3802,15 @@ void WevaDocument::draw_layered(const weva_draw* draws, size_t count, const uint
     RenderingServer* rs = RenderingServer::get_singleton();
 
     // One item per run of ordinary geometry, and one per backdrop filter,
-    // blended run or SDF rounded rect, in z order. The node's own item draws
+    // blended run or SDF rounded rect, in paint order. The node's own item draws
     // nothing: children render after their parent's commands, so anything
     // left on it would land under everything. A blended run or rounded rect
     // on a child of the node's item painted over whatever came after it.
-    struct ActiveGroup { size_t surface; float opacity; int32_t z = 0; bool filter = false; };
+    struct ActiveGroup { size_t surface; float opacity; bool filter = false; };
     std::vector<ActiveGroup> groups;
-    int32_t root_z = 0;
     const auto parent_viewport = [&]() { return groups.empty() ? get_viewport()->get_viewport_rid() : opacity_surfaces_[groups.back().surface].viewport; };
     const auto new_layer = [&]() {
-        const RID parent = groups.empty() ? get_canvas_item() : opacity_surfaces_[groups.back().surface].root;
-        int32_t& z = groups.empty() ? root_z : groups.back().z;
-        const RID item = acquire_item(parent);
-        rs->canvas_item_set_z_index(item, z++);
-        return item;
+        return acquire_item(groups.empty() ? get_canvas_item() : opacity_surfaces_[groups.back().surface].root);
     };
 
     RID current = new_layer();

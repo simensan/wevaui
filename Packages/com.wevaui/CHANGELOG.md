@@ -8,12 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Input: wheel notches that arrive in one frame add up; a press and release in
+  one frame is a click; a button pressed in one document is not pressed again
+  in another it is dragged over; a held key stops repeating when the document
+  loses the keyboard; only the document last focused or pressed gets keys, and
+  the others lose their focus; a finger moves a slider.
+- Opacity groups and backdrop filters are drawn right at any URP render scale,
+  and a camera that covers part of the screen keeps the page inside it.
+- Safe-area insets survive disabling the component and follow a rotation.
+- A bound object whose `ToString()` returns null shows as empty text instead of
+  throwing through the native plugin.
+- A page reloaded without its bold or italic `@font-face` rule stops using that
+  file, and families that share a regular file keep their own bold.
+- Loading the editor no longer edits the project's graphics settings, and a
+  build no longer loads prefabs without a document.
 - IL2CPP document creation no longer fails when registering font shaping or
   asset callbacks. Generated P/Invoke declarations use raw callback addresses
   behind typed managed wrappers. Windows IL2CPP development and high-stripping
   non-development test players pass the rendering/asset/binding suite.
 
 ### Added (2.0 API surface)
+- `WevaDocument.TargetCamera`: the one camera that draws the document.
 - `WevaDocument.PrepareRenderer()` prepares CPU paint, textures, meshes and
   materials during loading, including while hidden. It does not draw or prewarm
   shader execution. Requires a graphics device; subsequent changes may rebuild.
@@ -28,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   component enable/disable behavior are unchanged.
 
 ### Changed
+- A camera that renders to a texture no longer draws the documents, nor lays
+  them out at its size. Set `WevaDocument.TargetCamera` to the camera that
+  should, also when the game's own view goes through a render texture.
 - Unity uploads ordinary meshes through one interleaved vertex buffer instead
   of separate position/color/UV lists. Paired inventory synchronization median
   improved 12.1% in the scoped editor CPU benchmark; tail results are mixed.

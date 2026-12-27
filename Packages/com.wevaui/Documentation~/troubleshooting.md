@@ -27,7 +27,8 @@ Work down this list — it's ordered by how often each one is the cause:
    error; the plugin ships for Windows x64 (see the package README's status
    for other platforms).
 4. **The GameObject or component is disabled,** or there is no enabled camera
-   rendering with the URP renderer that owns the feature.
+   rendering with the URP renderer that owns the feature. A camera that
+   renders to a texture counts only as the document's `TargetCamera`.
 5. **A root element collapsed to zero height.** A top-level flex/grid container
    with no explicit height and no growing content can compute to height 0.
    Give the page root a height (`html, body { height: 100%; }` or a `100vh`

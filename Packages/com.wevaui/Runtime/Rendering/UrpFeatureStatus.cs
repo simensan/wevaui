@@ -43,7 +43,7 @@ namespace Weva.Rendering {
             "Fix (inspector): select the WevaDocument and click the warning's fix button.\n" +
             "Fix (scriptable — AI agents / CI): call Weva.EditorTools.Setup.UrpFeatureSetup.ApplyNonInteractive() from editor code, or run:\n" +
             "  Unity -batchmode -quit -projectPath <project> -executeMethod Weva.EditorTools.Setup.UrpFeatureSetup.ApplyNonInteractive\n" +
-            "All fixes also add the Weva shader to Always Included Shaders (required for player builds). " +
+            "All fixes also add the Weva shaders to Always Included Shaders. " +
             "Details: Packages/com.wevaui/Documentation~/troubleshooting.md (\"Nothing renders\").";
     }
 }

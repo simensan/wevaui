@@ -651,6 +651,7 @@ private:
     void sync_installed_families();
     godot::Callable family_font_changed_;
     void family_font_resource_changed();
+    void connect_family_fonts();
     void disconnect_family_fonts();
     bool theme_font_dirty_ = true;
     bool font_resource_dirty_ = false;

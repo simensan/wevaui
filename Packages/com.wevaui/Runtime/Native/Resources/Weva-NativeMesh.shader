@@ -16,7 +16,7 @@
 //   _WevaNativeGamma = 0: the target is a linear colour buffer (a camera
 //       pass); vertex colours pass through and texels are decoded, and the
 //       blend happens in linear space, which differs along blended edges.
-// _WevaNativeViewport: (width, height, 1/width, 1/height) of the target.
+// _WevaNativeViewport: (width, height, 1/width, 1/height) of the document.
 // _WevaNativeFlip: 0 to follow _ProjectionParams.x (a camera pass), else the
 // sign to apply to NDC y after the top-left mapping (an offscreen target).
 Shader "Hidden/Weva/NativeMesh" {

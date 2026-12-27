@@ -174,6 +174,30 @@ namespace Weva.Tests.EditorTests.Native
             finally { Object.DestroyImmediate(go); }
         }
 
+        [Test]
+        public void SwitchingAutoInputOffLetsGoOfAHeldKey()
+        {
+            var go = new GameObject("auto-input-off");
+            var host = go.AddComponent<WevaDocument>();
+            try
+            {
+                host.AutoInput = false;
+                host.InlineHtml = "<input id=f value=abcdef>";
+                host.Reload();
+                NativeDocument document = host.Document;
+                document.SetFocus(document.Query("#f"));
+                document.Key(weva_key.WEVA_KEY_END, true); document.Key(weva_key.WEVA_KEY_END, false);
+                host.Input.HasFocus = () => true;
+                host.TickInput();
+                Press(_keyboard.backspaceKey); host.TickInput();
+                go.SendMessage("Update");                           // the next frame, with AutoInput off
+                Release(_keyboard.backspaceKey);
+                document.Update(0, 2);
+                Assert.That(document.ElementValue(document.Query("#f")), Is.EqualTo("abcde"));
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void InputHandoffStillReleasesKeysFromThePreviousFrame(bool gamepad)
@@ -446,6 +470,271 @@ namespace Weva.Tests.EditorTests.Native
             Assert.That(scrolled, Is.EqualTo(100).Within(0.01), "one notch is Chrome's 100px, not 40");
             Set(_mouse.scroll, Vector2.zero);
             Tick();
+        }
+
+        private double ScrollTop(string selector)
+        {
+            _doc.Update(0);                                         // Boxes() reports the last published layout
+            uint element = _doc.Query(selector);
+            foreach (weva_box box in _doc.Boxes())
+                if (box.element == element && box.kind == (uint)weva_box_kind.WEVA_BOX_BLOCK) return box.scroll_y;
+            return -1;
+        }
+
+        private const string List = "<div id=list><div id=tall></div></div>";
+        private const string ListCss = "#list{height:100px;overflow:auto;width:200px} #tall{height:2000px}";
+
+        // The Input System adds up the wheel events of one update.
+        [TestCase(-2f, 200)]
+        [TestCase(-5f, 500)]
+        [TestCase(-0.25f, 25)]
+        public void WheelNotchesOfOneFrameAddUp(float notches, double expected)
+        {
+            Load(List, ListCss);
+            Set(_mouse.position, Middle("#list"));
+            Tick();
+            Set(_mouse.scroll, new Vector2(0, notches));
+            Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(expected).Within(0.01));
+        }
+
+#if WEVA_INPUTSYSTEM_SCROLL_RANGE
+        // A project can keep the platform's own wheel range, 120 a notch on Windows.
+        [TestCase(-120f, 100)]
+        [TestCase(-240f, 200)]
+        [TestCase(-12f, 10)]
+        public void WheelInThePlatformRangeScrollsTheSame(float delta, double expected)
+        {
+            Assume.That(Application.platform, Is.EqualTo(RuntimePlatform.WindowsEditor));
+            InputSystem.settings.scrollDeltaBehavior = InputSettings.ScrollDeltaBehavior.KeepPlatformSpecificInputRange;
+            Load(List, ListCss);
+            Set(_mouse.position, Middle("#list"));
+            Tick();
+            Set(_mouse.scroll, new Vector2(0, delta));
+            Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(expected).Within(0.01));
+        }
+#endif
+
+        [Test]
+        public void APressAndReleaseInOneFrameIsAClick()
+        {
+            Load("<button id=go on-click=Go>Go</button>");
+            Set(_mouse.position, Middle("#go"));
+            Tick();
+            Clicks();
+            Press(_mouse.leftButton, queueEventOnly: true);
+            Release(_mouse.leftButton);
+            Tick();
+            Assert.That(_feed.Consumed, Is.True, "the document took the press");
+            Assert.That(Clicks(), Is.EqualTo(1), "a mouse tapped within a frame");
+            InputSystem.Update(); Tick();
+            Assert.That(Clicks(), Is.EqualTo(0), "and only once");
+
+            // Held from an earlier frame, let go and pressed again.
+            Press(_mouse.leftButton); Tick();
+            Release(_mouse.leftButton, queueEventOnly: true);
+            Press(_mouse.leftButton);
+            Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "the first press ended in a click");
+            Release(_mouse.leftButton); Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "and so did the second");
+
+            Vector2 at = Middle("#go");
+            BeginTouch(1, at, queueEventOnly: true);
+            EndTouch(1, at);
+            Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "a finger tapped within a frame");
+        }
+
+        // A browser sends no mousedown to what the pointer is dragged onto.
+        [Test]
+        public void AButtonPressedElsewhereIsNotAPressHere()
+        {
+            Load("<button id=low on-click=Low>Low</button>", "#low{position:absolute;left:0;top:0;width:100px;height:50px}");
+            using (var upperDoc = new NativeDocument(W, H))
+            using (var upper = new NativeInputFeed(upperDoc) { HasFocus = () => true, Order = () => 1 })
+            {
+                upperDoc.LoadHtml("<input id=slider type=range min=0 max=100 value=0>");
+                upperDoc.SetCss("html,body{margin:0;pointer-events:none}#slider{pointer-events:auto;position:absolute;left:150px;top:0;width:100px;height:20px;margin:0}");
+                upperDoc.Update(0);
+                void Both() { Tick(); upper.Tick(W, H); }
+                Set(_mouse.position, Screen(200, 10)); Both();
+                Press(_mouse.leftButton); Both();
+                Set(_mouse.position, Middle("#low")); Both();
+                Assert.That(_doc.Query("#low:active"), Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "dragged over, not pressed");
+                Release(_mouse.leftButton); Both();
+                Assert.That(Clicks(), Is.EqualTo(0), "a drag from the upper document ends without a click on the lower one");
+                Press(_mouse.leftButton); Both();
+                Release(_mouse.leftButton); Both();
+                Assert.That(Clicks(), Is.EqualTo(1), "the next press is a click");
+            }
+
+            // A document that appears under a held button: no press either.
+            Press(_mouse.leftButton);
+            InputSystem.Update();
+            _feed.Dispose();
+            _feed = new NativeInputFeed(_doc) { HasFocus = () => true };
+            Tick();
+            Release(_mouse.leftButton); Tick();
+            Assert.That(Clicks(), Is.EqualTo(0), "the button went down before this document was there");
+        }
+
+        // What takes the keyboard away while a key is down: its release then
+        // never arrives, and the core would repeat the key without end.
+        [TestCase("accepts")]
+        [TestCase("focus")]
+        [TestCase("dispose")]
+        public void AHeldKeyStopsRepeatingWhenItsReleaseCannotArrive(string gate)
+        {
+            Load("<input id=f value=abcdefghij>");
+            _doc.SetFocus(_doc.Query("#f"));
+            _doc.Key(weva_key.WEVA_KEY_END, true); _doc.Key(weva_key.WEVA_KEY_END, false);
+            Tick();
+            Press(_keyboard.backspaceKey); Tick();
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"));
+            if (gate == "accepts") _feed.AcceptsKeyboard = false;
+            else if (gate == "focus") _feed.HasFocus = () => false;
+            else _feed.Dispose();
+            if (gate != "dispose") Tick();
+            Release(_keyboard.backspaceKey);
+            if (gate != "dispose") Tick();
+            _doc.Update(0, 2);
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"), "the key is up; nothing more is deleted");
+
+            // Given back, a held key repeats as before.
+            if (gate == "dispose") _feed = new NativeInputFeed(_doc);
+            _feed.AcceptsKeyboard = true;
+            _feed.HasFocus = () => true;
+            InputSystem.Update(); Tick();
+            _doc.Update(0, 2);
+            Assert.That(Value("#f"), Is.EqualTo("abcdefghi"));
+            Press(_keyboard.backspaceKey); Tick();
+            _doc.Update(0, 0.55);
+            Assert.That(Value("#f"), Is.EqualTo("abcdef"), "one for the edge, two for the repeat");
+            Release(_keyboard.backspaceKey); Tick();
+        }
+
+        // Two documents on one screen have one keyboard between them, as the
+        // frames of a page do: focus in one takes it from the other.
+        [Test]
+        public void OnlyTheDocumentThatWasFocusedLastTakesTheKeyboard()
+        {
+            Load("<input id=chat><button id=go>Go</button>", "#chat{position:absolute;left:0;top:0;width:100px;height:20px}");
+            using (var otherDoc = new NativeDocument(W, H))
+            using (var other = new NativeInputFeed(otherDoc) { HasFocus = () => true, Order = () => 1 })
+            {
+                otherDoc.LoadHtml("<input id=name><button id=ok>Ok</button><div id=panel></div>");
+                otherDoc.SetCss("html,body{margin:0;pointer-events:none}#name,#panel{pointer-events:auto;position:absolute;left:200px;top:0;width:100px;height:20px}#panel{top:100px}");
+                otherDoc.Update(0);
+                string Name() => otherDoc.ElementValue(otherDoc.Query("#name"));
+                void Both() { Tick(); other.Tick(W, H); }
+                void Click(Vector2 at) { Set(_mouse.position, at); Press(_mouse.leftButton); Both(); Release(_mouse.leftButton); Both(); }
+                void Type(char c) { InputSystem.QueueTextEvent(_keyboard, c); InputSystem.Update(); Both(); }
+
+                Click(Middle("#chat"));
+                Type('a');
+                Assert.That(Value("#chat"), Is.EqualTo("a"));
+                Assert.That(Name(), Is.Empty);
+
+                Click(Screen(250, 10));
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "the first field lost focus");
+                Type('b');
+                Assert.That(Value("#chat"), Is.EqualTo("a"), "only the second field takes the text");
+                Assert.That(Name(), Is.EqualTo("b"));
+                Press(_keyboard.backspaceKey); Both(); Release(_keyboard.backspaceKey); Both();
+                Assert.That(Value("#chat"), Is.EqualTo("a"), "and the keys");
+                Assert.That(Name(), Is.Empty);
+
+                // Focus set by the game moves the keyboard too.
+                _doc.SetFocus(_doc.Query("#chat"));
+                Type('c');
+                Assert.That(Value("#chat"), Is.EqualTo("ac"));
+                Assert.That(Name(), Is.Empty);
+                Assert.That(otherDoc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE));
+
+                // A press on a part of the other document that takes no focus.
+                Click(Screen(250, 110));
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "a press outside a focused field blurs it, across documents");
+
+                // With no field focused, Tab enters one document, not both.
+                Press(_keyboard.tabKey); Both(); Release(_keyboard.tabKey); Both();
+                bool first = _doc.Focus != WevaNative.WEVA_ELEMENT_NONE, second = otherDoc.Focus != WevaNative.WEVA_ELEMENT_NONE;
+                Assert.That(first ^ second, Is.True, "one focus on the screen");
+
+                // A document that gave the keyboard up does not hold it.
+                otherDoc.SetFocus(otherDoc.Query("#name")); Both();
+                other.AcceptsKeyboard = false;
+                Gamepad pad = InputSystem.AddDevice<Gamepad>();
+                Press(pad.dpad.down); Both(); Release(pad.dpad.down); Both();
+                Assert.That(_doc.Focus, Is.Not.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "the pad reaches the document that takes keys");
+            }
+        }
+
+        [Test]
+        public void ImeStaysOnWhenTheKeyboardMovesBetweenDocuments()
+        {
+            // Whichever feed is read first, the one that lost the field must
+            // not turn the IME off after the other has turned it on.
+            Load("<input id=f>");
+            using (var otherDoc = new NativeDocument(W, H))
+            using (var other = new NativeInputFeed(otherDoc) { HasFocus = () => true })
+            {
+                otherDoc.LoadHtml("<input id=g>");
+                otherDoc.Update(0);
+                void Compose(string text, char? commit)
+                {
+                    if (commit != null) InputSystem.QueueTextEvent(_keyboard, commit.Value);
+                    var e = IMECompositionEvent.Create(_keyboard.deviceId, text, InputState.currentTime);
+                    InputSystem.QueueEvent(ref e);
+                    InputSystem.Update(); other.Tick(W, H); Tick();
+                }
+                _doc.SetFocus(_doc.Query("#f")); other.Tick(W, H); Tick();
+                Compose("\u304b", null);
+                otherDoc.SetFocus(otherDoc.Query("#g")); other.Tick(W, H); Tick();
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE));
+                other.Tick(W, H); Tick();
+                Compose("\u304d", null);
+                Compose("", '\u304d');
+                Assert.That(otherDoc.ElementValue(otherDoc.Query("#g")), Is.EqualTo("\u304d"), "the composition lands in the field with focus");
+                Assert.That(Value("#f"), Is.Empty);
+            }
+        }
+
+        // Chrome (touch emulation): a finger along a slider moves it, across it pans.
+        [Test]
+        public void AFingerMovesASliderAlongItsTrackAndPansAcrossIt()
+        {
+            Load("<div id=list><input id=level type=range min=0 max=100 value=0><div id=tall></div></div>",
+                 "#list{height:100px;overflow:auto;width:300px} #level{display:block;margin:0;width:200px;height:20px} #tall{height:1000px}");
+            Assert.That(_doc.TryGetBounds(_doc.Query("#level"), out NativeBounds b), Is.True);
+            Vector2 start = Screen(b.X + 10, b.Y + 10);
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start + new Vector2(90, 5)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(50).Within(3), "the thumb follows the finger");
+            MoveTouch(1, start + new Vector2(140, 40)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(77).Within(3), "and keeps following off the track");
+            EndTouch(1, start + new Vector2(140, 40)); Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(0), "the list stayed");
+            Assert.That(_doc.Query("#level:active"), Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "released with the finger");
+
+            string before = Value("#level");
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start + new Vector2(5, 60)); Tick();
+            EndTouch(1, start + new Vector2(5, 60)); Tick();
+            Assert.That(Value("#level"), Is.EqualTo(before), "across the track the slider stays");
+            Assert.That(ScrollTop("#list"), Is.EqualTo(60).Within(0.01), "and the list pans");
+
+            Assert.That(_doc.SetElementAttribute(_doc.Query("#level"), "style", "writing-mode:vertical-lr;width:20px;height:90px"), Is.True);
+            _doc.Scroll(50, 50, 0, -60);
+            _doc.Update(0);
+            Assert.That(_doc.TryGetBounds(_doc.Query("#level"), out b), Is.True);
+            start = Screen(b.X + 10, b.Y + 10);
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start - new Vector2(0, 35)); Tick();
+            EndTouch(1, start - new Vector2(0, 35)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(50).Within(3), "a vertical slider takes the drag down");
+            Assert.That(ScrollTop("#list"), Is.EqualTo(0), "and the list stays");
         }
 
         private const string Column =

@@ -24,6 +24,9 @@ namespace Weva.Native
         /// back buffer cannot be sampled.
         /// </summary>
         bool NeedsBackdropCopy { get; }
+
+        /// <summary>Whether a camera (the base one of a stack) draws this source. One that does not must not lay it out either.</summary>
+        bool DrawsFor(UnityEngine.Camera camera);
     }
 }
 #endif

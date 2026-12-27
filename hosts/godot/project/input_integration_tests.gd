@@ -42,16 +42,19 @@ func motion(at: Vector2) -> void:
 	event.global_position = at
 	viewport.push_input(event, true)
 
-func click(at: Vector2) -> void:
+func left_button(at: Vector2, pressed: bool) -> void:
 	motion(at)
-	for pressed in [true, false]:
-		var event := InputEventMouseButton.new()
-		event.position = at
-		event.global_position = at
-		event.button_index = MOUSE_BUTTON_LEFT
-		event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
-		event.pressed = pressed
-		viewport.push_input(event, true)
+	var event := InputEventMouseButton.new()
+	event.position = at
+	event.global_position = at
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+	event.pressed = pressed
+	viewport.push_input(event, true)
+
+func click(at: Vector2) -> void:
+	left_button(at, true)
+	left_button(at, false)
 
 func wheel(at: Vector2, notches := 1) -> void:
 	motion(at)
@@ -138,6 +141,14 @@ func _ready() -> void:
 	click(first.query_bounds("#button").get_center())
 	first.update_document(0)
 	check(html_clicks[0] == 1, "uncovered HTML receives its click")
+	left_button(second.position + second.query_bounds("#field").get_center(), true)
+	left_button(first.query_bounds("#button").get_center(), false)
+	first.update_document(0)
+	check(html_clicks[0] == 1, "a drag from another document ends without a click")
+	click(first.query_bounds("#button").get_center())
+	first.update_document(0)
+	check(html_clicks[0] == 2, "and the next press is one")
+	html_clicks[0] = 1
 	check(viewport.gui_get_focus_owner() == first and first.get_focused_id() == "button", "a pointer click synchronizes native and HTML focus: %s / %s" % [viewport.gui_get_focus_owner(), first.get_focused_id()])
 	first.set_focus("#field")
 	key(KEY_TAB)
@@ -305,6 +316,15 @@ func _ready() -> void:
 	viewport.push_input(sideways, true)
 	wheeled.update_document(0)
 	check(is_equal_approx(wheeled.get_element_scroll("#list").y, 160.0), "a sideways drag on a list that only scrolls vertically changes nothing")
+
+	# The mouse that Godot emulates from a touch moves a slider.
+	wheeled.html = '<input id="level" type="range" min="0" max="100" value="0">'
+	wheeled.update_document(0)
+	var track: Rect2 = wheeled.query_bounds("#level")
+	left_button(track.position + Vector2(10, track.size.y / 2), true)
+	motion(track.get_center())
+	check(absf(float(wheeled.get_element_value("#level")) - 50) <= 3, "a slider follows the drag: %s" % wheeled.get_element_value("#level"))
+	left_button(track.get_center(), false)
 	wheeled.free()
 
 	viewport.free()

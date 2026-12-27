@@ -308,6 +308,22 @@ func _test_script_bindings() -> void:
 	_check(doc.toggle_element_class("#label", "hot", false), "toggling off an absent class is fine")
 	doc.queue_free()
 
+	# The rest of the list survives an edit: names outside ASCII, a list of
+	# any length, and one written over several lines.
+	var long_list := " ".join(range(200).map(func(i): return "utility-%d" % i))
+	doc = _make_doc(
+		"<body><div id='a' class='été'></div><div id='b' class='%s'></div><div id='c' class='one\n\ttwo'></div></body>" % long_list,
+		"html, body { margin: 0 } div { height: 10px } .été { height: 30px } .on { width: 50px }")
+	_check(doc.add_element_class("#a", "on"), "a class is added beside a non-ASCII one")
+	_check(doc.get_element_attribute("#a", "class") == "été on", "the non-ASCII class is written back whole: " + doc.get_element_attribute("#a", "class"))
+	doc.update_document()
+	_check(doc.query_bounds("#a").size == Vector2(50, 30), "and both rules apply: " + str(doc.query_bounds("#a").size))
+	_check(doc.add_element_class("#b", "on"), "a class is added to a list of %d bytes" % long_list.length())
+	_check(doc.get_element_attribute("#b", "class") == long_list + " on", "and the long list is kept")
+	_check(doc.remove_element_class("#c", "one"), "a class on its own line can be removed")
+	_check(doc.get_element_attribute("#c", "class") == "two", "and only the other one is left: " + doc.get_element_attribute("#c", "class"))
+	doc.queue_free()
+
 
 # A click reaches a script as a signal naming the element.
 func _test_click_signals() -> void:

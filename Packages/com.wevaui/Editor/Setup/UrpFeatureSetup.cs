@@ -20,9 +20,7 @@ namespace Weva.EditorTools.Setup {
         [MenuItem(MenuPath)]
         public static void RunFromMenu() {
             int added = AddFeatureToActiveRenderer(out string detail);
-            // Also chain the shader-include setup — both are required for
-            // a working build and both are easy to forget. Idempotent on
-            // re-runs.
+            // Also chain the shader-include setup. Idempotent on re-runs.
             int shaderAdded = ShaderIncludeSetup.AddAllToAlwaysIncluded(out string shaderDetail);
             string title = "Weva";
             string body =

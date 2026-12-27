@@ -23,6 +23,11 @@
             "name": "com.unity.inputsystem",
             "expression": "1.7.0",
             "define": "WEVA_INPUTSYSTEM"
+        },
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.9.0",
+            "define": "WEVA_INPUTSYSTEM_SCROLL_RANGE"
         }
     ],
     "noEngineReferences": false

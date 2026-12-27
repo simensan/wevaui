@@ -8,13 +8,14 @@ namespace Weva.Rendering.URP {
     // to draw Weva documents: one UIRenderGraphPass per ScriptableRenderer
     // (split-screen and picture-in-picture cameras must not share a pass's
     // scratch state), enqueued for game cameras that resolve the final
-    // target. The name is the one 0.1.x projects already have on their
-    // renderer assets.
+    // target and that a document is drawn for (WevaDocument.TargetCamera).
+    // The name is the one 0.1.x projects already have on their renderer
+    // assets.
     public sealed class UIBatchedRendererFeature : ScriptableRendererFeature {
         readonly Dictionary<ScriptableRenderer, UIRenderGraphPass> passesByRenderer = new();
 
-        // How many features are alive, and the last frame one enqueued its
-        // pass: UrpFeatureStatus reads both by reflection to tell an author
+        // How many features are alive, and the last frame a game camera asked
+        // one for its pass: UrpFeatureStatus reads both by reflection to tell an author
         // the feature is missing. Two signals because Create() runs at
         // pipeline creation, which a domain reload can separate from the
         // static counter's reset, while a frame stamp is true whenever a
@@ -36,6 +37,11 @@ namespace Weva.Rendering.URP {
                 pass = new UIRenderGraphPass();
                 passesByRenderer[renderer] = pass;
             }
+            Camera camera = UIRenderGraphPass.TargetOwner(renderingData.cameraData.baseCamera, renderingData.cameraData.camera);
+            if (!AnyDocumentDrawsFor(camera, out bool backdrop)) {
+                pass.ReleaseIdleBackdropCopy();
+                return;
+            }
             // A backdrop-filter reads the target back, and the back buffer
             // cannot be sampled. At AfterRendering the target is always the
             // back buffer (URP's final blit has happened), so a frame with a
@@ -44,7 +50,6 @@ namespace Weva.Rendering.URP {
             // passes there (and makes one when nothing else would have), and
             // its final blit carries the UI to the screen. Without one, the
             // pass stays at the end and draws straight to the target.
-            bool backdrop = AnyDocumentNeedsBackdropCopy();
             pass.requiresIntermediateTexture = backdrop;
             pass.NeedsBackdropCopy = backdrop;
             pass.renderPassEvent = backdrop ? RenderPassEvent.AfterRenderingPostProcessing : UIRenderGraphPass.OverlayRenderPassEvent;
@@ -53,11 +58,14 @@ namespace Weva.Rendering.URP {
 
         readonly List<IUIPaintSource> scratchSources = new List<IUIPaintSource>(8);
 
-        bool AnyDocumentNeedsBackdropCopy() {
+        bool AnyDocumentDrawsFor(Camera camera, out bool backdrop) {
             UIPaintSourceRegistry.SnapshotInto(scratchSources);
             bool any = false;
-            for (int i = 0; i < scratchSources.Count && !any; i++) {
-                if (scratchSources[i] is Weva.Native.IUINativePaintSource native && native.NeedsBackdropCopy) any = true;
+            backdrop = false;
+            for (int i = 0; i < scratchSources.Count && !backdrop; i++) {
+                if (!(scratchSources[i] is Weva.Native.IUINativePaintSource native) || !native.DrawsFor(camera)) continue;
+                any = true;
+                backdrop = native.NeedsBackdropCopy;
             }
             scratchSources.Clear();
             return any;

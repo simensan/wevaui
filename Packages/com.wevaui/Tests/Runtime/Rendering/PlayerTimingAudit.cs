@@ -85,6 +85,7 @@ namespace Weva.Tests.Rendering
                             documentObject.SetActive(false);
                             ui = documentObject.AddComponent<WevaDocument>();
                             ui.AutoInput = false;
+                            ui.TargetCamera = camera;
                             ui.SystemFontFallback = false;
                             ui.BasePath = Path.GetFullPath(fixtures);
                             ui.InlineHtml = File.ReadAllText(Path.Combine(fixtures, fixture + ".html"));

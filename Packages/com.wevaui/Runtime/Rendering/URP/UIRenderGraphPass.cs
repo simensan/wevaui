@@ -23,12 +23,17 @@ namespace Weva.Rendering.URP {
         // camera colour's own shape came back as the camera colour on the
         // next frame, carrying the copied frame with it.
         RTHandle backdropCopy;
+        int backdropCopyFrame = -1;
 
         /// <summary>Set by the feature each frame: whether any document draws a
         /// backdrop-filter. Without one the copy is neither allocated nor
         /// imported, so a page with no backdrop does not keep a camera-sized
         /// texture and a read-write dependency on it.</summary>
         public bool NeedsBackdropCopy { get; set; } = true;
+
+        // The camera that owns the target: the last camera of a stack draws
+        // into its base camera's. URP names no base for a camera on its own.
+        internal static Camera TargetOwner(Camera stackBase, Camera camera) => stackBase != null ? stackBase : camera;
 
         /// <summary>Diagnostics: what the last recorded pass drew into, and when.</summary>
         public static bool LastTargetWasBackBuffer { get; private set; }
@@ -43,8 +48,17 @@ namespace Weva.Rendering.URP {
             backdropCopy = null;
         }
 
+        // Cameras with the same renderer share this pass: one without a
+        // backdrop must not free the copy that another makes every frame.
+        internal void ReleaseIdleBackdropCopy() {
+            if (backdropCopy != null && Time.frameCount - backdropCopyFrame > 1) Dispose();
+        }
+
         class PassData {
             public UIRenderGraphPass Owner;
+            public Camera Camera;
+            public bool ToFinalTarget;
+            public Rect PixelRect;
             public int Width;
             public int Height;
             public TextureHandle ColorTarget;
@@ -68,9 +82,12 @@ namespace Weva.Rendering.URP {
             } else {
                 cmd.SetRenderTarget(color);
             }
+            // The final target can be larger than the camera's part of it
+            // (split screen); URP's intermediate is exactly that part.
+            if (data.ToFinalTarget) cmd.SetViewport(data.PixelRect);
             RTHandle copy = data.BackdropCopy.IsValid() ? (RTHandle)data.BackdropCopy : null;
             var target = new Weva.Native.NativeRenderTarget(color, depth, copy, data.Descriptor);
-            data.Owner.Draw(cmd, data.Width, data.Height, target);
+            data.Owner.Draw(cmd, data.Camera, data.Width, data.Height, target);
         }
 
         public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData) {
@@ -106,9 +123,9 @@ namespace Weva.Rendering.URP {
                 copyDesc.useMipMap = false;
                 RenderingUtils.ReAllocateHandleIfNeeded(ref backdropCopy, copyDesc, FilterMode.Bilinear, TextureWrapMode.Clamp, name: "Weva.BackdropCopy");
                 backdropCopyHandle = renderGraph.ImportTexture(backdropCopy);
-            } else if (backdropCopy != null) {
-                backdropCopy.Release();
-                backdropCopy = null;
+                backdropCopyFrame = Time.frameCount;
+            } else {
+                ReleaseIdleBackdropCopy();
             }
 
             using (var builder = renderGraph.AddUnsafePass<PassData>(PassName, out var passData)) {
@@ -118,13 +135,16 @@ namespace Weva.Rendering.URP {
                 builder.AllowPassCulling(false);
                 builder.AllowGlobalStateModification(true);
                 passData.Owner = this;
+                passData.Camera = TargetOwner(cameraData.baseCamera, cameraData.camera);
+                passData.ToFinalTarget = resourceData.isActiveTargetBackBuffer;
+                passData.PixelRect = passData.Camera.pixelRect;
                 // The camera's own pixel size, not the render-scaled target's:
                 // input arrives in screen pixels, and the draw maps document
                 // pixels through _WevaViewport, so a scaled target only
                 // changes resolution. Sizing the layout from the scaled
                 // target put hit testing off by the render scale.
-                passData.Width = cameraData.camera.pixelWidth;
-                passData.Height = cameraData.camera.pixelHeight;
+                passData.Width = passData.Camera.pixelWidth;
+                passData.Height = passData.Camera.pixelHeight;
                 passData.ColorTarget = color;
                 passData.DepthTarget = depth;
                 passData.BackdropCopy = backdropCopyHandle;
@@ -133,11 +153,14 @@ namespace Weva.Rendering.URP {
             }
         }
 
-        // Every registered source, in SortingOrder: told the viewport it is
-        // drawn into (a resize relayouts before the draw), then asked for
-        // its meshes.
-        internal void Draw(CommandBuffer cmd, int width, int height, in Weva.Native.NativeRenderTarget target) {
+        // Every registered source the camera draws, in SortingOrder: told the
+        // viewport it is drawn into (a resize relayouts before the draw), then
+        // asked for its meshes.
+        internal void Draw(CommandBuffer cmd, Camera camera, int width, int height, in Weva.Native.NativeRenderTarget target) {
             UIPaintSourceRegistry.SnapshotInto(scratchSources);
+            for (int i = scratchSources.Count - 1; i >= 0; i--) {
+                if (scratchSources[i] is Weva.Native.IUINativePaintSource native && !native.DrawsFor(camera)) scratchSources.RemoveAt(i);
+            }
             for (int i = 0; i < scratchSources.Count; i++) {
                 if (scratchSources[i] is IRenderViewportAwarePaintSource aware) aware.PrepareForRenderViewport(width, height);
             }
