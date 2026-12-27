@@ -173,11 +173,14 @@ bool same_outer(const Box& a, const Box& b) {
 bool independent_height(const BoxTree& tree, BoxId id, const LayoutContext& ctx) {
     const Box& b = tree[id];
     if (!b.style || b.kind != BoxKind::Block) return true;
-    static const int kHeights[3] = {CssPropertyRegistry::instance().id_of("height"),
-                                    CssPropertyRegistry::instance().id_of("min-height"),
-                                    CssPropertyRegistry::instance().id_of("max-height")};
-    for (const int property : kHeights) {
-        if (b.style->get(property).find('%') == std::string_view::npos) continue;
+    const auto has_percentage = [&](std::initializer_list<int> properties) {
+        return std::any_of(properties.begin(), properties.end(), [&](int property) {
+            return b.style->get(property).find('%') != std::string_view::npos;
+        });
+    };
+    // A relative box moves by percentages of the same height.
+    if (has_percentage({kId_height, kId_min_height, kId_max_height}) ||
+        (b.position == PositionType::Relative && has_percentage({kId_top, kId_bottom}))) {
         // Percentages below a definite local parent (a 100%-high bar inside
         // a 6px track) are independent of the retained grid's incoming height.
         if (b.parent == kNoBox || !tree[b.parent].style) return false;
@@ -1013,6 +1016,8 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
                 }
             }
             if (!safe) continue;
+            r.tree[r.from].area_width = old.area_width;
+            r.tree[r.from].area_height = old.area_height;
             stamp_offsets(&r.tree, r.from, ctx);
             // The retained position already includes the root's own relative
             // offset. Recovering its in-flow position by subtracting that

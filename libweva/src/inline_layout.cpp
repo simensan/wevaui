@@ -277,8 +277,7 @@ const FontMetrics* metrics_for_style(const LayoutContext& ctx, const ComputedSty
     return v ? v : base;
 }
 
-// CSS 2.1 §9.4.3: left wins over right, and top over bottom. A percentage of
-// the container's height is left out, as it is for an auto height.
+// CSS 2.1 §9.4.3: left wins over right, and top over bottom.
 InlineItem::Relative relative_inside(BoxId box, const ComputedStyle* style, const LayoutContext& ctx,
                                      double font_size, InlineItem::Relative outer) {
     const PositionType position = parse_position_type(get(style, kId_position));
@@ -287,11 +286,11 @@ InlineItem::Relative relative_inside(BoxId box, const ComputedStyle* style, cons
     const auto add = [&](int property, double sign, double* pixels, double* share) {
         const ResolvedLength r = resolve_length(style, property, ctx, font_size, std::nullopt);
         if (r.kind == LengthKind::Length) *pixels += sign * r.pixels;
-        else if (r.kind == LengthKind::Percent && share) *share += sign * r.percent * 0.01;
+        else if (r.kind == LengthKind::Percent) *share += sign * r.percent * 0.01;
         return r.kind == LengthKind::Length || r.kind == LengthKind::Percent;
     };
     if (!add(kId_left, 1, &outer.x, &outer.width_share)) add(kId_right, -1, &outer.x, &outer.width_share);
-    if (!add(kId_top, 1, &outer.y, nullptr)) add(kId_bottom, -1, &outer.y, nullptr);
+    if (!add(kId_top, 1, &outer.y, &outer.height_share)) add(kId_bottom, -1, &outer.y, &outer.height_share);
     return outer;
 }
 
@@ -1009,17 +1008,21 @@ double layout_inline_items(BoxTree* tree, BoxId container,
     // line keeps the room where it was. Later fragments have no opening item.
     bool has_out_of_flow = false;
     std::map<BoxId, InlineItem::Relative> moved_boxes;
+    double container_height = 0;
     std::unordered_map<BoxId, BoxId> inline_parents;
     for (const InlineItem& it : items) {
         has_out_of_flow |= it.is_out_of_flow();
         if (it.is_inline_start() && it.inline_parent != kNoBox)
             inline_parents[it.inline_box_start] = it.inline_parent;
-        if (it.is_inline_start() && it.relative.moves())
+        if (it.is_inline_start() && it.relative.moves()) {
             moved_boxes[it.inline_box_start] = it.relative;
+            if (it.relative.height_share != 0)
+                container_height = percentage_height_basis(tree, container, ctx).value_or(0);
+        }
     }
     const auto move = [&](BoxId box, const InlineItem::Relative& by) {
         (*tree)[box].x += by.x + by.width_share * available_width;
-        (*tree)[box].y += by.y;
+        (*tree)[box].y += by.y + by.height_share * container_height;
     };
 
     double line_left = 0;

@@ -29,6 +29,7 @@ struct BoxModelResolved {
     PositionType position = PositionType::Static;
     double ratio = 0;
     bool has_ratio = false, border_box = false, auto_height = false;
+    bool offset_reads_height = false;   // position: relative with a percentage top or bottom
 };
 
 struct BoxModelMemo {
@@ -218,9 +219,10 @@ std::optional<double> definite_content_height(BoxTree* tree, BoxId id, const Lay
     return std::max(0.0, *height - vertical_frame(b));
 }
 
-// What a percentage height on a child of `parent` resolves against (CSS 2.1
-// §10.5). Lines, inlines and anonymous blocks in between are not containing
-// blocks. A grid item's is its area, which the grid knows only at the end.
+} // namespace
+
+// Lines, inlines and anonymous blocks in between are not containing blocks. A
+// grid item's is its area, which the grid knows only at the end.
 std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const LayoutContext& ctx) {
     if (parent == kNoBox) return std::nullopt;
     if ((*tree)[parent].display == DisplayKind::Grid || (*tree)[parent].display == DisplayKind::InlineGrid)
@@ -231,6 +233,8 @@ std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const
     if (!basis) (*tree)[parent].height_missed = true;
     return basis;
 }
+
+namespace {
 
 // height, min-height and max-height, with the ratio that stands in for an
 // auto height. An out-of-flow box's containing block is not known here, so its
@@ -474,6 +478,8 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
     result->maximum = resolve_length(style, kId_max_width, ctx, fs, width, lh);
     static const int position = CssPropertyRegistry::instance().id_of("position");
     result->position = parse_position_type(style ? style->get(position) : std::string_view());
+    result->offset_reads_height = result->position == PositionType::Relative &&
+        (has_percentage(get(style, kId_top)) || has_percentage(get(style, kId_bottom)));
     result->border_box = is_border_box(style);
     result->ratio = 0;
     result->has_ratio = try_resolve_aspect_ratio(style, &result->ratio);
@@ -514,6 +520,9 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     box.margin_left = mar.left;
 
     box.position = inputs.position;
+    // Positioning wants the parent's height, so whoever stretches the parent
+    // has to say that its height is definite.
+    if (inputs.offset_reads_height) percentage_height_basis(tree, box.parent, ctx);
     // A top-layer box establishes its containing block at the document root.
     // Non-absolute/fixed author positions have absolute used positioning.
     const Element* top_host = box.element ? box.element : box.pseudo_host;

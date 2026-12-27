@@ -3609,6 +3609,36 @@ void test_abi_incremental_automatic_minimum() {
     }
 }
 
+// Offsets and gaps that are percentages of a height that changes.
+void test_abi_incremental_percentage_offsets() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    const std::string moved = "<b class=r id=r></b><p id=t style='height:20px'>a</p>";
+    const std::string beside = "<p id=u style='height:30px'>a</p>";
+    const std::pair<const char*, std::string> parents[] = {
+        {"fixed", "<div style='height:90px'>" + moved + "</div>" + beside},
+        {"auto", "<div>" + moved + "</div>" + beside},
+        {"flex row", "<div style='display:flex'><div>" + moved + "</div>" + beside + "</div>"},
+        {"flex column", "<div style='display:flex;flex-direction:column;height:90px'><div style='flex:1'>" + moved +
+                        "</div>" + beside + "</div>"},
+        {"grid", "<div style='display:grid;grid-template-columns:1fr 1fr'><div>" + moved + "</div>" + beside +
+                 "<b class=r></b></div>"},
+        {"grid items", "<div style='display:grid;row-gap:20%'>" + moved + beside + "</div>"},
+        {"insets", "<div style='position:absolute;inset:10px 50px'>" + moved + "</div>" + beside},
+        {"text", "<div style='height:90px'>aa <span class=r>aa</span>" + moved + "</div>" + beside},
+        {"text in a row", "<div style='display:flex'><div>aa <span class=r>aa</span></div>" + moved + beside + "</div>"},
+    };
+    for (const auto& parent : parents) {
+        const std::string html = "<div id=w>" + parent.second + "</div>" + rest;
+        check_steps_match_fresh(parent.first, html.c_str(),
+            "p{margin:0;background:#345}#w{width:300px}.r{display:block;position:relative;top:50%;left:10%;"
+            "width:20px;height:10px;background:#fff}span.r{display:inline}",
+            {{"#t", "style", "height:50px"}, {"#u", "style", "height:75px"}, {"#t", "style", "height:10px"},
+             {"#r", "style", "top:25%"}, {"#t", nullptr, "aaaa aaaa"}, {"#r", "style", "bottom:10%;top:auto"},
+             {"#u", "style", "height:5px"}, {"#r", "style", "padding-top:7px"}, {"#w", "style", "width:200px"}});
+    }
+}
+
 // Auto margins around something whose size changes, or whose container's does.
 void test_abi_incremental_auto_margins() {
     const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"

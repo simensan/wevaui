@@ -115,13 +115,13 @@ struct InlineItem {
     bool on_own_line = false;
 
     // The relatively positioned inline boxes around this item, itself included
-    // if it opens one: the sum of their offsets, where `width_share` is the
-    // percentages of the container's width, and the innermost of them, which
-    // an absolute box inside is placed against.
+    // if it opens one: the sum of their offsets, where the shares are the
+    // percentages of the container's width and height, and the innermost of
+    // them, which an absolute box inside is placed against.
     struct Relative {
-        double x = 0, y = 0, width_share = 0;
+        double x = 0, y = 0, width_share = 0, height_share = 0;
         BoxId innermost = kNoBox;
-        bool moves() const { return x != 0 || y != 0 || width_share != 0; }
+        bool moves() const { return x != 0 || y != 0 || width_share != 0 || height_share != 0; }
     } relative;
 
     // A list marker under `list-style-position: outside`. flush_line lifts it

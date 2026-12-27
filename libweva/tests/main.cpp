@@ -57,6 +57,7 @@
     X(test_abi_incremental_text_behind_an_ellipsis) \
     X(test_abi_incremental_auto_margins) \
     X(test_abi_incremental_automatic_minimum) \
+    X(test_abi_incremental_percentage_offsets) \
     X(test_abi_incremental_vertical_grid_item) \
     X(test_abi_incremental_empty_inline_box) \
     X(test_abi_incremental_percentage_of_content) \
@@ -240,6 +241,9 @@
     X(test_cut_text_keeps_its_width) \
     X(test_nested_inline_boxes_over_lines) \
     X(test_automatic_minimum_of_flex_items) \
+    X(test_relative_percentage_offsets) \
+    X(test_auto_repeat_beside_other_tracks) \
+    X(test_percentage_row_gap) \
     X(test_auto_margins_on_the_cross_axis) \
     X(test_column_items_that_fit_their_content) \
     X(test_spaces_collapse_across_inline_boxes) \

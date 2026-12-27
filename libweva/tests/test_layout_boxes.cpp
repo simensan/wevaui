@@ -333,6 +333,62 @@ void test_automatic_minimum_of_flex_items() {
                 "</div></div>", {{"a", 0, 0, 200, 30}});
 }
 
+// A relative box moves by percentages of its containing block's content box, and
+// not at all by a percentage of a height that its contents decide.
+void test_relative_percentage_offsets() {
+    const std::string box = "<div id=a style='position:relative;top:50%;left:50%;width:20px;height:10px'></div>";
+    check_boxes("fixed height", "<div style='width:400px;height:100px;padding:10px;border:5px solid'>" + box + "</div>",
+                {{"a", 215, 65, 20, 10}});
+    check_boxes("auto height", "<div style='width:400px'>" + box + "</div>", {{"a", 200, 0, 20, 10}});
+    check_boxes("auto top", "<div style='width:400px'><div id=a style='position:relative;top:50%;bottom:4px;height:10px'>"
+                "</div></div>", {{"a", 0, -4, 400, 10}});
+    check_boxes("bottom and right", "<div style='width:400px;height:100px'><div id=a style='position:relative;"
+                "bottom:20%;right:10%;height:10px'></div></div>", {{"a", -40, -20, 400, 10}});
+    // Stretched to a height it had already.
+    check_boxes("flex item", "<div style='display:flex;width:400px'><div style='flex:1'>" + box + "</div></div>",
+                {{"a", 200, 5, 20, 10}});
+    check_boxes("column item", "<div style='display:flex;flex-direction:column;width:400px;height:80px'>"
+                "<div style='flex:1'>" + box + "</div></div>", {{"a", 200, 40, 20, 10}});
+    check_boxes("between insets", "<div style='position:relative;width:400px;height:100px'>"
+                "<div style='position:absolute;inset:10px'>" + box + "</div></div>", {{"a", 200, 50, 20, 10}});
+    check_boxes("grid area", "<div style='display:grid;width:200px;grid-template-columns:40px 160px;grid-template-rows:30px 60px'>"
+                "<i></i>" + box + "<i></i><div id=b style='position:relative;top:50%'></div></div>",
+                {{"a", 120, 15, 20, 10}, {"b", 40, 60, 160, 60}});
+    check_boxes("in text", "<div style='width:400px;height:100px'>aa <span id=a style='position:relative;top:50%'>bb</span></div>"
+                "<div style='width:400px'>aa <span id=b style='position:relative;top:50%'>bb</span></div>",
+                {{"a", 30, 48, 20, 24}, {"b", 30, 98, 20, 24}});
+}
+
+// repeat(auto-fill) and repeat(auto-fit) fill what the other tracks leave.
+void test_auto_repeat_beside_other_tracks() {
+    check_boxes("columns", "<div style='display:grid;width:500px;gap:10px;grid-template-columns:100px repeat(auto-fill,90px) 50px'>"
+                "<i></i><i></i><i></i><i id=a></i><i id=b></i><i id=c style='height:5px'></i></div>",
+                {{"a", 310, 0, 90, 0}, {"b", 410, 0, 50, 0}, {"c", 0, 10, 100, 5}});
+    check_boxes("rows", "<div style='display:grid;width:300px;height:200px;row-gap:5px;grid-auto-flow:column;"
+                "grid-template-rows:repeat(2,20px) repeat(auto-fit,30px) 20px'>"
+                "<i></i><i></i><i></i><i></i><i id=a></i><i id=b></i><i id=c></i></div>",
+                {{"a", 0, 120, 150, 30}, {"b", 0, 155, 150, 20}, {"c", 150, 0, 150, 20}});
+    check_boxes("no room", "<div style='display:grid;width:100px;grid-template-columns:90px repeat(auto-fill,50px)'>"
+                "<i></i><i id=a></i><i id=b style='height:5px'></i></div>", {{"a", 90, 0, 50, 0}, {"b", 0, 0, 90, 5}});
+}
+
+// A percentage row gap is taken of the grid's height. In an auto height it
+// adds nothing to that height, so the rows run over.
+void test_percentage_row_gap() {
+    const std::string items = "<i id=a style='height:20px'></i><i id=b style='height:30px'></i>";
+    check_boxes("fixed", "<div style='display:grid;width:500px;height:100px;align-content:start;row-gap:10%'>" + items + "</div>",
+                {{"a", 0, 0, 500, 20}, {"b", 0, 30, 500, 30}});
+    check_boxes("auto", "<div id=g style='display:grid;width:500px;row-gap:10%'>" + items + "</div>",
+                {{"g", 0, 0, 500, 50}, {"b", 0, 25, 500, 30}});
+    check_boxes("calc", "<div id=g style='display:grid;width:500px;row-gap:calc(10% + 5px)'>" + items + "</div>",
+                {{"g", 0, 0, 500, 55}, {"b", 0, 30.5, 500, 30}});
+    check_boxes("min-height", "<div id=g style='display:grid;width:500px;min-height:100px;row-gap:20%'>" + items + "</div>",
+                {{"g", 0, 0, 500, 100}, {"b", 0, 55, 500, 30}});
+    check_boxes("stretched", "<div style='display:flex;width:500px;height:100px'>"
+                "<div id=g style='display:grid;flex:1;align-content:start;row-gap:20%'>" + items + "</div></div>",
+                {{"g", 0, 0, 500, 100}, {"b", 0, 40, 500, 30}});
+}
+
 // An inline box has a fragment on every line that a box inside it reaches.
 void test_nested_inline_boxes_over_lines() {
     check_boxes("three lines", "<div style='width:60px'>aa <a id=a>bbbb <b id=b>cccc dddd eeee</b></a> <b id=c>f</b></div>",

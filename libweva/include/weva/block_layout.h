@@ -108,6 +108,10 @@ bool is_out_of_flow(const Box& b);
 double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
                               double content);
 
+// The height that a percentage on a child of `parent` is taken of (CSS 2.1
+// §10.5), if it is definite. If not, `parent` is marked as height_missed.
+std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const LayoutContext& ctx);
+
 // Auto margins of a flex or grid item on one axis share the free space around
 // it, and leave its self-alignment nothing to do (CSS Flexbox §8.1, CSS Grid
 // §10.2). Without free space they are zero.

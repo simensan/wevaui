@@ -145,14 +145,15 @@ ContainingBlock padding_box_of(const BoxTree& tree, BoxId p) {
 
 // By id: stamp_offsets reads all four insets of every box on every layout.
 std::optional<double> resolve_offset(const ComputedStyle* style, int property,
-                                     const LayoutContext& ctx, double font_size, double basis) {
+                                     const LayoutContext& ctx, double font_size,
+                                     std::optional<double> basis) {
     const std::string_view raw = get(style, property);
     // `auto` is absent, not zero: an absent offset falls back to the static
     // position, a zero one pins to the containing block's edge.
     if (raw.empty() || iequals(raw, "auto")) return std::nullopt;
     const ResolvedLength r = resolve_length(style, property, ctx, font_size, basis);
     if (r.kind == LengthKind::Length) return r.pixels;
-    if (r.kind == LengthKind::Percent) return basis * r.percent * 0.01;
+    if (r.kind == LengthKind::Percent && basis) return *basis * r.percent * 0.01;
     return std::nullopt;
 }
 
@@ -413,6 +414,34 @@ ContainingBlock resolve_fixed_containing_block(const BoxTree& tree, BoxId box,
     return viewport(ctx);
 }
 
+namespace {
+
+// The insets of a box in flow. An out-of-flow box is not placed against its
+// parent, and apply_absolute reads its insets again.
+void stamp_insets(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
+    Box& b = (*tree)[id];
+    BoxId parent = b.parent;
+    const ComputedStyle* ps = parent == kNoBox ? nullptr : (*tree)[parent].style;
+    const double fs = font_size_px(b.style, ps, ctx);
+    std::optional<double> width = ctx.viewport_width_px, height = ctx.viewport_height_px;
+    if (parent != kNoBox && ((*tree)[parent].display == DisplayKind::Grid ||
+                             (*tree)[parent].display == DisplayKind::InlineGrid)) {
+        width = b.area_width;
+        height = b.area_height;
+    } else if (parent != kNoBox) {
+        height = b.position == PositionType::Relative ? percentage_height_basis(tree, parent, ctx) : std::nullopt;
+        while ((*tree)[parent].kind != BoxKind::Block && (*tree)[parent].parent != kNoBox)
+            parent = (*tree)[parent].parent;
+        width = (*tree)[parent].content_width();
+    }
+    b.offset_top = resolve_offset(b.style, kId_top, ctx, fs, height);
+    b.offset_right = resolve_offset(b.style, kId_right, ctx, fs, width);
+    b.offset_bottom = resolve_offset(b.style, kId_bottom, ctx, fs, height);
+    b.offset_left = resolve_offset(b.style, kId_left, ctx, fs, width);
+}
+
+} // namespace
+
 void stamp_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     Box& b = (*tree)[root];
     if (b.style) {
@@ -422,18 +451,7 @@ void stamp_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
             !b.style->contains(kId_bottom) && !b.style->contains(kId_left)) {
             b.offset_top = b.offset_right = b.offset_bottom = b.offset_left = std::nullopt;
         } else {
-            const BoxId parent = b.parent;
-            const ComputedStyle* ps = parent == kNoBox ? nullptr : (*tree)[parent].style;
-            const double fs = font_size_px(b.style, ps, ctx);
-            // A percentage offset resolves against the containing block, which is
-            // not known until placement — so the containing block's own dimensions
-            // are used as the basis at placement time instead. Here only the
-            // lengths are resolved; percentages are re-read against the real basis.
-            const double basis = parent == kNoBox ? ctx.viewport_width_px : (*tree)[parent].width;
-            b.offset_top = resolve_offset(b.style, kId_top, ctx, fs, basis);
-            b.offset_right = resolve_offset(b.style, kId_right, ctx, fs, basis);
-            b.offset_bottom = resolve_offset(b.style, kId_bottom, ctx, fs, basis);
-            b.offset_left = resolve_offset(b.style, kId_left, ctx, fs, basis);
+            stamp_insets(tree, root, ctx);
         }
 
         const std::string_view z = get(b.style, kId_z_index);
@@ -630,8 +648,10 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
 // affecting the flow: everything around it stays where it was. An `auto` offset
 // is zero here, and when both edges of an axis are given, the start edge wins in
 // LTR (§9.4.3, over-constrained).
-void apply_relative(BoxTree* tree, BoxId id) {
+void apply_relative(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
     Box& box = (*tree)[id];
+    // Again, now that an absolute box around it has its size.
+    if (box.offset_top || box.offset_right || box.offset_bottom || box.offset_left) stamp_insets(tree, id, ctx);
     double dx = 0, dy = 0;
     relative_offset(box, &dx, &dy);
     box.x += dx;
@@ -648,7 +668,7 @@ void run_recursive(BoxTree* tree, BoxId id, const LayoutContext& ctx, BlockLayou
     const Box& b = (*tree)[id];
     switch (b.position) {
         case PositionType::Relative:
-            apply_relative(tree, id);
+            apply_relative(tree, id, ctx);
             break;
         case PositionType::Absolute:
             apply_absolute(tree, id, resolve_absolute_containing_block(*tree, id, ctx), ctx,
