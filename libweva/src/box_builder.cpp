@@ -1191,14 +1191,6 @@ void BoxBuilder::finalize_block_children(BoxId parent) {
         // pass, never an input to the classification.
         return b.kind == BoxKind::Block && !b.is_inline_block;
     };
-    // One inside text belongs to its line. A flex or grid container places it
-    // itself, and columns take it for a unit of their own.
-    const bool text_flow = !blockifies_children((*tree_)[parent].display) && !(*tree_)[parent].is_multicol;
-    const auto is_out_of_flow = [&](BoxId id) {
-        const Box& b = (*tree_)[id];
-        return text_flow && b.kind == BoxKind::Block && !b.is_inline_block && b.style &&
-               is_out_of_flow_position(b.style);
-    };
     const auto is_inline_level = [this](BoxId id) {
         const Box& b = (*tree_)[id];
         return b.kind == BoxKind::Inline || b.kind == BoxKind::AnonymousInline ||
@@ -1207,18 +1199,24 @@ void BoxBuilder::finalize_block_children(BoxId parent) {
 
     bool any_block = false;
     bool any_inline = false;
-    bool any_out_of_flow = false;
+    bool any_text = false;
     for (BoxId c : tree_->children(parent)) {
-        if (is_out_of_flow(c)) any_out_of_flow = true;
-        else if (is_block_level(c)) any_block = true;
-        else if (is_inline_level(c)) any_inline = true;
+        if (is_block_level(c)) any_block = true;
+        else if (is_inline_level(c)) {
+            any_inline = true;
+            any_text = any_text || !is_collapsible_whitespace_only(*tree_, c);
+        }
     }
-    // Among nothing but collapsible whitespace it is a block's child like any
-    // other, and the whitespace goes.
-    if (!any_block && any_out_of_flow) {
-        any_block = true;
-        for (BoxId c : tree_->children(parent))
-            if (!is_out_of_flow(c) && !is_collapsible_whitespace_only(*tree_, c)) any_block = false;
+    // An out-of-flow box inside text belongs to its line. A flex or grid
+    // container places it itself, and columns take it for a unit of their own.
+    const bool text_flow = any_text && !blockifies_children((*tree_)[parent].display) &&
+                           !(*tree_)[parent].is_multicol;
+    const auto is_out_of_flow = [&](BoxId id) {
+        return text_flow && is_block_level(id) && (*tree_)[id].style && is_out_of_flow_position((*tree_)[id].style);
+    };
+    if (any_block && text_flow) {
+        any_block = false;
+        for (BoxId c : tree_->children(parent)) any_block = any_block || (is_block_level(c) && !is_out_of_flow(c));
     }
 
     if (!any_block) {

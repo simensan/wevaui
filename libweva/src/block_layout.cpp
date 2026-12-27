@@ -47,7 +47,9 @@ struct BoxModelMemo {
     int64_t version = -1;
     unsigned next = 0;
     unsigned next_height = 0;
-    int8_t reads_parent_height = -1;   // whether a height is a percentage; -1 until asked
+    // Whether a height is a percentage, whether none of what decides heights
+    // is set, and whether a width is a keyword like min-content; -1 until asked.
+    int8_t reads_parent_height = -1, auto_heights = -1, width_keyword = -1;
 };
 
 namespace {
@@ -245,6 +247,13 @@ const BoxModelMemo::HeightEntry& resolved_heights(BoxTree* tree, BoxId id, const
     const ComputedStyle* style = box.style;
     auto* memo = style->box_model_memo.get();
     if (memo && memo->version != style->version()) memo = nullptr;
+    if (memo && memo->auto_heights < 0)
+        memo->auto_heights = !style->contains(kId_height) && !style->contains(kId_min_height) &&
+                             !style->contains(kId_max_height) && !style->contains(kId_aspect_ratio);
+    if (memo && memo->auto_heights) {
+        static const BoxModelMemo::HeightEntry auto_heights;
+        return auto_heights;
+    }
     int8_t reads_parent = memo ? memo->reads_parent_height : -1;
     if (reads_parent < 0) {
         reads_parent = has_percentage(get(style, kId_height)) || has_percentage(get(style, kId_min_height)) ||
@@ -451,7 +460,7 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
             memo.version = style->version();
             for (auto& entry : memo.entries) entry.valid = false;
             for (auto& entry : memo.heights) entry.valid = false;
-            memo.reads_parent_height = -1;
+            memo.reads_parent_height = memo.auto_heights = memo.width_keyword = -1;
         }
         const std::array<double, 8> key{width, fs, lh, ctx.viewport_width_px,
             ctx.viewport_height_px, ctx.root_font_size_px, ctx.root_line_height_px,
@@ -1328,10 +1337,15 @@ bool is_intrinsic_keyword(std::string_view raw) {
 
 bool BlockLayout::has_intrinsic_width_keyword(BoxId id) const {
     const ComputedStyle* style = (*tree_)[id].style;
+    auto* memo = style ? style->box_model_memo.get() : nullptr;
+    if (memo && memo->version == style->version() && memo->width_keyword >= 0) return memo->width_keyword == 1;
     // CSS Sizing L3 §5.2: the keywords as min-width / max-width need the same
     // probes as a keyword width, whatever the width itself says.
-    return is_intrinsic_keyword(get(style, kId_width)) || is_intrinsic_keyword(get(style, kId_min_width)) ||
-           is_intrinsic_keyword(get(style, kId_max_width));
+    const bool keyword = is_intrinsic_keyword(get(style, kId_width)) ||
+                         is_intrinsic_keyword(get(style, kId_min_width)) ||
+                         is_intrinsic_keyword(get(style, kId_max_width));
+    if (memo && memo->version == style->version()) memo->width_keyword = keyword;
+    return keyword;
 }
 
 double BlockLayout::shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,
