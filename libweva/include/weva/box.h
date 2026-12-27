@@ -3,7 +3,6 @@
 #include "weva/dom.h"
 #include "weva/table_border.h"
 
-#include <deque>
 #include <string>
 #include <cstdint>
 #include <optional>
@@ -272,7 +271,6 @@ struct Box {
     std::string_view text;
     std::string_view font_family;
     double font_size = 0;
-    const TextNode* source_node = nullptr;
     const Element* source_control = nullptr; // textarea's live value buffer
     // Byte-preserving source position, independent of the display buffer's
     // address (e.g. text-transform). SIZE_MAX means no identity mapping.
@@ -320,8 +318,8 @@ struct Box {
     }
 };
 
-// Identity-mapped control text may live in a transformed arena buffer. Other
-// text still uses its DOM-backed view. Reject expanded/unmapped display text.
+// Where a run of a text control starts in the control's value. Other text, and
+// display text that no longer maps onto the value, has no such place.
 inline size_t text_source_length(const Box& box) {
     return box.text.size();
 }
@@ -334,10 +332,6 @@ inline std::optional<size_t> text_source_offset(const Box& box, std::string_view
         if (at <= source.size() && text_source_length(box) <= source.size() - at) return at;
         return std::nullopt;
     }
-    const uintptr_t base = reinterpret_cast<uintptr_t>(source.data());
-    const uintptr_t run = reinterpret_cast<uintptr_t>(box.text.data());
-    if (run >= base && run - base <= source.size() && box.text.size() <= source.size() - (run - base))
-        return size_t(run - base);
     return std::nullopt;
 }
 
@@ -346,9 +340,8 @@ inline std::optional<size_t> text_source_offset(const Box& box, std::string_view
 class BoxTree {
 public:
     BoxTree() = default;
-    // Boxes hold views into this tree's owned text. A shallow copy duplicates
-    // the strings but leaves those views pointing at the old owner. In
-    // particular, vector growth must MOVE scratch trees, never copy them.
+    // Boxes hold views into this tree's text, so a copy would view the old
+    // owner. In particular, vector growth must MOVE scratch trees.
     BoxTree(const BoxTree&) = delete;
     BoxTree& operator=(const BoxTree&) = delete;
     BoxTree(BoxTree&&) = default;
@@ -381,17 +374,15 @@ public:
     // Frees every box. Capacity is kept: that is the point of the arena.
     void reset() {
         boxes_.clear();
-        owned_text_.clear();
+        text_chunks_.clear();
         imported_text_.clear();
         free_boxes_.clear();
         table_borders_.clear();
     }
-    // Storage for text the tree produced itself — a `text-transform`ed run
-    // — that no DOM node holds. Lives as long as the tree.
-    std::string_view own_text(std::string text) {
-        owned_text_.push_back(std::move(text));
-        return owned_text_.back();
-    }
+    // Copies `text` into storage that lives as long as the tree. Every text box
+    // views this storage and never a DOM string: a binding, a key or the host
+    // can replace that one between the layout and the next update.
+    std::string_view own_text(std::string_view text);
     // Pre-sizes the storage so the first pass of a document does not grow it
     // repeatedly.
     void reserve(int n) { boxes_.reserve(static_cast<size_t>(n)); }
@@ -440,7 +431,11 @@ public:
 private:
     std::map<BoxId, std::vector<TableBorderSegment>> table_borders_;
     std::vector<Box> boxes_;
-    std::deque<std::string> owned_text_;
+    struct TextChunk {
+        std::unique_ptr<char[]> bytes;
+        size_t used = 0, size = 0;
+    };
+    std::vector<TextChunk> text_chunks_;
     std::map<BoxId, std::string> imported_text_;
     std::vector<BoxId> free_boxes_;
     void release_subtree(BoxId root);

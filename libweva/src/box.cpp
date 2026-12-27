@@ -1,5 +1,7 @@
 #include "weva/box.h"
 
+#include <cstring>
+
 namespace weva {
 
 BoxId BoxTree::create(BoxKind kind, const Element* element, const ComputedStyle* style) {
@@ -31,28 +33,28 @@ void BoxTree::release_subtree(BoxId root) {
     free_boxes_.push_back(root);
 }
 
+std::string_view BoxTree::own_text(std::string_view text) {
+    if (text.empty()) return {};
+    if (text_chunks_.empty() || text_chunks_.back().size - text_chunks_.back().used < text.size()) {
+        // Scratch trees hold one label, a page holds all of its text.
+        const size_t grown = text_chunks_.empty() ? 512 : std::min<size_t>(text_chunks_.back().size * 2, 1 << 16);
+        const size_t size = std::max(grown, text.size());
+        text_chunks_.push_back({std::unique_ptr<char[]>(new char[size]), 0, size});
+    }
+    TextChunk& chunk = text_chunks_.back();
+    char* at = chunk.bytes.get() + chunk.used;
+    std::memcpy(at, text.data(), text.size());
+    chunk.used += text.size();
+    return {at, text.size()};
+}
+
 void BoxTree::import_subtree(BoxId into, const BoxTree& source, BoxId from) {
     if (const auto* borders = source.table_borders(from)) table_borders_[into] = *borders;
     else if (!table_borders_.empty()) table_borders_.erase(into);
     (*this)[into] = source[from];
     Box& b = (*this)[into];
     b.parent = b.first_child = b.last_child = b.prev_sibling = b.next_sibling = kNoBox;
-    // A textarea's caret uses offsets into its DOM text. Keep those views;
-    // only transformed/collapsed text owned by scratch needs transferring.
-    bool dom_text = false;
-    if (b.source_node) {
-        const auto& source_text = b.source_node->data();
-        const uintptr_t start = reinterpret_cast<uintptr_t>(source_text.data());
-        const uintptr_t run = reinterpret_cast<uintptr_t>(b.text.data());
-        dom_text = run >= start && run + b.text.size() <= start + source_text.size();
-    }
-    if (b.source_control) {
-        const auto source_text = b.source_control->form_edit_value();
-        const uintptr_t start = reinterpret_cast<uintptr_t>(source_text.data());
-        const uintptr_t run = reinterpret_cast<uintptr_t>(b.text.data());
-        dom_text = run >= start && run + b.text.size() <= start + source_text.size();
-    }
-    if (!b.text.empty() && !dom_text) {
+    if (!b.text.empty()) {
         imported_text_[into] = std::string(b.text);
         b.text = imported_text_[into];
     }

@@ -31,6 +31,18 @@
  *     means both "this element has no text" and "this handle is dead", and
  *     they cannot be told apart. Where the distinction matters, ask
  *     weva_element_tag_name for a nonzero length first.
+ *
+ * And two rules for the host:
+ *
+ *   - One thread at a time. Documents share parser scratch and caches, so two
+ *     threads must not be inside the library at once, not even with a document
+ *     each. Its own workers (image decoding, rasterising) are its own business.
+ *   - A callback does not call back in. While a binding source, an asset
+ *     reader, a font or a renderer callback runs, the document is in the
+ *     middle of something. Loading, updating, changing elements or sheets
+ *     from a binding source or an asset reader is refused with
+ *     WEVA_ERR_INVALID_STATE (or NONE, 0, or no effect); from the other
+ *     callbacks it is not checked. Queue the change and make it afterwards.
  */
 
 #include <stddef.h>
@@ -685,7 +697,7 @@ void weva_document_stats(weva_document_t doc, weva_stats* out);
  * document coordinates with scroll offsets NOT applied (the layout dump's
  * numbers); a box's own scroll offset comes along so a tool can apply it.
  * `text` is a text box's run, not NUL-terminated, valid until the next
- * update. Text runs and the inline boxes that cover them are siblings under
+ * update or load. Text runs and the inline boxes that cover them are siblings under
  * their line box, as the layout tree keeps them. Written into `out` up to
  * `capacity`; returns how many there ARE. Valid after an update. */
 typedef enum weva_box_kind {

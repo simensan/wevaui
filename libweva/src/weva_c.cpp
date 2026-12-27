@@ -520,7 +520,7 @@ std::string input_type_of(const Element& e) {
 // new text goes back WHERE THE OLD TEXT WAS, not at the end: for
 // `<div>label<span>*</span></div>` appending would put the label after the
 // icon and quietly reorder the row.
-bool replace_text(Element& e, std::string_view text, std::vector<Ref<Node>>* retired) {
+bool replace_text(Element& e, std::string_view text) {
     // Games often push a HUD model every frame, including unchanged labels.
     // Match the direct text this API replaces, not descendant text (icons and
     // other element children must stay intact). A binding source is different
@@ -547,12 +547,7 @@ bool replace_text(Element& e, std::string_view text, std::vector<Ref<Node>>* ret
             anchor = c.get();
         }
     }
-    for (Node* n : stale) {
-        // Text boxes view these nodes' strings until the next update rebuilds
-        // them, and weva_document_boxes hands those views to the host.
-        if (retired) retired->push_back(Ref<Node>::retain(n));
-        e.remove_child(n);
-    }
+    for (Node* n : stale) e.remove_child(n);
     if (text.empty()) return true;
     Ref<TextNode> node = make_ref<TextNode>(text);
     if (anchor) e.insert_before(node.get(), anchor);
@@ -2256,18 +2251,27 @@ struct weva_document {
     // The document's own `<style>` blocks (outside templates, `media`
     // attribute honoured), in document order; after the host's sheets, as the
     // reference orders explicit sheets before inline blocks.
-    std::vector<std::unique_ptr<Stylesheet>> inline_sheets;
+    // A sheet the markup carries, parsed once, and the imports it asked for in
+    // vain. `key` is a `<style>` block's media query, which decides at every
+    // rebuild whether the block takes part, or a component's scope id.
+    struct MarkupSheet {
+        std::string key;
+        std::unique_ptr<Stylesheet> sheet;
+        std::vector<std::string> missing_imports;
+    };
+    std::vector<MarkupSheet> inline_sheets;
     // Component stylesheets (a `<style>` inside `<template id>`), selectors
     // scoped, one per scope id, after everything else.
-    std::vector<std::pair<std::string, std::unique_ptr<Stylesheet>>> component_sheets;
+    std::vector<MarkupSheet> component_sheets;
     StyleMap styles;
     ContainerQueryState container_queries;
     BoxTree tree;
-    // Nodes removed from the document -- text set_text replaced, subtrees
-    // set_html or remove took out -- kept until the update that rebuilds the
-    // boxes viewing them: Box::text is a view into a text node, and the ABI
-    // promises weva_box.text until the next update.
-    std::vector<Ref<Node>> retired_nodes;
+    // Subtrees leaving the page in the call that is running, kept alive until
+    // DetachBatch has taken their boxes out of the tree.
+    std::vector<Ref<Node>> leaving;
+    int detach_batches = 0;
+    // How many host callbacks that read a value or a file are running.
+    int host_calls = 0;
     IncrementalLayout incremental_layout;
     LayoutContext ctx;
     MonoFontMetrics metrics;
@@ -2413,6 +2417,8 @@ struct weva_document {
     int repeat_key = -1;
     uint32_t repeat_modifiers = 0;
     double repeat_countdown = 0;
+    // Who had the focus once that key had acted. Only compared, never read.
+    const Element* repeat_focus = nullptr;
     bool in_key_repeat = false;
     // Double click (ABI minor 39). window 0 = off.
     double double_click_window = 0, double_click_distance = 0;
@@ -2801,6 +2807,22 @@ struct weva_document {
 namespace {
 
 extern "C" void weva_internal_forget_subtree(weva_document* doc, const Element& e);
+extern "C" void weva_internal_detach_leaving(weva_document* doc);
+
+// Finding the boxes of what a call removed means one look at every box, so a
+// call that replaces a long list collects its rows and looks once, at the end.
+class DetachBatch {
+public:
+    explicit DetachBatch(weva_document* doc) : doc_(doc) { ++doc_->detach_batches; }
+    ~DetachBatch() {
+        if (--doc_->detach_batches == 0 && !doc_->leaving.empty()) weva_internal_detach_leaving(doc_);
+    }
+    DetachBatch(const DetachBatch&) = delete;
+    DetachBatch& operator=(const DetachBatch&) = delete;
+
+private:
+    weva_document* doc_;
+};
 
 bool is_table_span_attribute(std::string_view name) {
     return name == "rowspan" || name == "colspan" || name == "span";
@@ -4231,6 +4253,7 @@ static void rebuild_engine_sheets(weva_document* doc);
 
 weva_status weva_document_load_html(weva_document_t doc, const char* html, size_t length) {
     if (!doc || (!html && length > 0)) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     HtmlParseError err;
     ParseOptions opts;
     opts.strict = false;
@@ -4250,7 +4273,6 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
     doc->tree.reset();
     doc->root = kNoBox;
     ++doc->hit_generation;
-    doc->retired_nodes.clear();
     doc->incremental_layout.index(doc->tree, kNoBox, doc->ctx, true);
     doc->snap_settle = weva_document::SnapSettle{};
     doc->snap_animation = weva_document::SnapAnimation{};
@@ -4505,13 +4527,14 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
 // CSS Cascade 5 §4: an `@import` is fetched through the document's asset
 // reader, relative to its base path -- the convention `url()` follows -- and
 // spliced into the sheet before the cascade sees it.
-static void expand_document_imports(weva_document* doc, Stylesheet* sheet) {
+static void expand_document_imports(weva_document* doc, Stylesheet* sheet,
+                                    std::vector<std::string>* missing) {
     expand_imports(sheet, [doc](std::string_view url, std::string* css) {
         std::vector<uint8_t> bytes;
         if (!doc->images.read(url, &bytes)) return false;
         css->assign(bytes.begin(), bytes.end());
         return true;
-    }, &doc->missing_imports);
+    }, missing);
 }
 
 // UA sheet, the host's sheets, the document's `<style>` blocks, then the
@@ -4522,15 +4545,17 @@ static void rebuild_engine_sheets(weva_document* doc) {
         doc->styles.engine.add_stylesheet(doc->ua_sheet.get(), DeclarationOrigin::UserAgent);
     for (const auto& sheet : doc->sheets)
         doc->styles.engine.add_stylesheet(sheet.get(), DeclarationOrigin::Author);
-    for (const auto& sheet : doc->inline_sheets)
-        doc->styles.engine.add_stylesheet(sheet.get(), DeclarationOrigin::Author);
+    const MediaContext media = doc->styles.engine.media_context();
+    for (const auto& entry : doc->inline_sheets)
+        if (entry.key.empty() || evaluate_media_query(entry.key, media))
+            doc->styles.engine.add_stylesheet(entry.sheet.get(), DeclarationOrigin::Author);
     for (const auto& entry : doc->component_sheets)
-        doc->styles.engine.add_stylesheet(entry.second.get(), DeclarationOrigin::Author);
+        doc->styles.engine.add_stylesheet(entry.sheet.get(), DeclarationOrigin::Author);
     doc->styles.keyframes = doc->styles.engine.keyframes();
 }
 
-// Every `<style>` outside a `<template>`, in document order, unless its
-// `media` attribute does not match. Nested templates are source, not sheets.
+// Every `<style>` outside a `<template>`, in document order. Nested templates
+// are source, not sheets.
 // A C++ helper inside the extern "C" region: MSVC (C4190) otherwise gives
 // it C linkage and a C++ return type at once.
 extern "C++" {
@@ -4542,9 +4567,9 @@ static std::string ascii_lower(std::string_view v) {
 }  // extern "C++"
 
 static void collect_inline_sheets(weva_document* doc) {
-    doc->inline_sheets.clear();
-    if (!doc->doc) return;
-    const MediaContext media = doc->styles.engine.media_context();
+    // Built aside: reading an import runs host code, and the engine still
+    // points at the current sheets.
+    std::vector<weva_document::MarkupSheet> sheets;
     const std::function<void(const Node*)> walk = [&](const Node* node) {
         for (const Ref<Node>& c : node->children()) {
             if (c->node_type() != NodeType::Element) continue;
@@ -4555,8 +4580,6 @@ static void collect_inline_sheets(weva_document* doc) {
             // A `<style>` cloned into a component instance (one nested in the
             // template body) is that component's sheet, already scoped.
             if (e.has_attribute(kComponentScopeAttribute)) continue;
-            const std::string_view query = e.get_attribute("media");
-            if (!query.empty() && !evaluate_media_query(query, media)) continue;
             std::string css;
             for (const Ref<Node>& t : e.children()) {
                 if (t->node_type() == NodeType::Text) css += static_cast<const TextNode&>(*t).data();
@@ -4566,11 +4589,13 @@ static void collect_inline_sheets(weva_document* doc) {
             CssParseError err;
             if (!parse_stylesheet(css, false, sheet.get(), &err)) continue;
             sheet->scope_root = node->is_element() ? static_cast<const Element*>(node) : nullptr;
-            expand_document_imports(doc, sheet.get());
-            doc->inline_sheets.push_back(std::move(sheet));
+            std::vector<std::string> missing;
+            expand_document_imports(doc, sheet.get(), &missing);
+            sheets.push_back({std::string(e.get_attribute("media")), std::move(sheet), std::move(missing)});
         }
     };
-    walk(doc->doc.get());
+    if (doc->doc) walk(doc->doc.get());
+    doc->inline_sheets = std::move(sheets);
 }
 
 // Parses each component's `<style>` text, scopes its selectors and installs
@@ -4580,13 +4605,14 @@ static void take_component_sheets(weva_document* doc, std::vector<ComponentStyle
         auto sheet = std::make_unique<Stylesheet>();
         CssParseError err;
         if (!parse_stylesheet(c.css, false, sheet.get(), &err)) continue;
-        expand_document_imports(doc, sheet.get());
+        std::vector<std::string> missing;
+        expand_document_imports(doc, sheet.get(), &missing);
         scope_stylesheet(sheet.get(), c.scope_id);
-        bool replaced = false;
-        for (auto& entry : doc->component_sheets) {
-            if (entry.first == c.scope_id) { entry.second = std::move(sheet); replaced = true; break; }
-        }
-        if (!replaced) doc->component_sheets.emplace_back(c.scope_id, std::move(sheet));
+        weva_document::MarkupSheet taken{c.scope_id, std::move(sheet), std::move(missing)};
+        const auto known = std::find_if(doc->component_sheets.begin(), doc->component_sheets.end(),
+            [&](const auto& entry) { return entry.key == c.scope_id; });
+        if (known != doc->component_sheets.end()) *known = std::move(taken);
+        else doc->component_sheets.push_back(std::move(taken));
     }
     sheets->clear();
 }
@@ -4598,13 +4624,14 @@ weva_status weva_document_add_css(weva_document_t doc, const char* css, size_t l
 weva_status weva_document_add_css_from(weva_document_t doc, const char* css, size_t length,
                                       const char* source_url) {
     if (!doc || (!css && length > 0)) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     auto sheet = std::make_unique<Stylesheet>();
     CssParseError err;
     if (!parse_stylesheet(std::string_view(css ? css : "", length), false, sheet.get(), &err)) {
         return WEVA_ERR_PARSE;
     }
     set_stylesheet_source(sheet.get(), source_url ? source_url : "");
-    expand_document_imports(doc, sheet.get());
+    expand_document_imports(doc, sheet.get(), &doc->missing_imports);
     doc->sheets.push_back(std::move(sheet));
     // Host sheets always precede markup/component sheets, including when
     // added after load_html. Use the same order as viewport recompilation.
@@ -4617,6 +4644,7 @@ weva_status weva_document_add_css_from(weva_document_t doc, const char* css, siz
 
 weva_status weva_document_set_css(weva_document_t doc, const char* css, size_t length) {
     if (!doc || (!css && length > 0)) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     auto sheet = std::make_unique<Stylesheet>();
     CssParseError err;
     if (!parse_stylesheet(std::string_view(css ? css : "", length), false, sheet.get(), &err))
@@ -4625,10 +4653,11 @@ weva_status weva_document_set_css(weva_document_t doc, const char* css, size_t l
     // Compile from the new set so removed selectors, layers, registrations
     // and keyframes disappear. Keep live styles until the next cascade can
     // compare them, preserving interaction state and existing animation time.
+    std::vector<std::string> missing;
+    expand_document_imports(doc, sheet.get(), &missing);
+    doc->missing_imports = std::move(missing);
     doc->styles.keyframes.clear();
     doc->sheets.clear();
-    doc->missing_imports.clear();
-    expand_document_imports(doc, sheet.get());
     doc->sheets.push_back(std::move(sheet));
     rebuild_engine_sheets(doc);
     doc->pending = Invalidation::Boxes;
@@ -4636,7 +4665,7 @@ weva_status weva_document_set_css(weva_document_t doc, const char* css, size_t l
 }
 
 void weva_document_set_viewport(weva_document_t doc, int width, int height) {
-    if (!doc || width <= 0 || height <= 0) return;
+    if (!doc || width <= 0 || height <= 0 || doc->host_calls) return;
     if (width == doc->config.viewport_width && height == doc->config.viewport_height) return;
     doc->config.viewport_width = width;
     doc->config.viewport_height = height;
@@ -4649,8 +4678,6 @@ void weva_document_set_viewport(weva_document_t doc, int width, int height) {
     media.viewport_width_px = width;
     media.viewport_height_px = height;
     doc->styles.engine.set_media_context(media);
-    // A `<style media>` block answers to the viewport too.
-    collect_inline_sheets(doc);
     rebuild_engine_sheets(doc);
     // A cached texture is keyed by the box's own size and style, which does not
     // capture a viewport unit INSIDE a gradient -- a `50vw` stop on a
@@ -4667,7 +4694,7 @@ void weva_document_set_viewport(weva_document_t doc, int width, int height) {
 
 void weva_document_set_safe_area_insets(weva_document_t doc, double top, double right,
                                         double bottom, double left) {
-    if (!doc) return;
+    if (!doc || doc->host_calls) return;
     const auto px = [](double v) {
         char buf[48];
         std::snprintf(buf, sizeof(buf), "%.3fpx", std::max(0.0, v));
@@ -4686,13 +4713,12 @@ void weva_document_set_safe_area_insets(weva_document_t doc, double top, double 
     doc->styles.engine.set_env("safe-area-inset-left", l);
     // env() is substituted when a declaration is computed, so every style
     // goes through the cascade again, as on a colour-scheme change.
-    collect_inline_sheets(doc);
     rebuild_engine_sheets(doc);
     doc->pending = worst(doc->pending, Invalidation::Boxes);
 }
 
 void weva_document_set_color_scheme(weva_document_t doc, int dark) {
-    if (!doc) return;
+    if (!doc || doc->host_calls) return;
     auto media = doc->styles.engine.media_context();
     const ColorScheme scheme = dark ? ColorScheme::Dark : ColorScheme::Light;
     if (media.color_scheme == scheme) return;
@@ -4700,7 +4726,6 @@ void weva_document_set_color_scheme(weva_document_t doc, int dark) {
     doc->styles.engine.set_media_context(media);
     // `@media (prefers-color-scheme)` branches are compiled against the
     // context, so the sheets go through the compiler again, as on a resize.
-    collect_inline_sheets(doc);
     rebuild_engine_sheets(doc);
     // A scheme change is a restyle: light-dark() values move without any rule
     // changing, and a cached gradient texture keyed by style text would not
@@ -4734,10 +4759,11 @@ int weva_document_is_animating(weva_document_t doc) {
 namespace {
 // Re-sends the held key as the input clock passes the delay and then each
 // interval, catching up if a frame was long. The focus moving disarms it, so a
-// held arrow that leaves a field does not keep firing into the next one.
+// held arrow that leaves a field does not keep firing into the next one, and
+// neither does a key whose release the host never delivered.
 void advance_key_repeat(weva_document* doc, double input_seconds) {
     if (doc->repeat_key < 0 || doc->key_repeat_delay <= 0 || input_seconds <= 0) return;
-    const Element* focused_at_arm = doc->styles.state.focused;
+    if (doc->styles.state.focused != doc->repeat_focus) { doc->repeat_key = -1; return; }
     const double interval = doc->key_repeat_interval > 0 ? doc->key_repeat_interval : doc->key_repeat_delay;
     doc->repeat_countdown -= input_seconds;
     int guard = 0;
@@ -4745,7 +4771,7 @@ void advance_key_repeat(weva_document* doc, double input_seconds) {
         doc->in_key_repeat = true;
         weva_document_key(doc, doc->repeat_key, doc->repeat_modifiers, 1);
         doc->in_key_repeat = false;
-        if (doc->styles.state.focused != focused_at_arm) { doc->repeat_key = -1; break; }
+        if (doc->styles.state.focused != doc->repeat_focus) { doc->repeat_key = -1; break; }
         doc->repeat_countdown += interval;
     }
 }
@@ -4784,10 +4810,12 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                                    double input_seconds, bool publish_paint);
 
 weva_status weva_document_update_geometry(weva_document_t doc) {
+    // Also reached from inside an update, by a repeated key that moves the
+    // caret a line: that update keeps its own setting.
+    const bool cache_was_off = doc && doc->hit_cache_off;
     if (doc) { doc->hit_cache_off = true; ++doc->hit_generation; }
     const weva_status status = update_document(doc, 0, 0, false);
-    if (doc) { ++doc->hit_generation; doc->hit_cache_off = false; }
-    if (doc && status == WEVA_OK) doc->retired_nodes.clear();
+    if (doc) { ++doc->hit_generation; doc->hit_cache_off = cache_was_off; }
     return status;
 }
 
@@ -4799,7 +4827,6 @@ weva_status weva_document_update_with_input_time(weva_document_t doc, double dt_
     if (doc) { doc->hit_cache_off = true; ++doc->hit_generation; }
     const weva_status status = update_document(doc, dt_seconds, input_seconds, true);
     if (doc) { ++doc->hit_generation; doc->hit_cache_off = false; }
-    if (doc && status == WEVA_OK) doc->retired_nodes.clear();
     if (status == WEVA_OK && doc && doc->host_render && doc->host_render->unsupported_opacity_group)
         return WEVA_ERR_UNSUPPORTED;
     if (status == WEVA_OK && doc && doc->host_font) return doc->host_font->preparation_status;
@@ -4874,6 +4901,10 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                                    double input_seconds, bool publish_paint) {
     if (!doc) return WEVA_ERR_INVALID_ARGUMENT;
     if (!doc->doc) return WEVA_ERR_NOT_FOUND;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
+    // One bad frame time would stay in every running clock.
+    if (!std::isfinite(dt_seconds)) dt_seconds = 0;
+    if (!std::isfinite(input_seconds)) input_seconds = 0;
 
     // WEVA_STAGE_LOG breaks an update into its four stages. A whole-update
     // number says a change is slow; it does not say which half to look at, and
@@ -4933,6 +4964,10 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // asks for its own repaint before anything decides the pass is a no-op.
     if (dt_seconds > 0) doc->styles.state.caret_age += dt_seconds;
     if (dt_seconds > 0) snap_advance(doc, dt_seconds);
+    // Ahead of the cascade, like any other key: a repeat edits the field and
+    // moves the focus, and this update has to show both.
+    if (input_seconds > 0) doc->input_clock += input_seconds;
+    advance_key_repeat(doc, input_seconds);
     // The tooltip's wait runs on the clock alone, like the caret's blink: a
     // pointer that has stopped moving sends no more events, and the tooltip
     // still has to appear. Before the settled-document early-out, or a still
@@ -4963,6 +4998,10 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         for (const auto& e : next) if (std::find(doc->default_buttons.begin(), doc->default_buttons.end(), e) == doc->default_buttons.end()) touch(e);
         doc->default_buttons = std::move(next);
         doc->default_inputs_dirty = false;
+    } else if (!doc->styles.engine.has_default_selectors() && !doc->default_buttons.empty()) {
+        // Nobody keeps the list current until a sheet asks for :default again.
+        doc->default_buttons.clear();
+        doc->default_inputs_dirty = true;
     }
     if (doc->check_focus_after_dialog_close) {
         doc->check_focus_after_dialog_close = false;
@@ -5229,8 +5268,6 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // reveal finish before the held gesture advances the viewport.
     const bool defer_input_scroll = doc->pending >= Invalidation::Layout ||
         doc->styles.pending >= Invalidation::Layout || doc->list_follow || doc->caret_follow;
-    if (input_seconds > 0) doc->input_clock += input_seconds;
-    advance_key_repeat(doc, input_seconds);
     BoxId input_scroll_change = defer_input_scroll ? kNoBox : advance_input_autoscroll(doc,input_seconds);
     if (input_scroll_change != kNoBox) caret = caret_for(doc->styles.state);
     Invalidation pending = doc->styles.pending;
@@ -5988,8 +6025,8 @@ static void tooltip_hide(weva_document* doc) {
     if (!doc->tooltip.shown) return;
     Element* shown = doc->tooltip.shown;
     doc->tooltip.shown = nullptr;
+    weva_internal_forget_subtree(doc, *shown);
     if (Node* parent = shown->parent()) parent->remove_child(shown);
-    forget_element(doc, shown);
     doc->pending = worst(doc->pending, Invalidation::Boxes);
     doc->dom_touched = true;
 }
@@ -6902,8 +6939,7 @@ weva_element_t weva_document_focus_move(weva_document_t doc, double dx, double d
     return handle;
 }
 
-int weva_document_key(weva_document_t doc, int key, uint32_t modifiers, int down) {
-    if (!doc) return 0;
+static int send_key(weva_document_t doc, int key, uint32_t modifiers, int down) {
     if (down && key != WEVA_KEY_UP && key != WEVA_KEY_DOWN) doc->styles.state.vertical_owner = nullptr;
     if (doc->styles.state.composing && key != WEVA_KEY_OTHER) {
         if (down && key == WEVA_KEY_ESCAPE) weva_document_commit_composition(doc, "");
@@ -7113,7 +7149,7 @@ int weva_document_key(weva_document_t doc, int key, uint32_t modifiers, int down
             const int caret_before = caret;
             const auto visual_move = [&](int direction) {
                 // Text mutations may be awaiting layout when a host sends a key.
-                weva_document_update(doc, 0);
+                weva_document_update_geometry(doc);
                 const bool continuing = st.vertical_owner == focused && st.vertical_index == caret &&
                     st.vertical_version == focused->form_version();
                 double x = continuing ? st.vertical_x : std::numeric_limits<double>::quiet_NaN();
@@ -7398,6 +7434,13 @@ int weva_document_key(weva_document_t doc, int key, uint32_t modifiers, int down
     return 0;
 }
 
+int weva_document_key(weva_document_t doc, int key, uint32_t modifiers, int down) {
+    if (!doc) return 0;
+    const int taken = send_key(doc, key, modifiers, down);
+    if (!doc->in_key_repeat) doc->repeat_focus = doc->styles.state.focused;
+    return taken;
+}
+
 void weva_document_text_input(weva_document_t doc, const char* utf8) {
     weva_document_try_text_input(doc, utf8);
 }
@@ -7664,13 +7707,27 @@ constexpr size_t kMaxBindingValueBytes = size_t{64} << 20;
 // at 64M pixels, and a stylesheet or image file is far smaller than that.
 constexpr size_t kMaxAssetBytes = size_t{512} << 20;
 
+// While the host answers for a value or a file, the caller is walking the page
+// or its sheets. in_host_call() is what the calls that would change them ask.
+class HostCall {
+public:
+    explicit HostCall(weva_document* doc) : doc_(doc) { ++doc_->host_calls; }
+    ~HostCall() { --doc_->host_calls; }
+    HostCall(const HostCall&) = delete;
+    HostCall& operator=(const HostCall&) = delete;
+
+private:
+    weva_document* doc_;
+};
+
 // The host's callback, wearing the interface the substitution wants.
 class AbiBindingResolver : public BindingResolver {
 public:
-    explicit AbiBindingResolver(const weva_binding_source& source) : source_(source) {}
+    explicit AbiBindingResolver(weva_document* doc) : doc_(doc), source_(doc->binding_source) {}
 
     bool resolve(std::string_view path, std::string* out) const override {
         if (!source_.value) return false;
+        const HostCall call(doc_);
         const BindingPath key(path);
         int found = 0;
         // The two-call pattern the rest of the ABI uses: ask for the length,
@@ -7710,30 +7767,35 @@ public:
 
     int count(std::string_view path) const override {
         if (!source_.count) return -1;
+        const HostCall call(doc_);
         const BindingPath key(path);
         return source_.count(source_.user, key.c_str());
     }
 
 private:
-    const weva_binding_source& source_;
+    weva_document* doc_;
+    const weva_binding_source source_;
 };
 
 }   // namespace
 
 void weva_document_set_binding_source(weva_document_t doc, const weva_binding_source* source) {
-    if (!doc) return;
+    if (!doc || doc->host_calls) return;
     doc->has_binding_source = source != nullptr && source->value != nullptr;
     doc->binding_source = doc->has_binding_source ? *source : weva_binding_source{};
 }
 
 int weva_document_refresh_bindings(weva_document_t doc) {
-    if (!doc || !doc->doc || !doc->has_binding_source) return 0;
-    const AbiBindingResolver resolver(doc->binding_source);
-    doc->refreshing_bindings = true;
+    if (!doc || !doc->doc || !doc->has_binding_source || doc->host_calls) return 0;
+    const AbiBindingResolver resolver(doc);
     doc->binding_structure_changed = false;
-    const int changed = apply_bindings(*doc->doc, resolver, &doc->binding_templates,
-                                      &doc->binding_repeats);
-    doc->refreshing_bindings = false;
+    int changed = 0;
+    {
+        const DetachBatch batch(doc);
+        doc->refreshing_bindings = true;
+        changed = apply_bindings(*doc->doc, resolver, &doc->binding_templates, &doc->binding_repeats);
+        doc->refreshing_bindings = false;
+    }
     if (doc->binding_structure_changed) doc->reindex_new_elements();
     return changed;
 }
@@ -8462,7 +8524,7 @@ weva_status weva_document_set_focus(weva_document_t doc, weva_element_t element)
 }
 
 int weva_document_scroll(weva_document_t doc, double x, double y, double dx, double dy) {
-    if (!doc || (dx == 0 && dy == 0)) return 0;
+    if (!doc || !std::isfinite(dx) || !std::isfinite(dy) || (dx == 0 && dy == 0)) return 0;
     // A wheel over an open list moves the LIST. It sits above the document, so
     // scrolling the page under it would move the wrong thing.
     if (doc->open_select && !input_blocked(doc, doc->open_select) && select_row_at(doc, x, y) >= 0) {
@@ -8668,14 +8730,9 @@ static void forget_element(weva_document* doc, const Element* e) {
     drop(&doc->styles.state.focus_chain);
 }
 
-static void forget_elements_below(weva_document* doc, const Element& e,
-                                  std::unordered_set<const Element*>* gone) {
-    for (const Ref<Node>& c : e.children()) {
-        if (c->node_type() == NodeType::Element) {
-            forget_elements_below(doc, static_cast<const Element&>(*c), gone);
-        }
-    }
-    gone->insert(&e);
+static void forget_elements_below(weva_document* doc, const Element& e) {
+    for (const Ref<Node>& c : e.children())
+        if (c->is_element()) forget_elements_below(doc, static_cast<const Element&>(*c));
     forget_element(doc, &e);
 }
 
@@ -8696,13 +8753,23 @@ static void detach_boxes(weva_document* doc, const std::unordered_set<const Elem
     }
 }
 
-void weva_internal_forget_subtree(weva_document* doc, const Element& e) {
-    // Every removal comes through here. The subtree outlives its removal
-    // until the next update, so text views taken from the box tree stay valid.
-    doc->retired_nodes.push_back(Ref<Node>::retain(const_cast<Element*>(&e)));
+void weva_internal_detach_leaving(weva_document* doc) {
     std::unordered_set<const Element*> gone;
-    forget_elements_below(doc, e, &gone);
+    const std::function<void(const Element&)> collect = [&](const Element& e) {
+        gone.insert(&e);
+        for (const Ref<Node>& c : e.children())
+            if (c->is_element()) collect(static_cast<const Element&>(*c));
+    };
+    for (const Ref<Node>& root : doc->leaving) collect(static_cast<const Element&>(*root));
     detach_boxes(doc, gone);
+    doc->leaving.clear();
+}
+
+void weva_internal_forget_subtree(weva_document* doc, const Element& e) {
+    // Every removal comes through here.
+    const DetachBatch batch(doc);
+    doc->leaving.push_back(Ref<Node>::retain(const_cast<Element*>(&e)));
+    forget_elements_below(doc, e);
 }
 
 // Parses a fragment and hands back the nodes to put in the document. The
@@ -8950,6 +9017,7 @@ static bool diff_children(weva_document* doc, Node* live_parent, Node* fresh_par
 
 weva_status weva_document_reload_html(weva_document_t doc, const char* html, size_t length) {
     if (!doc || (!html && length > 0)) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     if (!doc->doc) return weva_document_load_html(doc, html, length);
     HtmlParseError err;
     ParseOptions opts;
@@ -8967,11 +9035,14 @@ weva_status weva_document_reload_html(weva_document_t doc, const char* html, siz
     // controls instead of disappearing when the unexpanded template arrives.
     ReloadBindings bindings;
     if (doc->has_binding_source) {
-        const AbiBindingResolver resolver(doc->binding_source);
+        const AbiBindingResolver resolver(doc);
         apply_bindings(*fresh, resolver, &bindings.templates, &bindings.repeats);
     }
     std::vector<Ref<Node>> adopted;
-    diff_children(doc, doc->doc.get(), fresh.get(), &adopted, bindings);
+    {
+        const DetachBatch batch(doc);
+        diff_children(doc, doc->doc.get(), fresh.get(), &adopted, bindings);
+    }
     // Elements that came over from the fresh tree need handles, styles and
     // boxes; adopt indexes their subtrees and asks for the rebuild.
     adopt(doc, adopted);
@@ -8999,17 +9070,16 @@ weva_status weva_document_reload_html(weva_document_t doc, const char* html, siz
 weva_status weva_element_set_html(weva_document_t doc, weva_element_t element, const char* html,
                                   size_t length) {
     if (!doc) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ERR_NOT_FOUND;
     const std::vector<Ref<Node>> old(e->children().begin(), e->children().end());
-    for (const Ref<Node>& c : old) {
-        if (c->node_type() == NodeType::Element) {
-            weva_internal_forget_subtree(doc, static_cast<const Element&>(*c));
-        } else {
-            // The element's own text boxes still view this until the update.
-            doc->retired_nodes.push_back(c);
+    {
+        const DetachBatch batch(doc);
+        for (const Ref<Node>& c : old) {
+            if (c->is_element()) weva_internal_forget_subtree(doc, static_cast<const Element&>(*c));
+            e->remove_child(c.get());
         }
-        e->remove_child(c.get());
     }
     const std::vector<Ref<Node>> added = parse_fragment(doc, html, length);
     for (const Ref<Node>& c : added) e->append_child(c.get());
@@ -9019,7 +9089,7 @@ weva_status weva_element_set_html(weva_document_t doc, weva_element_t element, c
 
 weva_element_t weva_element_append_html(weva_document_t doc, weva_element_t element,
                                         const char* html, size_t length) {
-    if (!doc) return WEVA_ELEMENT_NONE;
+    if (!doc || doc->host_calls) return WEVA_ELEMENT_NONE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ELEMENT_NONE;
     const std::vector<Ref<Node>> added = parse_fragment(doc, html, length);
@@ -9029,6 +9099,7 @@ weva_element_t weva_element_append_html(weva_document_t doc, weva_element_t elem
 
 weva_status weva_element_remove(weva_document_t doc, weva_element_t element) {
     if (!doc) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ERR_NOT_FOUND;
     Node* parent = e->parent();
@@ -9066,6 +9137,7 @@ size_t weva_document_query_all(weva_document_t doc, const char* selector, weva_e
 weva_status weva_element_set_attribute(weva_document_t doc, weva_element_t element,
                                        const char* name, const char* value) {
     if (!doc || !name) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ERR_NOT_FOUND;
     if (e->tag_name() == "dialog" && std::strcmp(name, "open") == 0 &&
@@ -9110,6 +9182,7 @@ weva_status weva_element_set_attribute(weva_document_t doc, weva_element_t eleme
 weva_status weva_element_set_text(weva_document_t doc, weva_element_t element,
                                   const char* text) {
     if (!doc) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ERR_NOT_FOUND;
     bool had_text = false;
@@ -9122,7 +9195,7 @@ weva_status weva_element_set_text(weva_document_t doc, weva_element_t element,
     // The text owner itself still takes the full path below.
     doc->text_write_keeps_selectors = text_keeps_selector_inputs(*e, had_text, text && *text,
                                                                  doc->styles.engine.uses_empty());
-    const bool replaced = replace_text(*e, text ? text : "", &doc->retired_nodes);
+    const bool replaced = replace_text(*e, text ? text : "");
     doc->text_write_keeps_selectors = false;
     if (!replaced) {
         // Setting textarea default text replaces its selection even when the
@@ -9393,10 +9466,15 @@ size_t weva_document_css_diagnostics(weva_document_t doc, char* buffer, size_t c
         if (!text.empty()) text += '\n';
         text += "Ignored @" + name + ": unsupported stylesheet rule.";
     }
-    for (const auto& url : doc->missing_imports) {
-        if (!text.empty()) text += '\n';
-        text += "Could not load @import \"" + url + "\": the asset reader returned nothing.";
-    }
+    const auto report = [&](const std::vector<std::string>& urls) {
+        for (const auto& url : urls) {
+            if (!text.empty()) text += '\n';
+            text += "Could not load @import \"" + url + "\": the asset reader returned nothing.";
+        }
+    };
+    report(doc->missing_imports);
+    for (const auto* sheets : {&doc->inline_sheets, &doc->component_sheets})
+        for (const auto& entry : *sheets) report(entry.missing_imports);
     if (buffer && capacity) {
         const size_t n = std::min(text.size(), capacity - 1);
         if (n) std::memcpy(buffer, text.data(), n);
@@ -9458,8 +9536,9 @@ weva_status weva_document_set_asset_reader(weva_document_t doc, weva_asset_reade
         doc->images.set_reader({});
         return WEVA_OK;
     }
-    doc->images.set_reader([reader, user_data](const std::string& path,
-                                               std::vector<uint8_t>* out) {
+    doc->images.set_reader([doc, reader, user_data](const std::string& path,
+                                                    std::vector<uint8_t>* out) {
+        const HostCall call(doc);
         // Two calls: the size, then the bytes. A host that cannot answer the
         // first returns 0 and the image is a miss, cached as one.
         const size_t size = reader(user_data, path.c_str(), nullptr, 0);
@@ -9570,6 +9649,7 @@ static std::string declaration_property(std::string_view decl) {
 weva_status weva_element_set_style(weva_document_t doc, weva_element_t element,
                                    const char* property, const char* value) {
     if (!doc || !property || !*property) return WEVA_ERR_INVALID_ARGUMENT;
+    if (doc->host_calls) return WEVA_ERR_INVALID_STATE;
     Element* e = doc->element_at(element);
     if (!e) return WEVA_ERR_NOT_FOUND;
 

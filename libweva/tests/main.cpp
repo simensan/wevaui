@@ -466,6 +466,15 @@
     X(test_abi_tab_navigation) \
     X(test_abi_embedded_focus_and_text) \
     X(test_abi_key_repeat) \
+    X(test_abi_key_repeat_edits_a_textarea) \
+    X(test_abi_key_repeat_keeps_other_changes) \
+    X(test_abi_key_repeat_stops_when_focus_moves) \
+    X(test_abi_text_is_readable_after_it_changed) \
+    X(test_abi_tooltip_leaves_no_boxes_behind) \
+    X(test_abi_default_button_outlives_its_form) \
+    X(test_abi_host_callbacks_cannot_change_the_page) \
+    X(test_abi_missing_import_is_reported_once) \
+    X(test_abi_ignores_times_and_offsets_that_are_not_numbers) \
     X(test_abi_double_click) \
     X(test_abi_text_properties) \
     X(test_abi_font_family_names) \

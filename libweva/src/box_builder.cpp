@@ -126,10 +126,10 @@ bool is_inline_level_block(DisplayKind d) {
 std::string_view BoxBuilder::transformed_text(std::string_view text,
                                               const ComputedStyle* style) {
     const std::string_view mode = get(style, kId_text_transform);
-    if (mode.empty() || mode == "none" || text.empty()) return text;
+    if (mode.empty() || mode == "none" || text.empty()) return tree_->own_text(text);
     const bool upper = mode == "uppercase", lower = mode == "lowercase",
                capitalize = mode == "capitalize";
-    if (!upper && !lower && !capitalize) return text;
+    if (!upper && !lower && !capitalize) return tree_->own_text(text);
     std::string out;
     out.reserve(text.size());
     bool at_word_start = true;
@@ -168,7 +168,7 @@ std::string_view BoxBuilder::transformed_text(std::string_view text,
         // a word starts after whitespace or punctuation (§2.1 "word" per UA).
         at_word_start = !(letter || digit || c == '\'');
     }
-    return tree_->own_text(std::move(out));
+    return tree_->own_text(out);
 }
 
 BoxId BoxBuilder::new_block_box_for(DisplayKind display, const Element* e,
@@ -246,7 +246,6 @@ void BoxBuilder::append_node_as_block_child(const Node& node, const ComputedStyl
         const BoxId id = tree_->create(BoxKind::Text, (*tree_)[parent].element, parent_style);
         Box& b = (*tree_)[id];
         b.text = transformed_text(tn.data(), parent_style);
-        b.source_node = &tn;
         tree_->append_child(parent, id);
         return;
     }
@@ -421,7 +420,7 @@ void BoxBuilder::build_children(const Element& element, const ComputedStyle* sty
             label = "\xC2\xA0"; // Empty group headings still occupy a line.
         if (!label.empty()) {
             const BoxId text = tree_->create(BoxKind::Text, &element, style);
-            (*tree_)[text].text = transformed_text(tree_->own_text(std::move(label)), style);
+            (*tree_)[text].text = transformed_text(label, style);
             tree_->append_child(parent, text);
         }
     }
@@ -582,7 +581,7 @@ void BoxBuilder::maybe_inject_list_marker(const Element& e, const ComputedStyle*
         const BoxId marker = tree_->create(BoxKind::Block, nullptr, marker_style);
         Box& m = (*tree_)[marker];
         m.is_inline_block = true;
-        m.list_marker_image = tree_->own_text(std::string(image));
+        m.list_marker_image = tree_->own_text(image);
         m.pseudo_host = &e;
         m.is_list_marker_outside = outside;
         tree_->append_child(parent, marker);
@@ -959,9 +958,8 @@ void BoxBuilder::inject_pseudo(const Element& host, const ComputedStyle* host_st
 
     BoxId text_box = kNoBox;
     if (!text.empty()) {
-        const std::string_view owned = tree_->own_text(std::move(text));
         text_box = tree_->create(BoxKind::Text, nullptr, ps);
-        (*tree_)[text_box].text = transformed_text(owned, ps);
+        (*tree_)[text_box].text = transformed_text(text, ps);
     }
 
     if (establishes_block_box(disp) || is_inline_level_block(disp) || is_table_display(disp) ||
@@ -992,7 +990,6 @@ void BoxBuilder::append_inline_child(const Node& node, const ComputedStyle* pare
         const BoxId id = tree_->create(BoxKind::Text, (*tree_)[parent].element, parent_style);
         Box& b = (*tree_)[id];
         b.text = transformed_text(tn.data(), parent_style);
-        b.source_node = &tn;
         tree_->append_child(parent, id);
         return;
     }

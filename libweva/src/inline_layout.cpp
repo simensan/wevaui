@@ -585,7 +585,7 @@ void truncate_line_with_ellipsis(BoxTree* tree, BoxId line, double content_width
         // arena is where every other generated string goes.
         std::string cut(text.substr(0, keep));
         cut += kEllipsis;
-        r.text = tree->own_text(std::move(cut));
+        r.text = tree->own_text(cut);
         r.width = kept_width + ellipsis_width;
 
         // Everything after it is gone: it was past the edge anyway.
@@ -1362,7 +1362,6 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             Box& r = (*tree)[run];
             r.text = f.is_tab ? std::string_view(" ") : f.text;
             r.preserved_tab = f.is_tab;
-            r.source_node = (*tree)[f.item->source_run].source_node;
             r.source_control = (*tree)[f.item->source_run].source_control;
             const Box& original = (*tree)[f.item->source_run];
             const uintptr_t display = reinterpret_cast<uintptr_t>(original.text.data());
@@ -1628,7 +1627,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                     }
                 }
                 if (next > cursor) {
-                    const std::string_view text = tree->own_text(std::move(best));
+                    const std::string_view text = tree->own_text(best);
                     first_piece = false;
                     grow_line_metrics(it);
                     line.push_back({&it, text, false, pen, best_w});
