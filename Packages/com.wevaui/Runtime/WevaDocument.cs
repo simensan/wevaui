@@ -168,6 +168,7 @@ namespace Weva
         /// <summary>What <c>env(safe-area-inset-*)</c> resolves to, in document pixels. FollowScreenSafeArea sets this from Screen.safeArea.</summary>
         public void SetSafeAreaInsets(float top, float right, float bottom, float left)
         {
+            _safeInsets = (top, right, bottom, left);
             _doc?.SetSafeAreaInsets(top, right, bottom, left);
         }
 
@@ -270,6 +271,8 @@ namespace Weva
             _fonts.Install(_doc, face);
             foreach (var family in _fontFamilies) _fonts.RegisterFontFamily(_doc, family.Key, _fonts.Adopt(family.Value));
             if (_assetReader != null) _doc.AssetReader = _assetReader;
+            _doc.SetSafeAreaInsets(_safeInsets.top, _safeInsets.right, _safeInsets.bottom, _safeInsets.left);
+            SyncSafeArea();
             _renderer = new NativeDocumentRenderer();
             Reload();
         }
@@ -642,27 +645,29 @@ namespace Weva
 #endif
 
         /// <summary>
-        /// Feed <c>Screen.safeArea</c> to the document each frame it changes, scaled to
-        /// the document's viewport, so <c>env(safe-area-inset-*)</c> pads around a notch
+        /// Feed <c>Screen.safeArea</c> to the document when it or the viewport changes,
+        /// scaled to the viewport, so <c>env(safe-area-inset-*)</c> pads around a notch
         /// or a system bar. Off by default: a desktop has no insets.
         /// </summary>
         public bool FollowScreenSafeArea;
-        private Rect _lastSafeArea = new Rect(-1, -1, -1, -1);
+        // What the document was last given, for the next one: disabling releases it.
+        private (float top, float right, float bottom, float left) _safeInsets;
+        /// <summary>The safe area in screen pixels; a test replaces it.</summary>
+        internal static Func<Rect> ScreenSafeArea = () => Screen.safeArea;
 
         private void SyncSafeArea()
         {
             if (!FollowScreenSafeArea) return;
-            Rect safe = Screen.safeArea;
-            if (safe == _lastSafeArea) return;
-            _lastSafeArea = safe;
+            Rect safe = ScreenSafeArea();
             float sw = Math.Max(1, Screen.width), sh = Math.Max(1, Screen.height);
             float sx = _width / sw, sy = _height / sh;
             // Unity's safeArea origin is the bottom-left corner of the screen.
-            _doc.SetSafeAreaInsets(
-                Math.Max(0, sh - (safe.y + safe.height)) * sy,
-                Math.Max(0, sw - (safe.x + safe.width)) * sx,
-                Math.Max(0, safe.y) * sy,
-                Math.Max(0, safe.x) * sx);
+            var insets = (
+                top: Math.Max(0, sh - (safe.y + safe.height)) * sy,
+                right: Math.Max(0, sw - (safe.x + safe.width)) * sx,
+                bottom: Math.Max(0, safe.y) * sy,
+                left: Math.Max(0, safe.x) * sx);
+            if (insets != _safeInsets) SetSafeAreaInsets(insets.top, insets.right, insets.bottom, insets.left);
         }
 
         private void Update()
@@ -920,6 +925,7 @@ namespace Weva
             _width = width;
             _height = height;
             _doc.SetViewport(width, height);
+            SyncSafeArea();
             _doc.Update(0);
         }
 
