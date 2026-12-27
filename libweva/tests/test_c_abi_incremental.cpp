@@ -3577,6 +3577,24 @@ void test_abi_incremental_vertical_grid_item() {
         {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
 }
 
+// Auto margins around something whose size changes, or whose container's does.
+void test_abi_incremental_auto_margins() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* display : {"flex", "flex;flex-direction:column", "flex;flex-wrap:wrap-reverse", "grid",
+                                "grid;grid-template-columns:auto auto"})
+        for (const char* margin : {"auto", "auto 0", "0 auto", "auto 3px 0 auto"}) {
+            const std::string html = std::string("<div id=w style='display:") + display + "'><div id=a style='margin:" +
+                margin + "'><p id=t>aa</p></div><div id=b style='margin:" + margin +
+                ";width:50px'><p id=u>aa</p></div><p id=v>aaa</p></div>" + rest;
+            check_steps_match_fresh(margin, html.c_str(),
+                "p{margin:0;background:#345}#w{width:300px;min-height:90px;padding:9px;background:#567}#a,#b{background:#123}",
+                {{"#t", nullptr, "aaaaa aaaa aaaa aaaaa aa aaaa"}, {"#u", "style", "padding:7px"}, {"#u", "style", "height:30px"},
+                 {"#v", "style", "height:130px"}, {"#t", nullptr, "a"}, {"#w", "style", (std::string("height:200px;display:") + display).c_str()},
+                 {"#u", nullptr, "aaa"}, {"#t", "style", "width:70px"}});
+        }
+}
+
 // An edit behind an ellipsis changes nothing in sight of its own box, but the
 // room the text asks for.
 void test_abi_incremental_text_behind_an_ellipsis() {
