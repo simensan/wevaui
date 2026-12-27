@@ -299,6 +299,27 @@ namespace Weva.Tests.EditorTests.Native
             Assert.That(NativeBindings.Format(null), Is.EqualTo(""));
         }
 
+        private sealed class Unnamed
+        {
+            public override string ToString() => null;
+        }
+
+        private sealed class Unformatted : System.IFormattable
+        {
+            public string ToString(string format, System.IFormatProvider provider) => null;
+        }
+
+        [Test]
+        public void AValueWithoutTextIsEmptyText()
+        {
+            _doc.LoadHtml("<p id=a>[{{ Item }}]</p><p id=b>[{{ Amount }}]</p>");
+            using var bindings = new NativeBindings(new Dictionary<string, object> { ["Item"] = new Unnamed(), ["Amount"] = new Unformatted() });
+            bindings.Install(_doc);
+            _doc.Update(0);
+            Assert.That(Text("#a"), Is.EqualTo("[]"));
+            Assert.That(Text("#b"), Is.EqualTo("[]"));
+        }
+
         public sealed class Controller
         {
             public readonly List<string> Calls = new List<string>();
