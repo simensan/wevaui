@@ -1075,19 +1075,22 @@ void size_tracks(std::vector<Track>* tracks, double available, double gap,
 
 // CSS Box Alignment §6: an item's alignment in one axis is its own
 // `*-self` value, falling back to the container's `*-items`; `auto` and
-// `normal` mean `stretch` for a grid item. The place-* shorthands are
-// expanded to these longhands by the cascade.
-std::string_view self_alignment(const ComputedStyle* item, const ComputedStyle* container,
-                                bool block_axis) {
-    if (has_auto_margin(item, block_axis)) return "start";
-    std::string_view v = get(item, block_axis ? kId_align_self : kId_justify_self);
+// `normal` mean `stretch` for a grid item, but an image keeps its size (CSS
+// Grid §6.2). The place-* shorthands are expanded to these longhands by the
+// cascade.
+std::string_view self_alignment(const Box& item, const ComputedStyle* container, bool block_axis) {
+    if (has_auto_margin(item.style, block_axis)) return "start";
+    std::string_view v = get(item.style, block_axis ? kId_align_self : kId_justify_self);
     if (v.empty() || iequals(v, "auto") || iequals(v, "normal")) {
-        v = get(container, block_axis ? kId_align_items : kId_justify_items);
+        const int items = block_axis ? kId_align_items : kId_justify_items;
+        v = get(container, items);
+        // Nobody asked for the stretch: the initial value stands for `normal`.
+        if (item.intrinsic_height > 0 && !(container && container->contains(items))) return "start";
     }
     // `legacy` is justify-items' initial value and behaves as normal.
     if (v.empty() || iequals(v, "auto") || iequals(v, "normal") || iequals(v, "legacy") ||
         iequals(v, "baseline")) {
-        return "stretch";
+        return item.intrinsic_height > 0 ? "start" : "stretch";
     }
     if (iequals(v, "flex-start") || iequals(v, "self-start") || iequals(v, "left")) return "start";
     if (iequals(v, "flex-end") || iequals(v, "self-end") || iequals(v, "right")) return "end";
@@ -1592,7 +1595,7 @@ bool independent_stretched_item(const Box& item, const ComputedStyle* parent_sty
     return (width.empty() || iequals(width, "auto")) &&
         (minimum.empty() || iequals(minimum, "auto") || minimum == "0" || minimum == "0px") &&
         iequals(get(item.style, kId_max_width), "none") &&
-        is_stretch(self_alignment(item.style, parent_style, false)) &&
+        is_stretch(self_alignment(item, parent_style, false)) &&
         !try_resolve_aspect_ratio(item.style, &ratio) &&
         item.intrinsic_width == 0 && item.intrinsic_height == 0 &&
         !wants_subgrid(item.style, kId_grid_template_columns) &&
@@ -1960,14 +1963,14 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         const std::string_view height_raw = get(b.style, kId_height);
         const bool auto_height = height_raw.empty() || iequals(height_raw, "auto");
         if (auto_height && has_ratio(b) && row_is_definite(p) &&
-            is_stretch(self_alignment(b.style, style, true))) {
+            is_stretch(self_alignment(b, style, true))) {
             // The block axis will be stretched at placement; the width follows
             // from it there. Lay out at the cell width for now so the box
             // model is resolved.
             if (std::fabs(b.width - target_w) > 1e-9) block->relayout_at(p.box, target_w);
             return;
         }
-        if (is_stretch(self_alignment(b.style, style, false))) {
+        if (is_stretch(self_alignment(b, style, false))) {
             if (std::fabs(b.width - target_w) > 1e-9) block->relayout_at(p.box, target_w);
             return;
         }
@@ -2052,7 +2055,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
             const std::string_view height_raw = get(b.style, kId_height);
             if (!(width_raw.empty() || iequals(width_raw, "auto"))) continue;
             if (!(height_raw.empty() || iequals(height_raw, "auto"))) continue;
-            if (!is_stretch(self_alignment(b.style, style, true))) continue;
+            if (!is_stretch(self_alignment(b, style, true))) continue;
             const double h =
                 span_size(rows, p.row, p.row_span, row_gap) - b.margin_top - b.margin_bottom;
             if (h <= 0) continue;
@@ -2105,8 +2108,8 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         // item fills its cell; a definite size, or any other keyword, keeps
         // the item's own size and offsets it within the cell.
         const Box& before = (*tree)[p.box];
-        const std::string_view justify = self_alignment(before.style, style, false);
-        const std::string_view align = self_alignment(before.style, style, true);
+        const std::string_view justify = self_alignment(before, style, false);
+        const std::string_view align = self_alignment(before, style, true);
         const std::string_view height_raw = get(before.style, kId_height);
         const bool auto_height = height_raw.empty() || iequals(height_raw, "auto");
         const std::string_view width_raw = get(before.style, kId_width);

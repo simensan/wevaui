@@ -71,6 +71,9 @@ clones rows from it, or a custom element instantiates it.
 - **Image:** `src`, `alt`, `width`, `height`. Image URLs resolve through the
   document's file reader or `AssetReader`; linked CSS keeps its own base path.
   See [images and files](AuthoringGuide.md#9-images-and-files).
+  An absolutely positioned image with both insets of an axis, no size and no
+  auto margin there, is stretched between them. A browser keeps its own size;
+  set `width` and `height` to `100%` for a page that looks the same in both.
 - **Event hooks:** `on-click`, `on-change`, `on-input`, `on-submit`,
   `on-focus`, `on-blur`, plus the pointer/keyboard/scroll kinds — bind to C#
   methods on the controller.

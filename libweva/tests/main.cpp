@@ -272,6 +272,9 @@
     X(test_keyword_widths_of_flex_items) \
     X(test_height_of_fitted_column_items) \
     X(test_relative_percentage_offsets) \
+    X(test_automatic_minimum_of_a_ratio) \
+    X(test_ratio_of_stretched_flex_items) \
+    X(test_inline_controls_keep_their_size) \
     X(test_auto_repeat_beside_other_tracks) \
     X(test_percentage_row_gap) \
     X(test_percentages_in_fitted_boxes) \
@@ -316,6 +319,7 @@
     X(test_blur_flat_matches_full) \
     X(test_blur_matches_scalar) \
     X(test_replaced_img) \
+    X(test_replaced_img_bounds) \
     X(test_border_image) \
     X(test_border_image_shorthand) \
     X(test_background_shorthand) \
@@ -660,6 +664,7 @@
     X(test_hostile_gradient_stops) \
     X(test_hostile_text_shadow_textures) \
     X(test_hostile_nested_intrinsic_layout_reading_heights) \
+    X(test_hostile_nested_aspect_ratios) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
     X(test_html_end_tag_scope_matches_chrome) \

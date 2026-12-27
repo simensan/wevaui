@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -136,6 +137,7 @@ const int kId_grid_template_rows = CssPropertyRegistry::instance().id_of("grid-t
 const int kId_clear = CssPropertyRegistry::instance().id_of("clear");
 const int kId_contain = CssPropertyRegistry::instance().id_of("contain");
 const int kId_container_type = CssPropertyRegistry::instance().id_of("container-type");
+const int kId_flex_direction = CssPropertyRegistry::instance().id_of("flex-direction");
 const int kId_contain_intrinsic_height = CssPropertyRegistry::instance().id_of("contain-intrinsic-height");
 const int kId_contain_intrinsic_size = CssPropertyRegistry::instance().id_of("contain-intrinsic-size");
 const int kId_contain_intrinsic_width = CssPropertyRegistry::instance().id_of("contain-intrinsic-width");
@@ -802,6 +804,20 @@ double contain_intrinsic_height(const ComputedStyle* style, const LayoutContext&
     return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : -1;
 }
 
+// `overflow: clip` cuts without making a scroll container (CSS Overflow §3).
+bool is_scroll_container(const Box& b) {
+    const auto scrolls = [](std::string_view v) { return v == "hidden" || v == "auto" || v == "scroll" || v == "overlay"; };
+    return b.style && (scrolls(get(b.style, kId_overflow_x)) || scrolls(get(b.style, kId_overflow_y)));
+}
+
+// Whether a height that comes from the aspect ratio gives way to taller
+// contents: not with a min-height, nor in a scroller (css-sizing-4 §4.2).
+bool grows_past_ratio(const Box& b) {
+    double ratio = 0;
+    return b.style && !b.definite_height && try_resolve_aspect_ratio(b.style, &ratio) && !is_scroll_container(b) &&
+           (!b.style->contains(kId_min_height) || get(b.style, kId_min_height) == "auto");
+}
+
 bool has_non_visible_overflow(const Box& b) {
     if (!b.style) return false;
     const std::string_view ox = get(b.style, kId_overflow_x);
@@ -1258,49 +1274,92 @@ void BlockLayout::size_atoms(std::vector<InlineItem>* items, double available_wi
     }
 }
 
+namespace {
+
+// A content size within its minimum and maximum; the minimum wins.
+struct Bounds {
+    double minimum = 0, maximum = std::numeric_limits<double>::infinity();
+    double clamp(double size) const { return std::max(minimum, std::min(size, maximum)); }
+};
+
+// CSS 2.1 §10.4, the table for a replaced element with both sizes auto: it
+// keeps its ratio unless a minimum on one axis meets a maximum on the other.
+void constrain_replaced(double* width, double* height, const Bounds& w, const Bounds& h) {
+    const double iw = *width, ih = *height;
+    const double max_w = std::max(w.minimum, w.maximum), max_h = std::max(h.minimum, h.maximum);
+    double scale = 1;
+    if (iw > max_w || ih > max_h) scale = std::min(max_w / iw, max_h / ih);
+    else if (iw < w.minimum || ih < h.minimum) scale = std::max(w.minimum / iw, h.minimum / ih);
+    *width = w.clamp(iw * scale);
+    *height = h.clamp(ih * scale);
+}
+
+// Sizes a replaced element from its intrinsic size.
+//
+// CSS 2.1 §10.3.2 and §10.6.2: an `auto` width is the intrinsic width, an
+// `auto` height the intrinsic height, and when exactly one is stated the other
+// follows through the ratio: the image's own, or `aspect-ratio` without `auto`.
+//
+// Shared, because an <img> reaches layout through more than one door: a block
+// or inline-block shrinking to fit, and a flex item, which flex measures
+// through layout_block and never through shrink_to_fit.
+void size_replaced_box(BoxTree* tree, BoxId id, const DecodedImage& image, const LayoutContext& ctx,
+                       double font_size, double available_width) {
+    Box& b = (*tree)[id];
+    const double iw = std::max(1, image.width);
+    double ih = std::max(1, image.height), ratio = 0;
+    if (try_resolve_aspect_ratio(b.style, &ratio) &&
+        get(b.style, kId_aspect_ratio).find("auto") == std::string_view::npos)
+        ih = iw / ratio;
+    const double width_frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
+    const double height_frame = vertical_frame(b);
+    Bounds widths, heights;
+    if (b.style) {
+        const bool border_box = is_border_box(b.style);
+        const auto set = [&](double* bound, const ResolvedLength& r, double frame) {
+            if (r.kind == LengthKind::Length) *bound = std::max(0.0, r.pixels - (border_box ? frame : 0));
+        };
+        set(&widths.minimum, resolve_length(b.style, kId_min_width, ctx, font_size, available_width), width_frame);
+        set(&widths.maximum, resolve_length(b.style, kId_max_width, ctx, font_size, available_width), width_frame);
+        BoxModelMemo::HeightEntry uncached;
+        const auto& bounds = resolved_heights(tree, id, ctx, font_size, &uncached);
+        set(&heights.minimum, bounds.minimum, height_frame);
+        set(&heights.maximum, bounds.maximum, height_frame);
+    }
+    const LengthKind w = resolve_length(b.style, kId_width, ctx, font_size, available_width).kind;
+    const bool have_w = w == LengthKind::Length || w == LengthKind::Percent;
+    const bool have_h = b.definite_height;
+    // Keep the content contribution independent of later flexed sizes. An
+    // image has no child boxes for min-/max-content measurement to walk. What
+    // bounds the height bounds the contribution too, through the ratio.
+    const double natural_height = have_h ? std::max(0.0, b.height - height_frame) : heights.clamp(ih);
+    b.intrinsic_width = iw * natural_height / ih;
+    b.intrinsic_height = natural_height > 0 ? natural_height : ih;
+    if (have_w && have_h) return;   // both stated; nothing to infer
+    if (have_w) {
+        b.height = heights.clamp(b.content_width() * ih / iw) + height_frame;
+        return;
+    }
+    double width = iw, height = ih;
+    if (have_h) {
+        width = widths.clamp(b.intrinsic_width);
+    } else {
+        constrain_replaced(&width, &height, widths, heights);
+        b.height = height + height_frame;
+    }
+    b.width = width + width_frame;
+    // The box model centred the width a block fills, not this one.
+    if (b.kind == BoxKind::Block && !b.is_inline_block && !b.is_float() && !is_out_of_flow(b) &&
+        get(b.style, kId_margin_left) == "auto" && get(b.style, kId_margin_right) == "auto")
+        b.margin_left = b.margin_right = std::max(0.0, available_width - b.width) * 0.5;
+}
+
+} // namespace
+
 // The image an <img> shows, or null.
 //
 // Resolved here rather than in the box builder because the builder has no
-// LayoutContext and so no way to reach the store -- and this is the only place
-// the answer is needed, since a replaced element's `auto` size IS its
-// intrinsic size and nothing else in layout can supply one.
-// Sizes a replaced element from its intrinsic size, and says whether it did.
-//
-// CSS 2.2 s10.3.2 and s10.6.2: an `auto` width is the intrinsic width, an
-// `auto` height the intrinsic height, and when exactly one is stated the other
-// follows through the intrinsic ratio.
-//
-// Shared, because an <img> reaches layout through more than one door: a block
-// or inline-block shrinking to fit, and a FLEX ITEM, which flex measures
-// through layout_block and never through shrink_to_fit. Sizing it in only one
-// of them left every image inside a flex row at zero height while the same
-// image in a plain div was right -- the shape of bug that survives a unit
-// suite and dies the moment someone renders a page and looks at it.
-bool size_replaced_box(Box& b, const DecodedImage& image, const LayoutContext& ctx,
-                       double font_size) {
-    const double iw = std::max(1, image.width);
-    const double ih = std::max(1, image.height);
-    const double width_frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
-    const double height_frame = b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
-    const ResolvedLength w = resolve_length(b.style, kId_width, ctx, font_size, std::nullopt);
-    const bool have_w = w.kind == LengthKind::Length || w.kind == LengthKind::Percent;
-    const bool have_h = b.definite_height;
-    // Keep the content contribution independent of later flexed sizes. An
-    // image has no child boxes for min-/max-content measurement to walk.
-    b.intrinsic_width = have_h ? std::max(0.0, b.height - height_frame) * iw / ih : iw;
-    b.intrinsic_height = ih;
-    if (have_w && have_h) return false;   // both stated; nothing to infer
-    if (have_w) {
-        b.height = b.content_width() * (ih / iw) + height_frame;
-    } else if (have_h) {
-        b.width = b.intrinsic_width + width_frame;
-    } else {
-        b.width = iw + width_frame;
-        b.height = ih + height_frame;
-    }
-    return true;
-}
-
+// LayoutContext and so no way to reach the store.
 const DecodedImage* replaced_image(const Box& box, const LayoutContext& ctx) {
     if (!ctx.images) return nullptr;
     // A list-style-image marker is an image with no element of its own.
@@ -1377,7 +1436,7 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width, const Comput
         // height from the intrinsic ratio -- the case every `img { width: 100% }`
         // in every stylesheet relies on.
         if (const DecodedImage* image = replaced_image((*tree_)[id], ctx_)) {
-            size_replaced_box((*tree_)[id], *image, ctx_, fs);
+            size_replaced_box(tree_, id, *image, ctx_, fs, available_width);
             return fs;
         }
         // An explicit width needs no probing: apply_box_model already resolved
@@ -1421,7 +1480,7 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width, const Comput
     // empty box and laid every <img> out at zero, which is why none of them
     // have ever been visible.
     if (const DecodedImage* image = replaced_image((*tree_)[id], ctx_)) {
-        size_replaced_box((*tree_)[id], *image, ctx_, fs);
+        size_replaced_box(tree_, id, *image, ctx_, fs, available_width);
         return fs;
     }
 
@@ -1612,8 +1671,9 @@ void BlockLayout::relayout_content_at(BoxId id, double width, double font_size,
         // There is no text content to reflow, but an auto height follows the
         // intrinsic ratio unless the parent also imposed the height.
         if (!b.cross_size_imposed && !b.definite_height && b.intrinsic_width > 0)
-            b.height = b.content_width() * b.intrinsic_height / b.intrinsic_width +
-                       b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
+            b.height = bounded_content_height(tree_, id, ctx_, font_size,
+                                              b.content_width() * b.intrinsic_height / b.intrinsic_width) +
+                       vertical_frame(b);
         return;
     }
     // Match initial layout's empty-box path. Flex/grid commonly impose an
@@ -1737,7 +1797,7 @@ void BlockLayout::layout_block(BoxId id, double available_width,
     // image. This is the path a FLEX ITEM takes -- flex measures its items
     // through layout_block, never through shrink_to_fit.
     if (const DecodedImage* image = replaced_image((*tree_)[id], ctx_)) {
-        size_replaced_box((*tree_)[id], *image, ctx_, fs);
+        size_replaced_box(tree_, id, *image, ctx_, fs, available_width);
         return;
     }
 
@@ -2012,7 +2072,25 @@ void BlockLayout::layout_content_uncached(BoxId id, double font_size, double con
         // A definite content height lets the cross axis centre against the
         // container; a negative one means "content-derived".
         const double definite_h = definite_flow_content_height(tree_, id, ctx_);
-        const double h = layout_flex(tree_, id, content_w, definite_h, ctx_, this);
+        double h = layout_flex(tree_, id, content_w, definite_h, ctx_, this);
+        if (definite_h >= 0 && grows_past_ratio((*tree_)[id]) && !(*tree_)[id].cross_size_imposed) {
+            // Contents that run over, or that a column has shrunk to fit.
+            double top = top_inner, bottom = top_inner + definite_h, shrunk = 0;
+            for (BoxId c : tree_->children(id)) {
+                const Box& child = (*tree_)[c];
+                if (is_out_of_flow(child)) continue;
+                top = std::min(top, child.y - child.margin_top);
+                bottom = std::max(bottom, child.y + child.height + child.margin_bottom);
+                shrunk += child.parent_layout_input.height - child.height;
+            }
+            const std::string_view direction = get(own_style, kId_flex_direction);
+            const bool column = direction == "column" || direction == "column-reverse";
+            if (bottom - top > definite_h + 1e-6 || (column && shrunk > 1e-6)) {
+                h = layout_flex(tree_, id, content_w, -1, ctx_, this);
+                h = std::max(definite_h, bounded_content_height(tree_, id, ctx_, font_size, h));
+                layout_flex(tree_, id, content_w, h, ctx_, this);
+            }
+        }
         finalize_block_size(id, font_size, top_inner + h);
         return;
     }
@@ -2317,8 +2395,10 @@ void BlockLayout::finalize_block_size(BoxId id, double font_size, double content
     const auto& heights = resolved_heights(tree_, id, ctx_, font_size, &uncached);
     const double frame = vertical_frame(box);
     const std::optional<double> styled = height_from_style(box, heights);
-    const double computed = styled ? *styled
-        : bounded_height(box, heights, content_bottom_y + box.padding_bottom + box.border_bottom);
+    double computed = styled.value_or(0);
+    if (!styled || grows_past_ratio(box))
+        computed = std::max(computed, bounded_height(box, heights,
+                                                     content_bottom_y + box.padding_bottom + box.border_bottom));
     box.height = computed;
 
     // A <button> vertically centres a single line of content inside an explicit

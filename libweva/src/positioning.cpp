@@ -542,15 +542,20 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
     // Both edges pinned and no explicit size: the box stretches between them.
     // Block layout sized it against its parent as if it were in flow, and may
     // not have laid out its contents at all.
-    const bool stretch_w = horiz_pinned && auto_width;
+    // An image keeps its own size on an axis with an auto margin, which centres
+    // it. Without one it is stretched like any other box: CSS 2.1 §10.3.8 and
+    // Chrome keep its own size there too, but pages have come to rely on this.
+    const bool replaced = block && (auto_width || auto_height) && replaced_image((*tree)[id], ctx);
+    const bool stretch_w = horiz_pinned && auto_width && !(replaced && has_auto_margin(style, false));
     // With a ratio the width decides the height.
     double ratio = 0;
     const bool has_ratio = (auto_height ? vert_pinned : auto_width) &&
                            try_resolve_aspect_ratio(style, &ratio) && ratio > 0;
-    const bool stretch_h = vert_pinned && auto_height && !(has_ratio && (stretch_w || !auto_width));
+    const bool stretch_h = vert_pinned && auto_height && !(replaced && has_auto_margin(style, true)) &&
+                           !(has_ratio && (stretch_w || !auto_width));
     const double laid_out_width = (*tree)[id].width;
     bool stale = block && block->defers_to_positioning(id);
-    if (block && (auto_width ? !horiz_pinned : block->has_intrinsic_width_keyword(id))) {
+    if (block && (auto_width ? !stretch_w : (replaced && !stretch_h) || block->has_intrinsic_width_keyword(id))) {
         // CSS 2.1 §10.3.7: shrink-to-fit in what the given insets leave, or
         // else the static position. A grid's own static position is its whole
         // padding box.
@@ -611,7 +616,7 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
     }
     const double height = bounded(given.value_or((*tree)[id].height), kId_min_height, kId_max_height,
                                   cb.height, frame);
-    if (given && auto_width && !stretch_w) {
+    if ((given || (replaced && height != (*tree)[id].height)) && auto_width && !stretch_w) {
         const Box& b = (*tree)[id];
         const double w_frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
         if (has_ratio && is_border_box(style)) width = height * ratio;

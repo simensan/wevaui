@@ -38,7 +38,8 @@ Row sizing supports `min-content` / `max-content` probes, and the flex
 distribution loop freezes constrained items and redistributes remaining space.
 Remaining limits include:
 
-- `aspect-ratio` transfer during flex sizing is incomplete.
+- An item with an `aspect-ratio` takes its width from the row only in a single
+  row of known height that stretches it.
 - Column-flex `baseline` cross-alignment falls back to `flex-start`.
 
 ## Grid

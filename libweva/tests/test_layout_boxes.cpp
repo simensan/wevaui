@@ -399,6 +399,62 @@ void test_relative_percentage_offsets() {
                 {{"a", 30, 48, 20, 24}, {"b", 30, 98, 20, 24}});
 }
 
+// css-sizing-4 §4.2: contents taller than the ratio allows stretch the box.
+void test_automatic_minimum_of_a_ratio() {
+    const auto box = [](const std::string& style, int content) {
+        return "<div id=a style='width:100px;aspect-ratio:2;" + style + "'><div style='height:" + std::to_string(content) +
+               "px'></div></div>";
+    };
+    check_boxes("shorter contents", box("", 20), {{"a", 0, 0, 100, 50}});
+    check_boxes("taller contents", box("", 80), {{"a", 0, 0, 100, 80}});
+    check_boxes("taller with a frame", box("padding:10px;box-sizing:border-box", 60), {{"a", 0, 0, 100, 80}});
+    check_boxes("no more than the maximum", box("max-height:70px", 80), {{"a", 0, 0, 100, 70}});
+    check_boxes("a minimum of its own", box("min-height:0", 80), {{"a", 0, 0, 100, 50}});
+    check_boxes("a scroller", box("overflow:auto", 80), {{"a", 0, 0, 100, 50}});
+    check_boxes("cut but no scroller", box("overflow:clip", 80), {{"a", 0, 0, 100, 80}});
+    check_boxes("a row", box("display:flex", 80), {{"a", 0, 0, 100, 80}});
+    check_boxes("a column", box("display:flex;flex-direction:column", 80), {{"a", 0, 0, 100, 80}});
+    check_boxes("a column's contents", "<div id=a style='width:100px;aspect-ratio:2;display:flex;flex-direction:column'>"
+                "<div id=b><p style='margin:0;height:70px'></p></div></div>", {{"a", 0, 0, 100, 70}, {"b", 0, 0, 100, 70}});
+    check_boxes("lines", "<div id=a style='width:100px;aspect-ratio:2;display:flex;flex-wrap:wrap'><i style='width:60px;height:40px'></i>"
+                "<i id=b style='width:60px;height:40px'></i></div>", {{"a", 0, 0, 100, 80}, {"b", 0, 40, 60, 40}});
+    check_boxes("a row it stretches", "<div id=a style='width:100px;aspect-ratio:2;display:flex'><div id=b><p style='margin:0;height:80px'>"
+                "</p></div></div>", {{"a", 0, 0, 100, 50}, {"b", 0, 0, 0, 50}});
+    check_boxes("a centred row", "<div id=a style='width:100px;aspect-ratio:2;display:flex;align-items:center'>"
+                "<div id=b style='width:9px;height:80px'></div></div>", {{"a", 0, 0, 100, 80}, {"b", 0, 0, 9, 80}});
+    check_boxes("a grid", box("display:grid", 80), {{"a", 0, 0, 100, 80}});
+    check_boxes("a height of its own", box("height:30px", 80), {{"a", 0, 0, 100, 30}});
+}
+
+// A form control or an image is one piece in its line, also as `inline`.
+void test_inline_controls_keep_their_size() {
+    for (const char* tag : {"<button id=a>x</button>", "<input id=a>", "<textarea id=a></textarea>", "<select id=a></select>"})
+        check_boxes(tag, std::string("<style>#a{display:inline;vertical-align:top;box-sizing:border-box;margin:0;width:50px;height:30px}"
+                                     "</style><div>") + tag + "</div>", {{"a", 0, 0, 50, 30}});
+}
+
+// CSS Flexbox §9.2: stretched over a known height, an item with a ratio is as
+// wide as that makes it, and its width shrinks no further. As Chrome has it.
+void test_ratio_of_stretched_flex_items() {
+    const auto row = [](const std::string& container, const std::string& item, const std::string& content = "") {
+        return "<div style='display:flex;width:300px;height:60px;" + container + "'><div id=a style='aspect-ratio:2;" + item +
+               "'>" + content + "</div></div>";
+    };
+    const std::string frame = "padding:5px 10px;border:1px solid;margin:2px;";
+    check_boxes("plain", row("", ""), {{"a", 0, 0, 120, 60}});
+    check_boxes("with a frame", row("", frame), {{"a", 2, 2, 110, 56}});
+    check_boxes("border box", row("", frame + "box-sizing:border-box"), {{"a", 2, 2, 112, 56}});
+    check_boxes("maximum height", row("", "max-height:20px"), {{"a", 0, 0, 40, 20}});
+    check_boxes("maximum width", row("", "max-width:20px"), {{"a", 0, 0, 20, 60}});
+    check_boxes("no room", row("width:50px", ""), {{"a", 0, 0, 120, 60}});
+    check_boxes("no room for contents", row("width:50px", "", "<p style='width:80px;height:5px;margin:0'></p>"), {{"a", 0, 0, 120, 60}});
+    check_boxes("centred", row("align-items:center", ""), {{"a", 0, 30, 0, 0}});
+    check_boxes("grows", row("", "flex:1"), {{"a", 0, 0, 300, 60}});
+    check_boxes("auto margins", row("", "margin:auto 0"), {{"a", 0, 30, 0, 0}});
+    check_boxes("own height", row("", "height:10px"), {{"a", 0, 0, 20, 10}});
+    check_boxes("nested", row("", "flex:none;display:flex", "<i style='width:10px'></i>"), {{"a", 0, 0, 120, 60}});
+}
+
 // repeat(auto-fill) and repeat(auto-fit) fill what the other tracks leave.
 void test_auto_repeat_beside_other_tracks() {
     check_boxes("columns", "<div style='display:grid;width:500px;gap:10px;grid-template-columns:100px repeat(auto-fill,90px) 50px'>"

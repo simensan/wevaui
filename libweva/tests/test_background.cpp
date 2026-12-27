@@ -949,6 +949,100 @@ void test_replaced_img() {
     CHECK(near(card.tree[card.find("card")].width, 1));
 }
 
+// The 2x2 picture in a 100x60 box, where Chrome puts it: its position and size,
+// and the width of the box.
+void test_replaced_img_bounds() {
+    weva::ImageStore store = quad_store();
+    struct Row { const char* name; const char* css; double x, y, w, h, parent; };
+    const Row rows[] = {
+        {"max width", "img{max-width:1px}", 0, 0, 1, 1, 100},
+        {"percent max width", "section{width:1px}img{max-width:100%}", 0, 0, 1, 1, 1},
+        {"max height", "img{max-height:1px}", 0, 0, 1, 1, 100},
+        {"min width", "img{min-width:30px}", 0, 0, 30, 30, 100},
+        {"min height", "img{min-height:30px}", 0, 0, 30, 30, 100},
+        {"min width over max height", "img{min-width:10px;max-height:5px}", 0, 0, 10, 5, 100},
+        {"both maximums", "img{max-width:1px;max-height:.5px}", 0, 0, 0.5, 0.5, 100},
+        {"both minimums", "img{min-width:10px;min-height:20px}", 0, 0, 20, 20, 100},
+        {"minimum beats maximum", "img{min-width:20px;max-width:10px}", 0, 0, 20, 20, 100},
+        {"width, max height", "img{width:40px;max-height:10px}", 0, 0, 40, 10, 100},
+        {"height, max width", "img{height:30px;max-width:10px}", 0, 0, 10, 30, 100},
+        {"height, min width", "img{height:10px;min-width:20px}", 0, 0, 20, 10, 100},
+        {"percent max height", "img{width:80px;max-height:50%}", 0, 0, 80, 30, 100},
+        {"calc width", "img{width:calc(100% - 60px)}", 0, 0, 40, 40, 100},
+        {"border box", "img{box-sizing:border-box;padding:5px;max-width:20px;min-height:40px}", 0, 0, 20, 40, 100},
+        {"content box", "img{padding:5px;min-width:20px}", 0, 0, 30, 30, 100},
+        {"ratio", "img{width:40px;aspect-ratio:2}", 0, 0, 40, 20, 100},
+        {"ratio alone", "img{aspect-ratio:2}", 0, 0, 2, 1, 100},
+        {"ratio from height", "img{height:10px;aspect-ratio:2}", 0, 0, 20, 10, 100},
+        {"auto ratio", "img{width:40px;aspect-ratio:auto 2}", 0, 0, 40, 40, 100},
+        {"inline", "img{display:inline;vertical-align:top;max-width:1px}", 0, 0, 1, 1, 100},
+        {"inline percent", "section{width:20px}img{display:inline;vertical-align:top;height:40px;max-width:100%}", 0, 0, 20, 40, 20},
+        {"float", "img{float:right;min-width:20px}", 80, 0, 20, 20, 100},
+        {"centred", "img{margin:0 auto;height:20px}", 40, 0, 20, 20, 100},
+        {"centred, too wide", "section{width:10px}img{margin:0 auto;height:20px}", 0, 0, 20, 20, 10},
+        {"one auto margin", "img{margin-left:auto;height:20px}", 80, 0, 20, 20, 100},
+        {"absolute height", "img{position:absolute;height:30px}", 0, 0, 30, 30, 100},
+        {"absolute percent height", "img{position:absolute;top:0;left:0;height:50%}", 0, 0, 30, 30, 100},
+        {"pinned and centred", "img{position:absolute;inset:0;margin:auto;width:20px}", 40, 20, 20, 20, 100},
+        {"pinned, own size, centred", "img{position:absolute;inset:0;margin:auto}", 49, 29, 2, 2, 100},
+        {"pinned and centred across", "img{position:absolute;inset:0;margin:0 auto;height:20px}", 40, 0, 20, 20, 100},
+        {"pinned and centred, minimum", "img{position:absolute;inset:0;margin:auto;min-width:20px;max-height:50%}", 40, 20, 20, 20, 100},
+        {"absolute percent maximum", "img{position:absolute;top:0;left:0;width:auto;min-width:80px;max-height:50%}", 0, 0, 80, 30, 100},
+        {"absolute max height", "section{height:1px}img{position:absolute;max-height:100%}", 0, 0, 1, 1, 100},
+        {"pinned and centred, maximums", "img{position:absolute;inset:0;margin:auto;min-height:100px;max-width:100%;max-height:100%}", 0, -20, 100, 100, 100},
+        {"row, max height", "section{display:flex;align-items:start}img{height:40px;max-height:10px}", 0, 0, 10, 10, 100},
+        {"row, max height of the picture", "section{display:flex;align-items:start}img{max-height:1px}", 0, 0, 1, 1, 100},
+        {"row, stretched", "section{display:flex}", 0, 0, 60, 60, 100},
+        {"row, max width", "section{display:flex;align-items:start}img{height:50px;max-width:20px}", 0, 0, 20, 50, 100},
+        {"row, shrunk", "section{display:flex;align-items:start;width:20px}img{width:40px;min-width:0;max-height:15px}", 0, 0, 20, 15, 20},
+        {"column, max height", "section{display:flex;flex-direction:column;align-items:start}img{max-height:1px}", 0, 0, 1, 1, 100},
+        {"column, percent", "section{display:flex;flex-direction:column;align-items:center;width:1px}img{max-width:100%}", 0, 0, 1, 1, 1},
+        {"grid, centred", "section{display:grid;place-items:center}img{min-width:20px}", 40, 20, 20, 20, 100},
+        {"grid, max height", "section{display:grid;justify-items:start;align-items:start}img{max-height:1px}", 0, 0, 1, 1, 100},
+        {"fitted parent", "section{width:max-content;height:auto}img{min-height:30px}", 0, 0, 30, 30, 30},
+        {"fitted parent, max height", "section{width:max-content;height:auto}img{max-height:1px}", 0, 0, 1, 1, 1},
+        {"fitted parent, wide", "section{float:left;width:auto;height:auto}img{height:30px;max-width:50%}", 0, 0, 15, 30, 30},
+        {"row, stretched, padding", "section{display:flex}img{padding:5px;margin:4px}", 4, 4, 52, 52, 100},
+        {"row, stretched, bounded", "section{display:flex}img{max-height:20px}", 0, 0, 20, 20, 100},
+        {"row, stretched, max width", "section{display:flex}img{max-width:20px}", 0, 0, 20, 60, 100},
+        {"row, stretched, shrunk", "section{display:flex;width:30px}", 0, 0, 60, 60, 30},
+        {"row, stretched, shrinks", "section{display:flex;width:30px}img{min-width:0}", 0, 0, 30, 60, 30},
+        {"row, stretched, own width", "section{display:flex}img{width:10px}", 0, 0, 10, 60, 100},
+        {"row, stretched, auto height", "section{display:flex;height:auto}img{min-width:7px}", 0, 0, 7, 7, 100},
+        {"row, stretched, wraps", "section{display:flex;flex-wrap:wrap}", 0, 0, 2, 60, 100},
+        {"row, stretched, ratio", "section{display:flex}img{aspect-ratio:2;min-width:0}", 0, 0, 100, 60, 100},
+        {"row, grows", "section{display:flex}img{flex:1}", 0, 0, 100, 60, 100},
+        {"column, stretched", "section{display:flex;flex-direction:column}", 0, 0, 100, 100, 100},
+        {"column, stretched, padding", "section{display:flex;flex-direction:column}img{padding:5px;margin:4px}", 4, 4, 92, 92, 100},
+        {"column, stretched, auto height", "section{display:flex;flex-direction:column;height:auto}", 0, 0, 100, 100, 100},
+        {"column, stretched, bounded", "section{display:flex;flex-direction:column}img{max-width:20px}", 0, 0, 20, 20, 100},
+        {"column, stretched, minimum", "section{display:flex;flex-direction:column}img{min-height:0}", 0, 0, 100, 60, 100},
+        {"column, stretched, own height", "section{display:flex;flex-direction:column}img{height:10px}", 0, 0, 100, 10, 100},
+        {"grid, stretched", "section{display:grid}", 0, 0, 2, 2, 100},
+        {"grid, stretched, one axis", "section{display:grid}img{justify-self:stretch}", 0, 0, 100, 100, 100},
+        // Not what Chrome does, which keeps 2x2 and 30x30: pages rely on it.
+        {"pinned", "img{position:absolute;inset:0}", 0, 0, 100, 60, 100},
+        {"pinned height", "img{position:absolute;inset:0;height:30px}", 0, 0, 100, 30, 100},
+    };
+    for (const Row& row : rows) {
+        Fixture f;
+        f.ctx.images = &store;
+        CHECK(f.css(std::string("html,body{margin:0}section{display:block;position:relative;width:100px;height:60px}"
+                                "img{display:block}") + row.css));
+        CHECK(f.layout("<body><section id=box><img id=a src='quad.png'></section></body>", 400, 300));
+        const Box& b = f.tree[f.find("a")];
+        double x = 0, y = 0;
+        for (BoxId i = f.find("a"); i != kNoBox; i = f.tree[i].parent) { x += f.tree[i].x; y += f.tree[i].y; }
+        const double parent = f.tree[f.find("box")].width;
+        const auto same = [](double a, double b) { return std::fabs(a - b) < 0.02; };
+        const bool ok = same(x, row.x) && same(y, row.y) && same(b.width, row.w) && same(b.height, row.h) &&
+                        same(parent, row.parent);
+        if (!ok) std::printf("  %s: %g,%g %gx%g in %g, Chrome %g,%g %gx%g in %g\n", row.name, x, y, b.width,
+                             b.height, parent, row.x, row.y, row.w, row.h, row.parent);
+        CHECK(ok);
+    }
+}
+
 
 // ---- border-image -------------------------------------------------------
 //

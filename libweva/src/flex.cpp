@@ -410,6 +410,29 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             // The incremental path knows only the measurement above.
             if ((*tree)[it.box].height != natural_height) (*tree)[it.box].parent_layout_input.available_width = -1;
         }
+        // §9.2 step 3, §9.8: on a single line, an item about to be stretched to
+        // a known cross size takes its main size from that, through its ratio.
+        double transferred = -1;
+        if (container_cross >= 0 && iequals(it.align, "stretch") && iequals(get(style, kId_flex_wrap), "nowrap") &&
+            is_auto(get(is, kId_width)) && is_auto(get(is, kId_height))) {
+            const Box& cb = (*tree)[it.box];
+            const double row_frame = cb.padding_left + cb.padding_right + cb.border_left + cb.border_right;
+            const double column_frame = cb.padding_top + cb.padding_bottom + cb.border_top + cb.border_bottom;
+            const bool image = cb.intrinsic_height > 0;
+            const double cross = bounded_cross(cb, container_cross - (column ? cb.margin_left + cb.margin_right
+                                                                             : cb.margin_top + cb.margin_bottom));
+            double ratio = 0;
+            if (column && image) {
+                const double natural_height = cb.height;
+                block->relayout_at(it.box, std::max(cross, row_frame));
+                if ((*tree)[it.box].height != natural_height) (*tree)[it.box].parent_layout_input.available_width = -1;
+            } else if (!column && image) {
+                transferred = std::max(0.0, cross - column_frame) * cb.intrinsic_width / cb.intrinsic_height + row_frame;
+            } else if (!column && try_resolve_aspect_ratio(is, &ratio) && ratio > 0) {
+                transferred = is_border_box(is) ? std::max(cross, column_frame) * ratio
+                                                : std::max(0.0, cross - column_frame) * ratio + row_frame;
+            }
+        }
         Box& b = (*tree)[it.box];
         const auto cross_width = fixed_column
             ? resolve_length(is, kId_width, ctx, b.font_size, content_width)
@@ -480,7 +503,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             if (!column && !(is && b.definite_height && get(is, aspect_ratio) != "auto")) {
                 const double frame =
                     b.padding_left + b.padding_right + b.border_left + b.border_right;
-                base = b.parent_layout_input.max_content + frame;
+                base = transferred >= 0 ? transferred : b.parent_layout_input.max_content + frame;
             }
         }
 
@@ -540,7 +563,8 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
             if (automatic_minimum) {
                 const double frame =
                     b.padding_left + b.padding_right + b.border_left + b.border_right;
-                double minimum=b.parent_layout_input.min_content + frame;
+                double minimum = transferred >= 0 ? transferred
+                    : b.parent_layout_input.min_content + frame;
                 // A specified width caps the content-based minimum; it does
                 // not disable it. Otherwise a fixed-width buff icon shrinks
                 // below its glyph to zero inside a narrow query container.

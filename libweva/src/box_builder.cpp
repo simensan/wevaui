@@ -42,6 +42,17 @@ const int kId_counter_increment = CssPropertyRegistry::instance().id_of("counter
 const int kId_counter_reset = CssPropertyRegistry::instance().id_of("counter-reset");
 const int kId_counter_set = CssPropertyRegistry::instance().id_of("counter-set");
 const int kId_display = CssPropertyRegistry::instance().id_of("display");
+
+// The display of an element's own box. An image or a form control is one piece
+// in its line, whatever `display: inline` says.
+DisplayKind display_of(const Element& e, const ComputedStyle* style) {
+    const DisplayKind display = parse_display(get(style, kId_display));
+    if (display != DisplayKind::Inline) return display;
+    const std::string_view tag = e.tag_name();
+    const bool atomic = tag == "img" || tag == "button" || tag == "input" || tag == "select" || tag == "textarea";
+    return atomic ? DisplayKind::InlineBlock : display;
+}
+
 const int kId_float = CssPropertyRegistry::instance().id_of("float");
 const int kId_list_style_type = CssPropertyRegistry::instance().id_of("list-style-type");
 const int kId_position = CssPropertyRegistry::instance().id_of("position");
@@ -253,7 +264,7 @@ void BoxBuilder::append_node_as_block_child(const Node& node, const ComputedStyl
 
     const auto& e = static_cast<const Element&>(node);
     const ComputedStyle* style = styles_ ? styles_->style_of(e) : nullptr;
-    DisplayKind disp = parse_display(get(style, kId_display));
+    DisplayKind disp = display_of(e, style);
     if (disp == DisplayKind::None) return;
 
     // A modal dialog or an open popover gets a `::backdrop` behind it,
@@ -997,7 +1008,7 @@ void BoxBuilder::append_inline_child(const Node& node, const ComputedStyle* pare
 
     const auto& e = static_cast<const Element&>(node);
     const ComputedStyle* style = styles_ ? styles_->style_of(e) : nullptr;
-    DisplayKind disp = parse_display(get(style, kId_display));
+    DisplayKind disp = display_of(e, style);
     if (disp == DisplayKind::None) return;
     if (document_root_ != kNoBox && top_layer_host(e)) {
         append_node_as_block_child(node, parent_style, document_root_);

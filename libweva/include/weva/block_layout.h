@@ -24,6 +24,8 @@
 
 namespace weva {
 
+struct DecodedImage;
+
 // Place a normal-flow block within its containing inline width. Flex/grid,
 // floats, inline boxes and positioned boxes have separate alignment rules.
 double resolve_block_inline_offset(Box& box, double containing_width, bool rtl);
@@ -87,6 +89,9 @@ double contain_intrinsic_width(const ComputedStyle* style, const LayoutContext& 
 // sizing the frame is added before stamping.
 double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
                        const ComputedStyle* parent_style, const LayoutContext& ctx);
+
+// The decoded image an <img> or an image marker shows, or null.
+const DecodedImage* replaced_image(const Box& box, const LayoutContext& ctx);
 
 // First in-flow baseline relative to this box's border top. Absence lets the
 // alignment context synthesize its own fallback instead of a descendant's.

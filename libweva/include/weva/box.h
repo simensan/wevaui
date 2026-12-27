@@ -188,8 +188,8 @@ struct Box {
     std::optional<double> offset_top, offset_right, offset_bottom, offset_left;
     std::optional<int> z_index;
 
-    // Replaced image contribution before flex/grid imposes a used width;
-    // the width accounts for a definite authored height and its aspect ratio.
+    // Replaced image contribution before flex/grid imposes a used width, in the
+    // ratio the image keeps: scaled to its authored or bounded height.
     double intrinsic_width = 0, intrinsic_height = 0;
 
     // Scroll offset on a scroll container. Paint shifts descendants by

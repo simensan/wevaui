@@ -604,6 +604,23 @@ void test_hostile_nested_intrinsic_layout_reading_heights() {
     }
 }
 
+// A flex container that outgrows its aspect ratio is laid out again, at every
+// level.
+void test_hostile_nested_aspect_ratios() {
+    struct Row { const char* style; bool grows; };
+    for (const Row& row : {Row{"display:flex;aspect-ratio:9", false}, Row{"display:flex;flex-direction:column;aspect-ratio:9", true},
+                           Row{"display:flex;align-items:start;aspect-ratio:9", true}, Row{"display:grid;aspect-ratio:9", true}}) {
+        std::string html;
+        for (int i = 0; i < 40; ++i) html += "<div>";
+        weva_document_t d = load("body{width:50px}div{" + std::string(row.style) + "}", html + "<p>several words that wrap</p>");
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        double h = 0;
+        CHECK(weva_element_bounds(d, weva_document_query(d, "p"), nullptr, nullptr, nullptr, &h) == WEVA_OK);
+        CHECK((h > 40) == row.grows);
+        weva_document_destroy(d);
+    }
+}
+
 // Content nested at the parser's 512-level limit lays out, paints and hit
 // tests on a 512 KB stack: half the 1 MB a Windows main thread gets. Nested
 // inline-blocks are two frames of paint recursion a level, so boxes stop at
