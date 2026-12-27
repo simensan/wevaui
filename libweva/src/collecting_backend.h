@@ -109,6 +109,13 @@ public:
         const Range& r = previous_ranges_[id];
         return r.version && r.version == input_versions_[id];
     }
+    void set_glyphs_skipped(BoxId id, bool skipped) override {
+        if (static_cast<size_t>(id) >= glyphs_skipped_.size()) glyphs_skipped_.resize(static_cast<size_t>(id) + 1);
+        glyphs_skipped_[id] = skipped;
+    }
+    bool glyphs_skipped(BoxId id) const override {
+        return static_cast<size_t>(id) < glyphs_skipped_.size() && glyphs_skipped_[id];
+    }
     void begin_paint(TextureHandle atlas) override {
         // A new glyph is uploaded as a new texture, and the slots already
         // handed out stay where they are: the same draws, naming the new one.
@@ -415,7 +422,7 @@ private:
     bool same_glyph_slots_ = false;
     bool glyph_slots_moved_ = false;
     std::vector<uint64_t> input_versions_;
-    std::vector<bool> track_inputs_;
+    std::vector<bool> track_inputs_, glyphs_skipped_;
     std::unordered_map<BoxId, PaintReplayInputs> boundary_inputs_;
     std::vector<Range> ranges_, previous_ranges_;
     std::vector<Draw> previous_draws_;

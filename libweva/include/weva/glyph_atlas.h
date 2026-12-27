@@ -40,7 +40,7 @@ public:
     // glyph) or when the atlas has no room for it, which overflowed() reports.
     const GlyphSlot* get(FontInterface* font, FaceHandle face, uint32_t glyph, double px);
     // Normalize exactly as get(), and report only a valid uncached request.
-    bool needs_preparation(FaceHandle face, uint32_t glyph, double* px);
+    bool needs_preparation(FontInterface* font, FaceHandle face, uint32_t glyph, double* px);
 
     // A glyph was refused for lack of room since the atlas last started over.
     bool overflowed() const { return overflowed_; }
@@ -79,6 +79,11 @@ public:
     // blurring means having the run's coverage somewhere it can be filtered.
     const std::vector<uint8_t>& pixels() const { return pixels_; }
     int slot_count() const { return static_cast<int>(slots_.size()); }
+    // Paint calls this when it has drawn a frame. A glyph packed since
+    // texture() is not in the texture that the frame uses; there should never
+    // be one.
+    void count_late_glyphs() { late_glyphs_ += dirty_; }
+    int late_glyphs() const { return late_glyphs_; }
     // Adding glyphs or replacing the uploaded texture preserves existing slots.
     // Clearing the atlas changes their input version and requires preparation.
     uint64_t slot_version() const { return slot_version_; }
@@ -97,6 +102,9 @@ private:
         }
     };
 
+    // The page chooses the font size: a letter that cannot fit any atlas is
+    // turned away by its metrics, before anyone allocates its bitmap.
+    bool outsized(FontInterface* font, FaceHandle face, uint32_t glyph, double px) const;
     static bool request_key(FaceHandle face, uint32_t glyph, double* px, Key* key);
     size_t empty_index(const Key& key) const;
 
@@ -126,6 +134,7 @@ private:
     // the entries are all roughly the same height, which glyphs at one size are.
     int shelf_x_ = 0, shelf_y_ = 0, shelf_height_ = 0;
     bool dirty_ = false;
+    int late_glyphs_ = 0;
     uint64_t slot_version_ = 1;
     TextureHandle texture_;
 };

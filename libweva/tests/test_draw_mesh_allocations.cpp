@@ -106,7 +106,7 @@ struct KeepingBackend : weva::RenderInterface {
 };
 void size_box(weva::Box& box, double x, double y, double w, double h) {
     box.x = x; box.y = y; box.width = w; box.height = h;
-    box.vis_x0 = box.vis_y0 = 0; box.vis_x1 = w; box.vis_y1 = h;
+    box.ink = {}; box.ink.add(0, 0, w, h); box.subtree_known = true;
     box.font_size = 16;
 }
 }

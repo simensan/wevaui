@@ -904,8 +904,53 @@ void test_paint_keeps_a_far_reaching_decoration() {
         CHECK(red == reaches);
         if (reaches) CHECK(backend.pixel(c.x, 30).r > .9f);
         const Box& box = f.tree[f.find("c")];
-        CHECK((box.vis_x1 <= box.width + 10) == !reaches);
+        CHECK((box.ink.x1 <= box.width + 10) == !reaches);
     }
+}
+
+// Content below a scroller's view costs neither draws nor glyphs, unless a
+// transform brings it back.
+void test_paint_prepares_only_what_scrollers_show() {
+    struct Shown { int slots; int late; bool red; };
+    const auto show = [](const std::string& css, const std::string& html, double scroll = 0) {
+        Fixture f;
+        CHECK(f.css("body{margin:0}#s{width:80px;height:60px;overflow:hidden}p{margin:0;height:20px}#far{height:500px}" + css));
+        CHECK(f.layout("<div id=s>" + html + "</div>", 160, 160));
+        BlockLayout block(&f.tree, f.ctx, &f.metrics);
+        run_positioning(&f.tree, f.root, f.ctx, &block);
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
+        f.tree[f.find("s")].scroll_y = scroll;
+        SoftwareRenderer backend(160, 160);
+        StubFont font;
+        GlyphAtlas atlas;
+        PaintContext paint;
+        paint.backend = &backend; paint.font = &font; paint.atlas = &atlas; paint.face = StubFont::builtin();
+        paint_tree(f.tree, f.root, f.ctx, paint);
+        bool red = false;
+        for (int y = 0; y < 60; ++y) for (int x = 0; x < 80; ++x) red |= backend.pixel(x, y).r > .9f;
+        return Shown{atlas.slot_count(), atlas.late_glyphs(), red};
+    };
+    const std::string far = "<div id=far></div><p id=c>B</p>";
+    Shown s = show("#c{color:#f00}", "<p>A</p>" + far);
+    CHECK(s.slots == 1 && s.late == 0 && !s.red);
+    s = show("#c{color:#f00}", "<p>A</p>" + far, 480);
+    CHECK(s.slots == 1 && s.late == 0 && s.red);
+    for (const char* back : {"transform:translateY(-500px)", "translate:0 -500px", "position:relative;top:-500px",
+                             "margin-top:-500px", "background:#f00;transform:scale(1,60)"}) {
+        s = show(std::string("#c{color:#f00;") + back + "}", "<p>A</p>" + far);
+        if (!s.red) std::printf("%s\n", back);
+        CHECK(s.slots >= 2 && s.late == 0 && s.red);
+    }
+    // Lifted out of the scroller altogether.
+    s = show("#c{color:#f00;position:absolute;top:0;left:0}", "<p>A</p>" + far);
+    CHECK(s.slots == 2 && s.late == 0 && s.red);
+    // In a scroller that is itself out of view, or turned.
+    s = show("#in{height:40px;overflow:hidden}", "<p>A</p><div id=far></div><div id=in><p>B</p><p>C</p></div>");
+    CHECK(s.slots == 1 && s.late == 0);
+    s = show("#in{height:40px;overflow:hidden;margin-top:-20px}", "<p>A</p><p>A</p><p>A</p><div id=in><p>B</p><p>C</p><p>D</p></div>");
+    CHECK(s.slots == 3 && s.late == 0);
+    s = show("#in{height:40px;overflow:hidden;transform:rotate(3deg)}", "<p>A</p><div id=in><p>B</p><p>C</p><p>D</p></div>");
+    CHECK(s.late == 0);
 }
 
 // Family measurement, glyph preparation and drawing must use the same face.

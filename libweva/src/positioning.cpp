@@ -910,16 +910,11 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     if (!tree || !tree->valid(root)) return false;
     Box& b = (*tree)[root];
     if (b.retained_from != kNoBox) return false; // includes the deferred children
-    // Its own border box, always: a box paints its background and border there
-    // whatever its children do.
-    double x0 = 0, y0 = 0, x1 = b.width, y1 = b.height;
-    // A shadow, an outline or a filter reaches past the border box, and glyphs
-    // lean out of their line.
+    // A shadow, an outline or a filter reaches past the border box.
     const double reach = decoration_reach(b.style, ctx);
-    const double slack = reach + (b.kind == BoxKind::Text ? 5 : 0);
     const bool clips = clips_overflow(b);
     const auto kept = [&b] {
-        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.takes_pointer, b.subtree_known,
+        return std::make_tuple(b.takes_pointer, b.subtree_known,
                                b.absolute_leaves, b.fixed_leaves, b.clip_escaped, b.has_sticky, b.reach_x, b.reach_y,
                                b.ink, b.layers, b.highest_layer, b.has_layers, b.negative_below, b.layers_cross);
     };
@@ -968,15 +963,6 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
                 b.reach_y = std::max(b.reach_y, bottom);
             }
         }
-        // A clipping box's children are drawn shifted by its scroll offset,
-        // and the offset moves -- so the union is taken UNSHIFTED and the clip
-        // below bounds it to what the box can show. Otherwise every scroll
-        // would invalidate the rect.
-        if (clips) continue;
-        x0 = std::min(x0, cb.x + cb.vis_x0);
-        y0 = std::min(y0, cb.y + cb.vis_y0);
-        x1 = std::max(x1, cb.x + cb.vis_x1);
-        y1 = std::max(y1, cb.y + cb.vis_y1);
     }
     if (b.absolute_leaves && establishes_absolute_containing_block(b)) b.absolute_leaves = false;
     if (b.fixed_leaves && establishes_fixed_containing_block(b)) b.fixed_leaves = false;
@@ -1005,10 +991,6 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     }
     if (b.position == PositionType::Absolute) b.absolute_leaves = true;
     if (b.position == PositionType::Fixed) b.fixed_leaves = true;
-    b.vis_x0 = x0 - slack;
-    b.vis_y0 = y0 - slack;
-    b.vis_x1 = x1 + slack;
-    b.vis_y1 = y1 + slack;
     return kept() != before;
 }
 

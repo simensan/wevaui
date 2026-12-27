@@ -205,6 +205,10 @@ public:
     // Paint position, clipping and texture uploads do not remove glyph slots.
     virtual void begin_glyphs(const GlyphAtlas&) {}
     virtual bool reuse_glyphs(BoxId) const { return false; }
+    // Whether the last prepass left something out of a box because a scroller
+    // did not show it.
+    virtual void set_glyphs_skipped(BoxId, bool) {}
+    virtual bool glyphs_skipped(BoxId) const { return false; }
     virtual void begin_paint(TextureHandle atlas) = 0;
     virtual bool replay(BoxId box) = 0;
     virtual bool tracks_inputs(BoxId) const { return false; }

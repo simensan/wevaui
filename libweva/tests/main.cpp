@@ -369,6 +369,8 @@
     X(test_software_texture_and_robustness) \
     X(test_stub_font) \
     X(test_glyph_atlas) \
+    X(test_paint_prepares_only_what_scrollers_show) \
+    X(test_abi_scrolling_shapes_only_visible_text) \
     X(test_text_geometry) \
     X(test_blurred_text_shadow_is_one_blurred_run) \
     X(test_gradient_corner_angles) \

@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A fading element that is only a shape and its glow no longer costs a surface the
   size of the page.
+- Scrolling a long list costs what comes into view, not the length of the list.
+- Content that a transform moves into a scroller's view is drawn.
+- A font size of many thousand pixels no longer runs out of memory.
 - `mix-blend-mode` works on an element with an `opacity`, and `background-blend-mode`
   takes `hue`, `saturation`, `color` and `luminosity`.
 - Letters that find no room in the glyph atlas are drawn by the font once, not

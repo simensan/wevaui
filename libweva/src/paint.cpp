@@ -2717,7 +2717,7 @@ public:
         : font_(paint.font), atlas_(paint.atlas), batched_(font_->prepares_glyphs()) {}
     void get(FaceHandle face, uint32_t glyph, double px) {
         if (!batched_) { atlas_->get(font_, face, glyph, px); return; }
-        if (!atlas_->needs_preparation(face, glyph, &px)) return;
+        if (!atlas_->needs_preparation(font_, face, glyph, &px)) return;
         for (size_t i = 0; i < count_; ++i) {
             const auto& old = requests_[i];
             if (old.face.id == face.id && old.glyph == glyph && old.px == px) return;
@@ -2742,13 +2742,32 @@ private:
     size_t count_ = 0;
 };
 
-void prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
+// What the boxes around one mean for its glyphs.
+struct GlyphSurroundings {
+    Transform2D transform;
+    bool transformed = false;
+    // Paint may find that a box around this one has moved, and draw everything
+    // in it again.
+    bool moved = false;
+    // The part of the box's own coordinates that the scrollers around it show,
+    // where that is known.
+    const Extent* view = nullptr;
+};
+
+// Boxes that no scroller shows need no glyphs. This must leave out nothing that
+// paint_recursive draws: a glyph packed after the atlas was uploaded is missing
+// from the frame. Returns whether it left anything out.
+bool prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
                     const PaintContext& paint, std::vector<ShapedGlyph>& glyphs, GlyphPreparation& pending,
-                    Transform2D transform = {}) {
+                    GlyphSurroundings around = {}) {
     static const bool disable_reuse = std::getenv("WEVA_DISABLE_GLYPH_REUSE") != nullptr;
-    if (!disable_reuse && paint.reuse && paint.reuse->reuse_glyphs(id)) {
-        if (g_paint_profile.on) ++g_paint_profile.glyph_subtrees_reused;
-        return;
+    if (paint.reuse) {
+        around.moved |= paint.reuse->tracks_inputs(id);
+        const bool skipped = paint.reuse->glyphs_skipped(id);
+        if (!disable_reuse && !(skipped && around.moved) && paint.reuse->reuse_glyphs(id)) {
+            if (g_paint_profile.on) ++g_paint_profile.glyph_subtrees_reused;
+            return skipped;
+        }
     }
     const Box& b = tree[id];
     const bool decorated = b.kind != BoxKind::Line && b.kind != BoxKind::AnonymousBlock &&
@@ -2757,9 +2776,13 @@ void prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
         const ComputedStyle* ps = b.parent == kNoBox ? nullptr : tree[b.parent].style;
         Transform2D local;
         if (parse_transform(b.style, ctx, font_size_px(b.style, ps, ctx),
-                            b.width, b.height, &local)) transform = local.multiply(transform);
+                            b.width, b.height, &local)) {
+            around.transform = local.multiply(around.transform);
+            around.transformed = true;
+            around.view = nullptr;
+        }
     }
-    const double scale = text_raster_scale(&transform);
+    const double scale = text_raster_scale(&around.transform);
     if (b.kind == BoxKind::Text && !b.preserved_tab && !b.text.empty() && paint.font && paint.atlas) {
         const FaceHandle face = face_for_run(b, ctx, paint);
         glyphs.clear();
@@ -2784,7 +2807,37 @@ void prepare_glyphs(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
         paint.font->shape(face, t.text, fs, &glyphs);
         for (const ShapedGlyph& g : glyphs) pending.get(face, g.glyph, fs * scale);
     }
-    for (BoxId c : tree.children(id)) prepare_glyphs(tree, c, ctx, paint, glyphs, pending, transform);
+    Extent shown;
+    if (decorated && b.style && !around.transformed && clips_children(b.style)) {
+        shown.add(-1, -1, b.width + 1, b.height + 1);   // the scissor is in whole pixels
+        if (const Extent* outer = around.view) {
+            shown.x0 = std::max(shown.x0, outer->x0); shown.y0 = std::max(shown.y0, outer->y0);
+            shown.x1 = std::min(shown.x1, outer->x1); shown.y1 = std::min(shown.y1, outer->y1);
+        }
+        around.view = &shown;
+    }
+    bool skipped = false;
+    for (BoxId c : tree.children(id)) {
+        const Box& child = tree[c];
+        const double x = child.x - b.scroll_x + child.sticky_offset_x, y = child.y - b.scroll_y + child.sticky_offset_y;
+        Extent inside;
+        GlyphSurroundings below = around;
+        below.view = nullptr;
+        if (around.view && child.subtree_known && !child.has_sticky && !child.ink.empty() &&
+            !subtree_has_overflow_escape(tree, c)) {
+            inside = {around.view->x0 - x, around.view->y0 - y, around.view->x1 - x, around.view->y1 - y};
+            if (child.ink.x1 + kGlyphLean < inside.x0 || child.ink.x0 - kGlyphLean > inside.x1 ||
+                child.ink.y1 + kGlyphLean < inside.y0 || child.ink.y0 - kGlyphLean > inside.y1) {
+                skipped = true;
+                if (paint.reuse) paint.reuse->set_glyphs_skipped(c, true);
+                continue;
+            }
+            below.view = &inside;
+        }
+        skipped |= prepare_glyphs(tree, c, ctx, paint, glyphs, pending, below);
+    }
+    if (paint.reuse) paint.reuse->set_glyphs_skipped(id, skipped);
+    return skipped;
 }
 
 // The open list's labels, into the same up-front upload. Without this the
@@ -3672,23 +3725,24 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // meshes, but building them cost 2 microseconds a box -- so scrolling a
     // 2,000-row list, 46,000 boxes to show twenty of them, took 100 ms a frame.
     // The rectangle comes from compute_visual_overflow, which stops the union
-    // at a clipping box so a scroll never invalidates it.
-    // The cached visual overflow is a layout-space union, including children
-    // whose transforms are applied later. It cannot conservatively bound a
-    // transformed subtree in screen space. Keep that subtree for the precise
-    // geometry clip; retain the fast rejection for ordinary scrolling lists.
-    if ((state.scissor || state.clip) && !state.transformed) {
-        const double cx0 = x + b.vis_x0;
-        const double cy0 = y + b.vis_y0;
-        const double cx1 = x + b.vis_x1;
-        const double cy1 = y + b.vis_y1;
+    // at a clipping box so a scroll never invalidates it. It is in the
+    // parent's coordinates, so under a transform it says nothing about the
+    // screen; the geometry clip deals with those.
+    if ((state.scissor || state.clip) && !state.transformed && b.subtree_known && (!b.ink.empty() || b.first_child == kNoBox)) {
+        const bool blank = b.ink.empty();   // at most letters squeezed to no width
+        const double cx0 = x + (blank ? 0 : b.ink.x0) - kGlyphLean;
+        const double cy0 = y + (blank ? 0 : b.ink.y0) - kGlyphLean;
+        const double cx1 = x + (blank ? b.width : b.ink.x1) + kGlyphLean;
+        const double cy1 = y + (blank ? b.height : b.ink.y1) + kGlyphLean;
         // The scissor first, because a plain rectangular scroller is ONLY a
         // scissor -- the ClipNode chain is pushed for rounded corners, so a
         // test that looked at the clip alone never fired for the ordinary
         // case, which is the one that matters.
         if (state.scissor) {
             const Recti& r = *state.scissor;
-            if ((cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
+            // An empty one, where a scroller is out of the view of another,
+            // shows nothing at all.
+            if ((r.width <= 0 || r.height <= 0 || cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
                 !subtree_has_overflow_escape(tree, id)) return;
         }
         for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
@@ -5120,6 +5174,7 @@ void paint_tree(const BoxTree& tree, BoxId root, const LayoutContext& ctx,
     paint_recursive(tree, root, ctx, 0, 0, paint, atlas_texture, canvas_owner, PaintState{});
     // Last, and over everything: an open dropdown is not in the box tree.
     paint_select_popup(tree, ctx, paint, atlas_texture);
+    if (paint.atlas) paint.atlas->count_late_glyphs();
     if (paint.raster_queue == &raster_queue) {
         const auto jobs_start = std::chrono::steady_clock::now();
         const size_t job_count = raster_queue.jobs.size();

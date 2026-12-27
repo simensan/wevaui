@@ -111,6 +111,7 @@ struct ColumnSet {
 };
 
 // A rectangle that starts out empty and grows to hold what is added.
+constexpr double kGlyphLean = 5;
 struct Extent {
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
     void add(double ax0, double ay0, double ax1, double ay1) {
@@ -194,18 +195,6 @@ struct Box {
     // Scroll offset on a scroll container. Paint shifts descendants by
     // (-scroll_x, -scroll_y); hit testing does the inverse.
     double scroll_x = 0, scroll_y = 0;
-    // The rectangle this box and everything under it can paint into, relative
-    // to the box's own origin. A box that clips its overflow stops the union
-    // at its own padding box, which is what makes this useful: paint tests it
-    // against the current clip and skips the whole subtree when it misses.
-    //
-    // Without it, painting a scrolled list walked every box in it -- 46,000
-    // for a 2,000-row list -- to produce the twenty draws you can see, and a
-    // scroll cost 100 ms a frame. The draw-level clip already threw the meshes
-    // away; the walk that built them is what had to stop.
-    //
-    // Filled by a single bottom-up pass after layout (compute_visual_overflow).
-    double vis_x0 = 0, vis_y0 = 0, vis_x1 = 0, vis_y1 = 0;
     // Whether a styled box here or below is not `pointer-events: none`.
     bool takes_pointer = true;
     // Filled by the same pass, so that scrolling and culling ask one box
@@ -214,16 +203,20 @@ struct Box {
     // An absolute or fixed box here or below whose containing block is
     // outside this subtree: a clip in between does not apply to it.
     bool absolute_leaves = false, fixed_leaves = false;
-    // One of those has left a clip inside this subtree, so the rectangle
-    // above does not cover it.
+    // One of those has left a clip inside this subtree, so `ink` does not
+    // cover it.
     bool clip_escaped = false;
     // A sticky box here or below, or one that still carries an offset.
     bool has_sticky = false;
+    // What this box and everything under it paints, after its own transform,
+    // relative to where layout put it. A box that clips its overflow stops the
+    // union, which is what makes a long scrolled list cheap: paint and the
+    // glyph prepass skip every subtree that misses the clip. Glyphs that lean
+    // out of their line are not in it (kGlyphLean).
+    //
     // CSS 2.1 Appendix E lifts positioned boxes and stacking contexts out of
-    // their parents, up to the stacking context they belong to. `ink` is what
-    // this box and everything under it paints, after its own transform, and
-    // `layers` what is lifted out from below it, with the highest z-index
-    // there.
+    // their parents, up to the stacking context they belong to: `layers` is
+    // what is lifted out from below this box, with the highest z-index there.
     StackingLayer stacking;   // read it with stacking_layer()
     Extent ink, layers;
     int highest_layer = 0;

@@ -1421,6 +1421,71 @@ void test_abi_text_decoration_shorthand_paints() {
     weva_document_destroy(d);
 }
 
+// A scroll step costs what comes into view, however long the list is.
+void test_abi_scrolling_shapes_only_visible_text() {
+    auto cfg = default_config(200, 100);
+    cfg.use_user_agent_stylesheet = 1;
+    auto d = weva_document_create(&cfg);
+    HostFontState state;
+    weva_font_backend fb{};
+    fb.user_data = &state;
+    fb.face_metrics = host_face_metrics; fb.glyph_index = host_glyph_index; fb.glyph_metrics = host_glyph_metrics;
+    fb.rasterize = host_rasterize; fb.shape = host_shape;
+    weva_document_set_font_backend(d, &fb, 1);
+    std::string html = "<div id=s>";
+    for (int i = 0; i < 400; ++i) html += "<p>" + std::to_string(i) + "</p>";
+    html += "</div>";
+    CHECK(add_css(d, "body{margin:0}#s{height:100px;overflow:auto}p{margin:0;height:20px;font-size:10px}") == WEVA_OK);
+    CHECK(load(d, html.c_str()) == WEVA_OK);
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    const auto vertices = [&] {
+        size_t n = 0, total = 0;
+        const weva_draw* v = weva_document_draws(d, &n);
+        for (size_t i = 0; i < n; ++i) if (v[i].texture_id) total += v[i].vertex_count;
+        return total;
+    };
+    const weva_element_t s = weva_document_query(d, "#s");
+    for (const double to : {2000.0, 2020.0, 7000.0, 0.0}) {
+        const int before = state.shapes;
+        CHECK(weva_element_set_scroll(d, s, 0, to) == WEVA_OK);
+        CHECK(weva_document_update(d, 0.016) == WEVA_OK);
+        CHECK(state.shapes - before < 40);
+        CHECK(vertices() >= (to > 0 ? 5 * 3 * 4u : 5 * 4u));
+    }
+    weva_document_destroy(d);
+
+    // Text that a layout change moves into view, inside boxes that did not
+    // change themselves, is drawn at once: its letters are in the atlas.
+    d = weva_document_create(&cfg);
+    CHECK(add_css(d, "body{margin:0}#s{width:150px;height:100px;overflow:hidden;display:flex;flex-direction:column}"
+                     "#s>*{flex:none}#gap{height:300px}#item{height:40px;padding:1px}p{margin:0;height:20px}") == WEVA_OK);
+    CHECK(load(d, "<div id=s><div id=gap>B</div><div id=item><section><div><p>A</p></div></section></div></div>") == WEVA_OK);
+    const auto inked = [&] {
+        size_t draws = 0, textures = 0;
+        const weva_draw* v = weva_document_draws(d, &draws);
+        const weva_texture* t = weva_document_textures(d, &textures);
+        double ink = 0;
+        for (size_t i = 0; i < draws; ++i) for (size_t k = 0; k < textures; ++k) {
+            if (!v[i].texture_id || t[k].id != v[i].texture_id) continue;
+            for (size_t q = 0; q + 3 < v[i].vertex_count; q += 4) {
+                const auto &a = v[i].vertices[q], &c = v[i].vertices[q + 2];
+                for (int y = int(a.v * t[k].height); y < int(c.v * t[k].height); ++y)
+                    for (int x = int(a.u * t[k].width); x < int(c.u * t[k].width); ++x) ink += t[k].rgba[(size_t(y) * t[k].width + x) * 4 + 3];
+            }
+        }
+        return ink;
+    };
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    const double gap_only = inked();
+    CHECK(weva_document_update(d, 0.016) == WEVA_OK);
+    const weva_element_t gap = weva_document_query(d, "#gap");
+    CHECK(weva_element_set_attribute(d, gap, "style", "height:290px") == WEVA_OK);
+    CHECK(weva_document_update(d, 0.016) == WEVA_OK && inked() == gap_only);
+    CHECK(weva_element_set_attribute(d, gap, "style", "height:30px") == WEVA_OK);
+    CHECK(weva_document_update(d, 0.016) == WEVA_OK && inked() > gap_only);
+    weva_document_destroy(d);
+}
+
 void test_abi_registered_font_families() {
     auto cfg = default_config(800, 200);
     auto d = weva_document_create(&cfg);

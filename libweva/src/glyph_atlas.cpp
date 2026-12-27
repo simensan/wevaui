@@ -76,6 +76,12 @@ bool GlyphAtlas::was_refused(const Key& key) {
     return true;
 }
 
+bool GlyphAtlas::outsized(FontInterface* font, FaceHandle face, uint32_t glyph, double px) const {
+    if (px <= 128) return false;
+    GlyphMetrics gm;
+    return font->glyph_metrics(face, glyph, px, &gm) && (gm.width > max_size_ || gm.height > max_size_);
+}
+
 const GlyphSlot* GlyphAtlas::get(FontInterface* font, FaceHandle face, uint32_t glyph,
                                  double px) {
     Key key{};
@@ -87,6 +93,7 @@ const GlyphSlot* GlyphAtlas::get(FontInterface* font, FaceHandle face, uint32_t 
     if (empty.face == key.face && empty.glyph == key.glyph &&
         empty.px_quantised == key.px_quantised) return nullptr;
     if (was_refused(key)) return nullptr;
+    if (outsized(font, face, glyph, px)) return refuse(key, false);
 
     Bitmap bmp;
     if (!font->rasterize(face, glyph, px, RenderMode::Alpha8, &bmp)) return nullptr;
@@ -192,12 +199,15 @@ size_t GlyphAtlas::empty_index(const Key& key) const {
     return (hash ^ (hash >> 32)) % empty_glyphs_.size();
 }
 
-bool GlyphAtlas::needs_preparation(FaceHandle face, uint32_t glyph, double* px) {
+bool GlyphAtlas::needs_preparation(FontInterface* font, FaceHandle face, uint32_t glyph, double* px) {
     Key key{};
-    if (!request_key(face, glyph, px, &key)) return false;
+    if (!font || !request_key(face, glyph, px, &key)) return false;
     if (slots_.find(key) != slots_.end() || was_refused(key)) return false;
     const auto& empty = empty_glyphs_[empty_index(key)];
-    return empty.face != key.face || empty.glyph != key.glyph || empty.px_quantised != key.px_quantised;
+    if (empty.face == key.face && empty.glyph == key.glyph && empty.px_quantised == key.px_quantised) return false;
+    if (!outsized(font, face, glyph, *px)) return true;
+    refuse(key, false);
+    return false;
 }
 
 TextureHandle GlyphAtlas::texture(RenderInterface* backend) {

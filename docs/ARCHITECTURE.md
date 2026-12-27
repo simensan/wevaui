@@ -603,6 +603,13 @@ prepare the affected subtree. Popup labels retain their separate prepass.
 The `PaintReuse` hooks have defaults for existing implementations, and the C
 ABI is unchanged. `WEVA_DISABLE_GLYPH_REUSE=1` restores the full glyph walk.
 
+The prepass also leaves out what no scroller shows, by the same ink rectangle
+(`Box::ink`) and clips as painting. It may only leave out boxes that painting
+skips too, because a glyph packed after the atlas upload is missing from that
+frame: it never skips under a transform, and inside a box that may have moved it
+does not reuse a subtree with something left out. `GlyphAtlas::late_glyphs`
+counts frames where painting packed a glyph itself; it should stay at zero.
+
 Font-provider changes invalidate glyph slots as well as measured/shaped runs.
 The atlas key's face/glyph IDs belong to the installed provider and may be
 reused by its replacement. The previous uploaded texture survives until the

@@ -97,6 +97,18 @@ void test_glyph_atlas() {
     CHECK(atlas.get(&font, face, space, 16) == nullptr);
     CHECK(atlas.get(&font, face, a, 256) == nullptr);
     CHECK(atlas.pixels().capacity() == 0);
+    {   // The page chooses the size. This bitmap would take 400 GB.
+        struct Counting : StubFont {
+            int rasters = 0;
+            bool rasterize(FaceHandle f, uint32_t g, double px, RenderMode m, Bitmap* out) override {
+                return ++rasters < 9 && px < 2000 && StubFont::rasterize(f, g, px, m, out);
+            }
+        } counting;
+        double px = 900900;
+        CHECK(!atlas.needs_preparation(&counting, face, a, &px));
+        CHECK(!atlas.get(&counting, face, a, 900900) && !atlas.get(&counting, face, b, 900900));
+        CHECK(counting.rasters == 0);
+    }
     atlas.release_texture(&unused_renderer);
     CHECK(!atlas.texture(&unused_renderer));
     const uint64_t slot_version = atlas.slot_version();
@@ -282,10 +294,9 @@ void test_glyph_atlas() {
     CHECK(counting.rasters == 8 && crowded.overflowed() && !crowded.make_room());
     CHECK(!crowded.overflowed());
     double px = 40;
-    CHECK(!crowded.needs_preparation(face, a + 3, &px) && crowded.overflowed());
+    CHECK(!crowded.needs_preparation(&font, face, a + 3, &px) && crowded.overflowed());
     crowded.get(&counting, face, a, 400);
-    crowded.get(&counting, face, a, 400);
-    CHECK(counting.rasters == 9);
+    CHECK(counting.rasters == 8);   // its metrics say it can never fit
 }
 
 void test_text_geometry() {
