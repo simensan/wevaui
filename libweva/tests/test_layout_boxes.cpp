@@ -397,6 +397,36 @@ void test_percentage_row_gap() {
                 {{"g", 0, 0, 500, 100}, {"b", 0, 40, 500, 30}});
 }
 
+// Percentages of a width that comes from the contents add nothing to it. They
+// are then taken of what it became, so the contents run over.
+void test_percentages_in_fitted_boxes() {
+    const std::string pad = "<div id=a style='padding:0 10%'><i id=b style='width:50px;height:10px'></i></div>";
+    check_boxes("float", "<div id=p style='float:left'>" + pad + "</div>",
+                {{"p", 0, 0, 50, 10}, {"a", 0, 0, 50, 10}, {"b", 5, 0, 50, 10}});
+    check_boxes("absolute box", "<div id=p style='position:absolute;left:20px;top:0'>" + pad + "</div>",
+                {{"p", 20, 0, 50, 10}, {"b", 25, 0, 50, 10}});
+    check_boxes("flex item", "<div style='display:flex;width:400px'><div id=p>" + pad + "</div><i id=c style='width:9px'></i></div>",
+                {{"p", 0, 0, 50, 10}, {"b", 5, 0, 50, 10}, {"c", 50, 0, 9, 10}});
+    // The item's own padding is a part of the row's width, which is known.
+    check_boxes("on the item", "<div style='display:flex;width:400px'>" + pad + "</div>", {{"a", 0, 0, 130, 10}, {"b", 40, 0, 50, 10}});
+    check_boxes("margins", "<div id=p style='float:left'><div id=a style='margin:0 10%'><i style='width:50px;height:10px'></i></div></div>",
+                {{"p", 0, 0, 50, 10}, {"a", 5, 0, 40, 10}});
+    check_boxes("widths", "<div id=p style='float:left'><div id=a style='padding:0 10%;width:50px;height:10px'></div>"
+                "<div id=b style='padding:0 10%;width:50px;height:10px;box-sizing:border-box'></div></div>",
+                {{"p", 0, 0, 50, 20}, {"a", 0, 0, 60, 10}, {"b", 0, 10, 50, 10}});
+    check_boxes("calc", "<div id=p style='float:left'><div id=a style='padding:0 calc(10% + 5px)'><i id=b style='width:50px;height:10px'>"
+                "</i></div></div>", {{"p", 0, 0, 60, 10}, {"b", 11, 0, 50, 10}});
+    check_boxes("grid columns", "<div style='display:grid;width:400px;grid-template-columns:auto auto;justify-content:start'>" +
+                pad + "<i id=c style='width:30px'></i></div>", {{"a", 0, 0, 50, 10}, {"b", 5, 0, 50, 10}, {"c", 50, 0, 30, 10}});
+    check_boxes("grid area", "<div style='display:grid;width:400px;grid-template-columns:auto 100px'>" + pad + "</div>",
+                {{"a", 0, 0, 300, 10}, {"b", 30, 0, 50, 10}});
+    check_boxes("maximum", "<div style='display:grid;width:400px;grid-template-columns:auto auto;justify-content:start'>"
+                "<div id=a style='max-width:20%'><i style='width:150px;height:10px'></i></div><i id=b style='width:30px'></i></div>",
+                {{"a", 0, 0, 30, 10}, {"b", 150, 0, 30, 10}});
+    check_boxes("gap", "<div id=p style='float:left'><div style='display:grid;grid-template-columns:20px 20px;column-gap:10%'>"
+                "<i style='height:5px'></i><i id=a></i></div></div>", {{"p", 0, 0, 40, 5}, {"a", 24, 0, 20, 5}});
+}
+
 // An inline box has a fragment on every line that a box inside it reaches.
 void test_nested_inline_boxes_over_lines() {
     check_boxes("three lines", "<div style='width:60px'>aa <a id=a>bbbb <b id=b>cccc dddd eeee</b></a> <b id=c>f</b></div>",

@@ -3569,6 +3569,22 @@ void test_abi_incremental_out_of_flow_sizes() {
         }
 }
 
+// Percentage edges and maxima inside boxes that are as wide as their contents.
+void test_abi_incremental_percentages_in_fitted_boxes() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* container : {"", "display:grid", "display:flex", "display:grid;grid-template-columns:auto 1fr"}) {
+        for (const char* item : {"padding:2%", "margin:0 10%", "max-width:60%", "padding:3px 5%;width:30px"}) {
+            const std::string html = std::string("<div class=f><div><div style='") + container + "'><div class=o style='" + item +
+                "'><div id=t></div></div><i id=u></i></div></div><i></i></div>" + rest;
+            check_steps_match_fresh((std::string(container) + " / " + item).c_str(), html.c_str(),
+                ".f{display:flex;width:300px}#t{background:#345;height:9px}.o{background:#123}i{display:block;width:7px;height:7px;background:#fff}",
+                {{"#t", "style", "padding-left:11px"}, {"#t", "style", "width:67px"}, {"#u", "style", "width:90px"},
+                 {"#t", nullptr, "aaaa aaaa"}, {"#t", "style", ""}, {"#t", nullptr, ""}});
+        }
+    }
+}
+
 // Percentages of a size that a row or an area took from its contents.
 void test_abi_incremental_percentage_of_content() {
     check_steps_match_fresh("width", "<div class=f><div class=f><div style='width:80%'><div id=t></div></div></div></div>",

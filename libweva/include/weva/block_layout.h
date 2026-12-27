@@ -34,6 +34,7 @@ struct ResolvedSides {
     // keyword the resolved pixel value cannot represent.
     std::string_view right_raw = "0";
     std::string_view left_raw = "0";
+    bool percentage = false;   // whether any side is one, alone or in a calc()
 };
 
 // Percentage padding and margin resolve against the containing block's WIDTH on

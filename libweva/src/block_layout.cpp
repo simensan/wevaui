@@ -361,6 +361,8 @@ ResolvedSides resolve_box_sides_px(const ComputedStyle* style, int shorthand_id,
     r.left = sides.left == sides.right ? r.right : side(sides.left, sides.left_id, sides.left_part);
     r.right_raw = sides.right;
     r.left_raw = sides.left;
+    r.percentage = has_percentage(sides.top) || has_percentage(sides.right) ||
+                   has_percentage(sides.bottom) || has_percentage(sides.left);
     return r;
 }
 
@@ -518,6 +520,7 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     box.margin_right = mar.right;
     box.margin_bottom = mar.bottom;
     box.margin_left = mar.left;
+    box.percentage_edges = pad.percentage || mar.percentage;
 
     box.position = inputs.position;
     // Positioning wants the parent's height, so whoever stretches the parent

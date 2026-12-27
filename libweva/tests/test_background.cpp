@@ -932,12 +932,21 @@ void test_replaced_img() {
         {"section{display:flex;align-items:center;width:100px}img{padding:3px;border:2px solid}", 12, 12},
         {"section{display:flex;align-items:center;width:100px}img{width:50%}", 50, 50},
         {"section{display:flex;flex-direction:column;align-items:center;width:100px}", 2, 2},
+        {"section{display:grid;grid-template-columns:1fr 1fr;width:2px}", 2, 2},
+        {"section{display:grid;grid-template-columns:1fr 1fr;width:2px}img{max-width:100%}", 1, 1},
+        {"section{display:grid;grid-template-columns:1fr 1fr;width:2px}img{width:100%}", 1, 1},
     };
     for (const auto& row : flex_images) {
         const Sized s = lay_out(row.css, "<body><section><img src='quad.png'></section></body>");
         CHECK(near(s.w, row.width));
         CHECK(near(s.h, row.height));
     }
+    // Nor does an image that may shrink keep the box around it from it.
+    Fixture card;
+    card.ctx.images = &store;
+    CHECK(card.css("section{display:grid;grid-template-columns:1fr 1fr;width:2px}img{display:block;max-width:100%}"));
+    CHECK(card.layout("<body><section><div id=card><img src='quad.png'></div></section></body>"));
+    CHECK(near(card.tree[card.find("card")].width, 1));
 }
 
 

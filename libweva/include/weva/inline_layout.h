@@ -189,6 +189,18 @@ double min_content_width(const BoxTree& tree, BoxId id, const LayoutContext* ctx
 double block_intrinsic_contribution(const BoxTree& tree, BoxId id,
                                     const LayoutContext* ctx, bool minimum);
 // Both exports from one traversal and one constraint resolution.
+// Padding and border, and margins, of a box along the line, as they count
+// towards the size of its container. A percentage of that size counts as zero
+// (CSS Sizing §5.2.1), and an auto margin holds what an earlier layout left.
+struct ContributedEdges {
+    double frame = 0, margins = 0;
+};
+ContributedEdges contributed_inline_edges(const Box& b, const LayoutContext& ctx);
+
+// Whether a replaced box has a width or a maximum that is a percentage, which
+// lets its container get narrower than the image (CSS Sizing §5.2.2).
+bool is_compressible(const Box& b);
+
 std::pair<double, double> block_intrinsic_contributions(const BoxTree& tree, BoxId id,
                                                        const LayoutContext* ctx);
 // While one of these is alive, block contributions measured in `tree` with

@@ -61,6 +61,7 @@
     X(test_abi_incremental_vertical_grid_item) \
     X(test_abi_incremental_empty_inline_box) \
     X(test_abi_incremental_percentage_of_content) \
+    X(test_abi_incremental_percentages_in_fitted_boxes) \
     X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
@@ -245,6 +246,7 @@
     X(test_relative_percentage_offsets) \
     X(test_auto_repeat_beside_other_tracks) \
     X(test_percentage_row_gap) \
+    X(test_percentages_in_fitted_boxes) \
     X(test_auto_margins_on_the_cross_axis) \
     X(test_column_items_that_fit_their_content) \
     X(test_spaces_collapse_across_inline_boxes) \
