@@ -3532,6 +3532,23 @@ void test_abi_incremental_percentage_height() {
         "html{min-height:50%}p{margin:0}#w{width:200px}#h{height:100%;background:#123}");
 }
 
+// Containers nested so deep that a pass lays the same one out many times and
+// reuses what it got the last time at that size.
+void test_abi_incremental_nested_containers() {
+    for (const char* css : {".r{display:flex;flex:1;padding:1px 0 0 1px}", ".r{display:grid;grid-template-columns:auto 1fr;gap:1px}",
+                            ".r{display:flex;flex:1}.r:nth-child(3n){flex-direction:column}.r:nth-child(2n){height:90%}",
+                            ".r{overflow:hidden}.r>i{float:left}"}) {
+        std::string html = "<main>";
+        for (int i = 0; i < 30; ++i) html += "<div class=r id=r" + std::to_string(i) + "><i></i><p id=t" + std::to_string(i) + ">aa a</p>";
+        html += "<b>a</b>";
+        for (int i = 0; i < 30; ++i) html += "</div>";
+        check_steps_match_fresh(css, (html + "</main>").c_str(),
+            (std::string("main{width:700px;height:400px}p{margin:0;background:#345}i{display:block;width:4px;height:9px;background:#543}") + css).c_str(),
+            {{"#t29", nullptr, "aaaa aa"}, {"#t29", "style", "padding:5px"}, {"#t12", nullptr, "aaaaaa"},
+             {"#r20", "style", "padding:3px"}, {"#t3", "style", "height:40px"}, {"#t28", "style", "position:absolute;left:0;height:100%"}});
+    }
+}
+
 // Out-of-flow boxes whose size comes from their containing block, whose
 // contents change, and whose containing block does.
 void test_abi_incremental_out_of_flow_sizes() {

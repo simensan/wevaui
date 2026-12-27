@@ -53,6 +53,7 @@
     X(test_abi_incremental_shrunk_item_contribution) \
     X(test_abi_incremental_percentage_height) \
     X(test_abi_incremental_out_of_flow_sizes) \
+    X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
     X(test_abi_incremental_collapsed_table_borders) \
@@ -532,6 +533,7 @@
     X(test_abi_box_text_survives_text_replacement) \
     X(test_abi_set_style_is_one_declaration) \
     X(test_abi_text_direction_chunks) \
+    X(test_hostile_nested_containers) \
     X(test_hostile_huge_track_numbers) \
     X(test_hostile_nested_intrinsic_layout) \
     X(test_hostile_nested_intrinsic_layout_reading_heights) \

@@ -6,6 +6,7 @@
 #include "weva/inline_layout.h"
 #include "weva/writing_mode.h"
 
+#include <algorithm>
 #include <map>
 #include <array>
 #include <memory>
@@ -239,6 +240,8 @@ public:
 private:
     void layout_content(BoxId id, double font_size, double containing_block_width,
                         const ComputedStyle* parent_style);
+    void layout_content_uncached(BoxId id, double font_size, double containing_block_width,
+                                 const ComputedStyle* parent_style);
     void finalize_block_size(BoxId id, double font_size, double content_bottom_y);
     void layout_float_box(BoxId id, double containing_block_width);
     void relayout_content_at(BoxId id, double width, double font_size,
@@ -270,6 +273,10 @@ public:
     // would first) and the caller stops there; otherwise it touches nothing.
     bool defers_to_positioning_before_box_model(BoxId id, double available_width,
                                                 const ComputedStyle* parent_style);
+
+    // Positioning stamps offsets on boxes and moves them, which the layouts
+    // saved before it do not have.
+    void drop_saved_layouts();
 
 private:
     bool tree_has_anchored_boxes();
@@ -303,7 +310,32 @@ private:
         double max_content = 0, min_content = 0;   // content box, before the frame
     };
     std::unordered_map<ProbeKey, ProbeResult, ProbeKeyHash> probes_;
+    // The layouts of a container's contents, once a pass has asked for a few.
+    // Flex, grid and tables measure an item before they lay it out at its
+    // final size, so each nested one doubles the layouts of what is inside.
+    struct SavedLayout {
+        // Everything outside the box that its contents depend on.
+        using Input = std::array<double, 15>;
+        Input input;
+        // The box, then all below it, except below the containers in `nested`,
+        // which are saved layouts themselves.
+        std::vector<std::pair<BoxId, Box>> boxes;
+        std::vector<int> nested;
+    };
+    bool saves_layouts(BoxId id);
+    // Boxes were moved after they had been laid out, so they are no longer in
+    // the state of any saved layout.
+    void contents_moved() { std::fill(laid_out_as_.begin(), laid_out_as_.end(), -1); }
+    void save_layout(BoxId id, const SavedLayout::Input& input);
+    void restore_contents(int index);
+    std::vector<uint8_t> layout_counts_;     // per box, up to kLayoutsBeforeSaving
+    std::vector<SavedLayout> saved_layouts_;
+    std::unordered_map<BoxId, std::vector<int>> saved_layouts_of_;
+    std::vector<int> laid_out_as_;           // per box: the saved layout its contents are in, or -1
+    size_t saved_boxes_ = 0;
+    int repeated_layouts_ = 0;
     std::unique_ptr<OrthogonalFlowStyles> orthogonal_;
+    bool in_orthogonal_flow_ = false;
     LayoutContext ctx_;
     const FontMetrics* metrics_ = nullptr;
     LayoutReuse* reuse_ = nullptr;

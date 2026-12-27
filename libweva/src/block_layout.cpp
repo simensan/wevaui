@@ -126,6 +126,8 @@ std::string_view get(const ComputedStyle* s, int id) {
 
 // Resolved at static-init. The registry is a function-local static,
 // so it is constructed on first use and these cannot outrun it.
+const int kId_grid_template_columns = CssPropertyRegistry::instance().id_of("grid-template-columns");
+const int kId_grid_template_rows = CssPropertyRegistry::instance().id_of("grid-template-rows");
 const int kId_clear = CssPropertyRegistry::instance().id_of("clear");
 const int kId_contain = CssPropertyRegistry::instance().id_of("contain");
 const int kId_container_type = CssPropertyRegistry::instance().id_of("container-type");
@@ -1595,6 +1597,7 @@ void BlockLayout::layout_orthogonal(BoxId id, const ComputedStyle* parent_style,
 
     if (!orthogonal_) orthogonal_ = std::make_unique<OrthogonalFlowStyles>();
     orthogonal_->rotate(tree_, id, mode);
+    in_orthogonal_flow_ = true;
     (*tree_)[id].orthogonal_root = true;
     if (imposed_width && imposed_height) {
         // Both axes from outside, as a flex line stretches an item: the
@@ -1612,6 +1615,8 @@ void BlockLayout::layout_orthogonal(BoxId id, const ComputedStyle* parent_style,
     }
     transpose_orthogonal_flow(tree_, id, mode);
     orthogonal_->restore(tree_, id);
+    in_orthogonal_flow_ = false;
+    contents_moved();
 }
 
 void BlockLayout::layout_root(BoxId root, double viewport_width, double viewport_height) {
@@ -1738,8 +1743,144 @@ bool BlockLayout::tree_has_anchored_boxes() {
     return anchored_ == 1;
 }
 
+namespace {
+constexpr int kLayoutsBeforeSaving = 4;
+// About 60 MB. Past it, and for sizes that never repeat, the work is bounded
+// instead: a box that has been laid out already keeps that layout.
+constexpr size_t kMaxSavedBoxes = 1 << 16;
+constexpr int kMaxRepeatedLayouts = 50000;
+} // namespace
+
+bool BlockLayout::saves_layouts(BoxId id) {
+    const Box& box = (*tree_)[id];
+    // Rotated boxes are turned back afterwards, a retained subtree is not in
+    // this tree, and a list of lines is cheap to lay out again.
+    if (!box.style || box.contains_inlines || in_orthogonal_flow_ || reuse_) return false;
+    switch (box.display) {
+        case DisplayKind::Flex:
+        case DisplayKind::InlineFlex:
+        case DisplayKind::Grid:
+        case DisplayKind::InlineGrid:
+        case DisplayKind::Table:
+        case DisplayKind::InlineTable:
+            break;
+        // A block beside a float is measured before it is narrowed.
+        case DisplayKind::Block:
+        case DisplayKind::FlowRoot:
+            if (current_floats_ && current_floats_->count() && establishes_new_bfc(box)) break;
+            return false;
+        default:
+            return false;
+    }
+    if (static_cast<size_t>(id) >= layout_counts_.size()) layout_counts_.resize(tree_->size(), 0);
+    if (layout_counts_[id] < kLayoutsBeforeSaving) {
+        ++layout_counts_[id];
+        return false;
+    }
+    // A subgrid's tracks come from its parent's.
+    return get(box.style, kId_grid_template_columns).find("subgrid") == std::string_view::npos &&
+           get(box.style, kId_grid_template_rows).find("subgrid") == std::string_view::npos;
+}
+
+void BlockLayout::drop_saved_layouts() {
+    contents_moved();
+    saved_layouts_of_.clear();
+    saved_layouts_.clear();
+    saved_boxes_ = 0;
+}
+
+void BlockLayout::save_layout(BoxId id, const SavedLayout::Input& input) {
+    if (saved_boxes_ >= kMaxSavedBoxes) return;
+    const BoxTree& tree = *tree_;
+    SavedLayout saved;
+    saved.input = input;
+    saved.boxes.emplace_back(id, tree[id]);
+    BoxId at = tree[id].first_child;
+    while (at != kNoBox) {
+        saved.boxes.emplace_back(at, tree[at]);
+        const int nested = static_cast<size_t>(at) < laid_out_as_.size() ? laid_out_as_[at] : -1;
+        if (nested >= 0) saved.nested.push_back(nested);
+        else if (tree[at].first_child != kNoBox) {
+            at = tree[at].first_child;
+            continue;
+        }
+        while (at != id && tree[at].next_sibling == kNoBox) at = tree[at].parent;
+        at = at == id ? kNoBox : tree[at].next_sibling;
+    }
+    saved_boxes_ += saved.boxes.size();
+    if (static_cast<size_t>(id) >= laid_out_as_.size()) laid_out_as_.resize(tree.size(), -1);
+    laid_out_as_[id] = static_cast<int>(saved_layouts_.size());
+    saved_layouts_of_[id].push_back(laid_out_as_[id]);
+    saved_layouts_.push_back(std::move(saved));
+}
+
+void BlockLayout::restore_contents(int index) {
+    const SavedLayout& saved = saved_layouts_[index];
+    // Lines that go out of use have to be loose, not just out of the list: the
+    // inline items may bring them back.
+    for (size_t i = 1; i < saved.boxes.size(); ++i) tree_->clear_children(saved.boxes[i].first);
+    for (size_t i = 1; i < saved.boxes.size(); ++i) {
+        const BoxId id = saved.boxes[i].first;
+        (*tree_)[id] = saved.boxes[i].second;
+        if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+    }
+    for (const int nested : saved.nested) restore_contents(nested);
+    laid_out_as_[saved.boxes[0].first] = index;
+}
+
 void BlockLayout::layout_content(BoxId id, double font_size, double containing_block_width,
                                  const ComputedStyle* parent_style) {
+    if (!saves_layouts(id)) {
+        if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+        layout_content_uncached(id, font_size, containing_block_width, parent_style);
+        return;
+    }
+    BoxModelMemo::HeightEntry uncached;
+    const auto& heights = resolved_heights(tree_, id, ctx_, font_size, &uncached);
+    Box& box = (*tree_)[id];
+    const SavedLayout::Input input{
+        box.width, box.cross_size_imposed || box.definite_height ? box.height : -1,
+        box.cross_size_imposed ? 1.0 : 0.0, box.definite_height ? 1.0 : 0.0, font_size,
+        box.padding_top, box.padding_right, box.padding_bottom, box.padding_left,
+        box.border_top, box.border_right, box.border_bottom, box.border_left,
+        // The basis of its own percentage heights, if it has any.
+        heights.key[1], heights.key[2]};
+    for (const int index : saved_layouts_of_[id]) {
+        if (saved_layouts_[index].input != input) continue;
+        if (static_cast<size_t>(id) >= laid_out_as_.size() || laid_out_as_[id] != index) {
+            tree_->clear_children(id);
+            restore_contents(index);
+        }
+        // Where the box is belongs to its parent.
+        Box restored = saved_layouts_[index].boxes[0].second;
+        restored.parent = box.parent;
+        restored.next_sibling = box.next_sibling;
+        restored.prev_sibling = box.prev_sibling;
+        restored.x = box.x;
+        restored.y = box.y;
+        restored.margin_top = box.margin_top;
+        restored.margin_right = box.margin_right;
+        restored.margin_bottom = box.margin_bottom;
+        restored.margin_left = box.margin_left;
+        restored.offset_top = box.offset_top;
+        restored.offset_right = box.offset_right;
+        restored.offset_bottom = box.offset_bottom;
+        restored.offset_left = box.offset_left;
+        restored.height_missed |= box.height_missed;
+        restored.parent_layout_input = box.parent_layout_input;
+        restored.parent_inline_contribution_independent = box.parent_inline_contribution_independent;
+        restored.parent_row_intrinsics_independent = box.parent_row_intrinsics_independent;
+        box = std::move(restored);
+        return;
+    }
+    if (++repeated_layouts_ > kMaxRepeatedLayouts) return;
+    if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+    layout_content_uncached(id, font_size, containing_block_width, parent_style);
+    save_layout(id, input);
+}
+
+void BlockLayout::layout_content_uncached(BoxId id, double font_size, double containing_block_width,
+                                          const ComputedStyle* parent_style) {
     // Both are the CALLER's context; children resolve against this box's own
     // style and content width instead. Kept in the signature to mirror the
     // reference, where the float and inline paths still need them.
@@ -1781,6 +1922,7 @@ void BlockLayout::layout_content(BoxId id, double font_size, double containing_b
     // bookkeeping below is safe rather than an omission.
     if ((*tree_)[id].is_multicol) {
         const double h = layout_multicol(tree_, id, content_w, font_size, ctx_, this);
+        contents_moved();
         finalize_block_size(id, font_size, top_inner + h);
         return;
     }

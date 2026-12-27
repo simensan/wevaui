@@ -659,11 +659,13 @@ void run_recursive(BoxTree* tree, BoxId id, const LayoutContext& ctx, BlockLayou
 } // namespace
 
 void position_descendants(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockLayout* block) {
+    if (block) block->drop_saved_layouts();
     for (BoxId c : tree->children(root)) run_recursive(tree, c, ctx, block);
 }
 
 void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockLayout* block) {
     stamp_offsets(tree, root, ctx);
+    if (block) block->drop_saved_layouts();
     // The registry is built lazily inside the walk, but it must be built as a
     // WHOLE when it is: an `anchor-name` can be declared on an element that
     // comes after the one referring to it, so no partial, as-you-go collection
