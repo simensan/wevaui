@@ -65,6 +65,9 @@ namespace Weva.Native
         private readonly List<char> _typed = new List<char>();
         private Keyboard _subscribed;
         private uint _buttons;
+        // Buttons that went down where this document was not under the pointer.
+        // They mean nothing here until released.
+        private uint _foreignButtons = ~0u;
         private Vector2 _pointer = new Vector2(float.NaN, float.NaN);
         private bool _pointerCleared = true;
         private bool _touchDown, _touchPanning, _touchCovered;
@@ -204,6 +207,13 @@ namespace Weva.Native
             return m;
         }
 
+        private static void ReadButton(ButtonControl control, weva_pointer_button button, ref uint held, ref uint pressed, ref uint released)
+        {
+            if (control.isPressed) held |= (uint)button;
+            if (control.wasPressedThisFrame) pressed |= (uint)button;
+            if (control.wasReleasedThisFrame) released |= (uint)button;
+        }
+
         // What one notch reads as. A frame's notches are added up, so the size
         // of the value does not tell the unit; the project's setting does.
         private static float WheelNotch(Vector2 wheel)
@@ -263,15 +273,21 @@ namespace Weva.Native
                 // as this document is concerned (a drag that started here
                 // keeps the pointer, as one that leaves the surface does).
                 bool inside = focused && p.x >= 0 && p.y >= 0 && p.x < viewportWidth && p.y < viewportHeight && !CoveredAt(p.x, p.y);
-                uint buttons = 0;
-                if (mouse.leftButton.isPressed) buttons |= (uint)weva_pointer_button.WEVA_BUTTON_PRIMARY;
-                if (mouse.rightButton.isPressed) buttons |= (uint)weva_pointer_button.WEVA_BUTTON_SECONDARY;
-                if (mouse.middleButton.isPressed) buttons |= (uint)weva_pointer_button.WEVA_BUTTON_MIDDLE;
+                uint held = 0, pressed = 0, released = 0;
+                ReadButton(mouse.leftButton, weva_pointer_button.WEVA_BUTTON_PRIMARY, ref held, ref pressed, ref released);
+                ReadButton(mouse.rightButton, weva_pointer_button.WEVA_BUTTON_SECONDARY, ref held, ref pressed, ref released);
+                ReadButton(mouse.middleButton, weva_pointer_button.WEVA_BUTTON_MIDDLE, ref held, ref pressed, ref released);
+                _foreignButtons &= held & ~pressed & ~released;
+                uint buttons = held & ~_foreignButtons;
+                // Down and up, or up and down, within the frame: the state looks
+                // unchanged, but the document must see both.
+                uint flicked = (~(held | _buttons) & pressed) | (buttons & _buttons & released);
                 // A drag that leaves the surface keeps the pointer: the button
                 // is still down on whatever it pressed. Only an unpressed
                 // pointer outside, or a lost application, clears hover.
                 if (!inside && _buttons == 0)
                 {
+                    if (focused) _foreignButtons = held;
                     if (!_pointerCleared)
                     {
                         _doc.ClearPointer();
@@ -290,9 +306,10 @@ namespace Weva.Native
                         float line = WheelLine / WheelNotch(wheel);
                         if (_doc.Scroll(p.x, p.y, wheel.x * line, -wheel.y * line)) Consumed = true;
                     }
-                    if (p != _pointer || buttons != _buttons || _pointerCleared)
+                    if (p != _pointer || buttons != _buttons || flicked != 0 || _pointerCleared)
                     {
-                        if (buttons != _buttons && buttons != 0 && _doc.AcceptsPointer(p.x, p.y)) Consumed = true;
+                        if ((flicked != 0 || (buttons != _buttons && buttons != 0)) && _doc.AcceptsPointer(p.x, p.y)) Consumed = true;
+                        if (flicked != 0) _doc.SetPointer(p.x, p.y, buttons ^ flicked, modifiers);
                         _doc.SetPointer(p.x, p.y, buttons, modifiers);
                         _pointer = p;
                         _buttons = buttons;
@@ -576,9 +593,10 @@ namespace Weva.Native
         {
             TouchControl primary = touch.primaryTouch;
             bool down = primary.press.isPressed;
+            bool pressed = primary.press.wasPressedThisFrame;
             Vector2 raw = primary.position.ReadValue();
             var p = new Vector2(raw.x, viewportHeight - raw.y);
-            if (down && !_touchDown)
+            if ((down || pressed) && !_touchDown)
             {
                 _touchDown = true;
                 _touchPanning = false;
@@ -586,11 +604,14 @@ namespace Weva.Native
                 // A finger that landed on a document painted over this one is
                 // that document's for as long as it is down.
                 _touchCovered = CoveredAt(p.x, p.y);
-                if (_touchCovered) return true;
-                _doc.SetPointer(p.x, p.y, 0, modifiers);
-                _pointerCleared = false;
-                _pointer = p;
-                return true;
+                if (!_touchCovered)
+                {
+                    _doc.SetPointer(p.x, p.y, 0, modifiers);
+                    _pointerCleared = false;
+                    _pointer = p;
+                }
+                // A finger already gone again ends its tap below.
+                if (down) return true;
             }
             if (down)
             {

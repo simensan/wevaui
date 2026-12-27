@@ -492,6 +492,70 @@ namespace Weva.Tests.EditorTests.Native
         }
 #endif
 
+        [Test]
+        public void APressAndReleaseInOneFrameIsAClick()
+        {
+            Load("<button id=go on-click=Go>Go</button>");
+            Set(_mouse.position, Middle("#go"));
+            Tick();
+            Clicks();
+            Press(_mouse.leftButton, queueEventOnly: true);
+            Release(_mouse.leftButton);
+            Tick();
+            Assert.That(_feed.Consumed, Is.True, "the document took the press");
+            Assert.That(Clicks(), Is.EqualTo(1), "a mouse tapped within a frame");
+            InputSystem.Update(); Tick();
+            Assert.That(Clicks(), Is.EqualTo(0), "and only once");
+
+            // Held from an earlier frame, let go and pressed again.
+            Press(_mouse.leftButton); Tick();
+            Release(_mouse.leftButton, queueEventOnly: true);
+            Press(_mouse.leftButton);
+            Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "the first press ended in a click");
+            Release(_mouse.leftButton); Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "and so did the second");
+
+            Vector2 at = Middle("#go");
+            BeginTouch(1, at, queueEventOnly: true);
+            EndTouch(1, at);
+            Tick();
+            Assert.That(Clicks(), Is.EqualTo(1), "a finger tapped within a frame");
+        }
+
+        // A browser sends no mousedown to what the pointer is dragged onto.
+        [Test]
+        public void AButtonPressedElsewhereIsNotAPressHere()
+        {
+            Load("<button id=low on-click=Low>Low</button>", "#low{position:absolute;left:0;top:0;width:100px;height:50px}");
+            using (var upperDoc = new NativeDocument(W, H))
+            using (var upper = new NativeInputFeed(upperDoc) { HasFocus = () => true, Order = () => 1 })
+            {
+                upperDoc.LoadHtml("<input id=slider type=range min=0 max=100 value=0>");
+                upperDoc.SetCss("html,body{margin:0;pointer-events:none}#slider{pointer-events:auto;position:absolute;left:150px;top:0;width:100px;height:20px;margin:0}");
+                upperDoc.Update(0);
+                void Both() { Tick(); upper.Tick(W, H); }
+                Set(_mouse.position, Screen(200, 10)); Both();
+                Press(_mouse.leftButton); Both();
+                Set(_mouse.position, Middle("#low")); Both();
+                Assert.That(_doc.Query("#low:active"), Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "dragged over, not pressed");
+                Release(_mouse.leftButton); Both();
+                Assert.That(Clicks(), Is.EqualTo(0), "a drag from the upper document ends without a click on the lower one");
+                Press(_mouse.leftButton); Both();
+                Release(_mouse.leftButton); Both();
+                Assert.That(Clicks(), Is.EqualTo(1), "the next press is a click");
+            }
+
+            // A document that appears under a held button: no press either.
+            Press(_mouse.leftButton);
+            InputSystem.Update();
+            _feed.Dispose();
+            _feed = new NativeInputFeed(_doc) { HasFocus = () => true };
+            Tick();
+            Release(_mouse.leftButton); Tick();
+            Assert.That(Clicks(), Is.EqualTo(0), "the button went down before this document was there");
+        }
+
         private const string Column =
             "<button id=a>A</button><button id=b>B</button><button id=c>C</button>";
         private const string ColumnCss = "button{display:block;width:100px;height:40px;margin:0}";
