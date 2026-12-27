@@ -431,9 +431,8 @@ ways that are easy to lose in translation:
 * **Normal:** a *later* layer wins, and unlayered beats every layered rule.
   Inline bypasses the layer axis entirely.
 * **`!important`:** *reversed* — an *earlier* layer wins, and unlayered
-  (including inline `!important`) **loses** to any layered `!important`. So the
-  layer comparison must run **even when one side is inline**, unlike the normal
-  case. Both directions are pinned by test.
+  **loses** to any layered `!important`. Both directions are pinned by test.
+* A `style` attribute wins over every layer in both cases, as in Chrome.
 
 Origin ordering flips the same way: UA < User < Author normally, Author < User <
 UA for `!important`.

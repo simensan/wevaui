@@ -256,13 +256,48 @@ void test_cascade_order() {
         auto unlayered = make(&important, DeclarationOrigin::Author, {9, 9, 9}, 0);
         CHECK(compare_for_cascade(unlayered, late) < 0);
     }
-    // ---- and for !important the layer axis applies EVEN TO INLINE, which is
-    // why the comparison must not be skipped when one side is inline.
-    {
-        auto inline_imp = make(&important, DeclarationOrigin::Author, {0, 0, 0}, 0, true);
-        auto layered_imp = make(&important, DeclarationOrigin::Author, {0, 0, 0}, 0, false, 3);
-        CHECK(compare_for_cascade(inline_imp, layered_imp) < 0);
+    // ---- a style attribute is settled before layers, !important or not
+    for (const Declaration* d : {&normal, &important}) {
+        auto inl = make(d, DeclarationOrigin::Author, {0, 0, 0}, 0, true);
+        auto layered = make(d, DeclarationOrigin::Author, {0, 0, 0}, 0, false, 3);
+        CHECK(compare_for_cascade(layered, inl) < 0);
     }
+}
+
+// Every result is Chrome's.
+void test_cascade_nested_layers() {
+    const auto color = [](const char* css) {
+        Fixture f;
+        CHECK(f.html("<b id=a>x</b>"));
+        CHECK(f.css(css));
+        return f.value("a", "color");
+    };
+    // Rules directly in a layer come after its nested layers, wherever written.
+    CHECK_EQ(color("@layer o{#a{color:red} @layer i{#a{color:blue}}}"), "red");
+    CHECK_EQ(color("@layer o{@layer i{#a{color:blue}} #a{color:red}}"), "red");
+    CHECK_EQ(color("@layer o{#a{color:red} @layer{#a{color:blue}}}"), "red");
+    // Importance turns that around, like the order of the layers themselves.
+    CHECK_EQ(color("@layer o{#a{color:red!important} @layer i{#a{color:blue!important}}}"), "blue");
+    // A nested layer stays inside its parent's place among the outer ones.
+    CHECK_EQ(color("@layer u.x{#a{color:red}} @layer v{#a{color:blue}} @layer u.y{#a{color:lime}}"), "blue");
+    CHECK_EQ(color("@layer q.i{#a{color:red}} @layer r{#a{color:blue}} @layer q{#a{color:lime}}"), "blue");
+    CHECK_EQ(color("@layer z.b,z.a; @layer z.a{#a{color:red}} @layer z.b{#a{color:blue}}"), "red");
+    CHECK_EQ(color("@layer t{@layer i{#a{color:red}} #a{color:revert-layer}}"), "red");
+}
+
+// A custom property is cascaded like any other: importance first.
+void test_cascade_custom_property_importance() {
+    const auto color = [](const char* css, const char* inline_style) {
+        Fixture f;
+        CHECK(f.html(std::string("<b id=a style='") + inline_style + "'>x</b>"));
+        CHECK(f.css(std::string("#a{color:var(--c)}") + css));
+        return f.value("a", "color");
+    };
+    CHECK_EQ(color("#a{--c:red!important}", "--c:blue"), "red");
+    CHECK_EQ(color("#a{--c:red!important}", "--c:blue!important"), "blue");
+    CHECK_EQ(color("#a{--c:red}", "--c:blue"), "blue");
+    CHECK_EQ(color("#a{--c:red}", "--c:lime!important;--c:blue"), "lime");
+    CHECK_EQ(color("#a{--c:red!important;--d:lime}", "--d:blue"), "red");
 }
 
 // CSS Color Adjustment 1 §3.2 light-dark(): the host's scheme picks the

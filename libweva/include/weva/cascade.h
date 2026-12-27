@@ -328,11 +328,11 @@ private:
 
     // CSS Cascade 5 §6.4.4. Cascade layers, in the order they were first named
     // — by an `@layer a, b, c;` statement or by the first `@layer a { ... }`
-    // block that mentions them. The ordinal IS the index, so a later layer wins
-    // for normal declarations and loses for `!important`, which is what
-    // compare_declarations already implements. Unlayered rules keep
+    // block that mentions them. The ordinal IS the index; layer_rank() turns it
+    // into the layer's place in the cascade. Unlayered rules keep
     // kUnlayeredOrdinal and so beat every layer.
     std::vector<std::string> layer_names_;
+    std::vector<int> layer_ranks_;
     std::vector<std::string> unsupported_at_rules_;
     std::vector<FontFace> font_faces_;
     std::map<std::string, KeyframeAnimation> keyframes_;
@@ -341,7 +341,15 @@ private:
     // so `@layer a { @layer b { ... } }` names the inner layer `a.b`.
     std::string layer_prefix_;
     int layer_ordinal_for(std::string_view name);
-    int compare_keyframe_layers(int left, int right) const;
+    // A layer's place among its siblings at each level, outermost first. The
+    // greater path wins: rules directly in a layer end with the largest number,
+    // which puts them after its nested layers.
+    std::vector<size_t> layer_path(int ordinal) const;
+    // The same order as one number, for the matches.
+    int layer_rank(int ordinal) const {
+        return ordinal == kUnlayeredOrdinal ? ordinal : layer_ranks_[static_cast<size_t>(ordinal)];
+    }
+    void rank_layers();
     // Turns sorted matches into a computed style, for an element and for a
     // pseudo-element alike. `e` is the element attr() reads.
     void apply_declarations(const Element& e, const std::vector<MatchedDeclaration>& matches,

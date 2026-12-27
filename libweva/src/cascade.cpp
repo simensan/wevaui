@@ -278,25 +278,15 @@ int compare_for_cascade(const CascadeKey& x, const CascadeKey& y) {
         if (int o = compare_normal_origin(x.origin, y.origin); o != 0) return o;
     }
 
-    // §6.4.1 steps 4-5, the layer axis — and it is asymmetric in two ways that
-    // are easy to lose:
-    //   normal:    a LATER layer wins, and unlayered (the max ordinal) beats
-    //              every layered rule. Inline bypasses this axis entirely and
-    //              is settled by the inline tiebreak below.
-    //   important: REVERSED — an EARLIER layer wins, and unlayered (including
-    //              inline !important) LOSES to any layered !important. So the
-    //              layer comparison must run even when one side is inline.
-    if (x.important) {
-        if (x.layer_ordinal != y.layer_ordinal) {
-            return cmp_int(y.layer_ordinal, x.layer_ordinal);
-        }
-    } else if (!x.is_inline && !y.is_inline) {
-        if (x.layer_ordinal != y.layer_ordinal) {
-            return cmp_int(x.layer_ordinal, y.layer_ordinal);
-        }
-    }
-
+    // §6.1: a style attribute is settled before layers are looked at, for
+    // both importances.
     if (x.is_inline != y.is_inline) return x.is_inline ? 1 : -1;
+
+    // The layer axis. Normal: a LATER layer wins, and unlayered (the max
+    // ordinal) beats every layered rule. Important: REVERSED — an EARLIER
+    // layer wins, and unlayered LOSES to any layered !important.
+    if (int l = cmp_int(x.layer_ordinal, y.layer_ordinal); l != 0) return x.important ? -l : l;
+
     if (int s = x.specificity.compare(y.specificity); s != 0) return s;
     if (int d = cmp_int(y.scope_distance, x.scope_distance); d != 0) return d;
     if (int i = cmp_int(x.source_index, y.source_index); i != 0) return i;
@@ -321,6 +311,7 @@ void CascadeEngine::clear() {
     property_registry_.clear();
     pseudo_rules_.clear();
     layer_names_.clear();
+    layer_ranks_.clear();
     unsupported_at_rules_.clear();
     font_faces_.clear();
     keyframes_.clear();
@@ -1151,33 +1142,32 @@ int CascadeEngine::layer_ordinal_for(std::string_view name) {
     return static_cast<int>(layer_names_.size() - 1);
 }
 
-int CascadeEngine::compare_keyframe_layers(int left, int right) const {
-    if (left == right) return 0;
-    if (left == kUnlayeredOrdinal) return 1;
-    if (right == kUnlayeredOrdinal) return -1;
-    const std::string_view a = layer_names_[static_cast<size_t>(left)];
-    const std::string_view b = layer_names_[static_cast<size_t>(right)];
-    // A dotted first mention also establishes its ancestors. Compare the
-    // first differing sibling, not the global registration time of a leaf.
-    const auto first_mention = [&](std::string_view prefix) {
-        for (size_t i = 0; i < layer_names_.size(); ++i) {
-            const std::string_view name = layer_names_[i];
-            if (name == prefix || (name.size() > prefix.size() &&
-                name.substr(0, prefix.size()) == prefix && name[prefix.size()] == '.')) return i;
+std::vector<size_t> CascadeEngine::layer_path(int ordinal) const {
+    std::vector<size_t> path;
+    if (ordinal != kUnlayeredOrdinal) {
+        const std::string_view full = layer_names_[static_cast<size_t>(ordinal)];
+        for (size_t end = 0; end < full.size(); ++end) {
+            end = std::min(full.find('.', end), full.size());
+            const std::string_view prefix = full.substr(0, end);
+            // `@layer a.b` is a first mention of `a` as well.
+            const auto mentions = [&](const std::string& name) {
+                return name.compare(0, prefix.size(), prefix) == 0 &&
+                       (name.size() == prefix.size() || name[prefix.size()] == '.');
+            };
+            const auto first = std::find_if(layer_names_.begin(), layer_names_.end(), mentions);
+            path.push_back(static_cast<size_t>(first - layer_names_.begin()));
         }
-        return layer_names_.size();
-    };
-    size_t offset = 0;
-    for (;;) {
-        const size_t ae = std::min(a.find('.', offset), a.size());
-        const size_t be = std::min(b.find('.', offset), b.size());
-        const auto ap = a.substr(0, ae), bp = b.substr(0, be);
-        if (ap != bp) return first_mention(ap) < first_mention(bp) ? -1 : 1;
-        // Rules directly in a layer outrank its nested layers.
-        if (ae == a.size()) return 1;
-        if (be == b.size()) return -1;
-        offset = ae + 1;
     }
+    path.push_back(static_cast<size_t>(-1));
+    return path;
+}
+
+void CascadeEngine::rank_layers() {
+    std::vector<std::pair<std::vector<size_t>, size_t>> order;
+    for (size_t i = 0; i < layer_names_.size(); ++i) order.emplace_back(layer_path(static_cast<int>(i)), i);
+    std::sort(order.begin(), order.end());
+    layer_ranks_.resize(order.size());
+    for (size_t i = 0; i < order.size(); ++i) layer_ranks_[order[i].second] = static_cast<int>(i);
 }
 
 bool CascadeEngine::state_observable(const StateReach& reach, const Element& e) const {
@@ -1427,7 +1417,7 @@ void CascadeEngine::compile_rules(const std::vector<RulePtr>& rules, Declaration
                     const auto prior = keyframe_priorities_.find(animation.name);
                     if (prior == keyframe_priorities_.end() || priority.first > prior->second.first ||
                         (priority.first == prior->second.first &&
-                         compare_keyframe_layers(priority.second, prior->second.second) >= 0)) {
+                         layer_path(priority.second) >= layer_path(prior->second.second))) {
                         keyframe_priorities_[animation.name] = priority;
                         keyframes_[animation.name] = std::move(animation);
                     }
@@ -1527,6 +1517,7 @@ void CascadeEngine::add_stylesheet(const Stylesheet* sheet, DeclarationOrigin or
     compiling_scope_root_ = sheet->scope_root;
     compile_rules(sheet->rules, origin, &next_source_index_, kUnlayeredOrdinal);
     compiling_scope_root_ = nullptr;
+    rank_layers();
     // Cached match lists were computed against the previous rule set. Without
     // this, a sheet added after the first compute() applies only to elements
     // that miss the cache — which looks like a selector bug, not a staleness
@@ -1646,7 +1637,7 @@ const std::vector<MatchedDeclaration>& CascadeEngine::collect_matches(
             m.source_index = cr.source_index;
             m.scope_distance = scope_distance;
             m.in_rule_index = in_rule++;
-            m.layer_ordinal = cr.layer_ordinal;
+            m.layer_ordinal = layer_rank(cr.layer_ordinal);
             m.selector_text = cr.selector.source_text;
             out.push_back(std::move(m));
         }
@@ -1780,7 +1771,7 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     // var(--edge) }` overwrite a later `.row:last-child { border-bottom: none }`.
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') {
+        if (CssPropertyRegistry::is_custom_property(name)) {
             out->set(name, m.declaration->value_text);
         }
     }
@@ -1789,8 +1780,17 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     // element with `style="--bg:#cfe0c6"` resolved against the sheet alone
     // and took the fallback — level-select's discs and roads all grey. Step 2
     // applies the rest of the attribute.
+    const auto overruled = [&](const Declaration& d) {
+        if (d.important) return false;
+        // Important declarations are sorted to the end of the matches.
+        for (auto m = matches.rbegin(); m != matches.rend() && m->declaration->important; ++m)
+            if (m->declaration->property == d.property) return true;
+        for (const Declaration& other : inline_expanded)
+            if (other.important && other.property == d.property) return true;
+        return false;
+    };
     for (const Declaration& d : inline_expanded) {
-        if (d.property.size() > 2 && d.property[0] == '-' && d.property[1] == '-') {
+        if (CssPropertyRegistry::is_custom_property(d.property) && !overruled(d)) {
             out->set(d.property, d.value_text);
         }
     }
@@ -1801,7 +1801,7 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
     std::vector<ShorthandLonghand> early_longhands;
     for (const MatchedDeclaration& m : matches) {
         const std::string& name = m.declaration->property;
-        if (name.size() > 2 && name[0] == '-' && name[1] == '-') continue;
+        if (CssPropertyRegistry::is_custom_property(name)) continue;
         const int id = m.property_id != kCustomPropertyId ? m.property_id : reg.id_of(name);
         const std::string& value = m.declaration->value_text;
         if ((value.find("var(") != std::string::npos || value.find("VAR(") != std::string::npos) &&
@@ -1857,6 +1857,7 @@ void CascadeEngine::apply_declarations(const Element& e, const std::vector<Match
             for (const Declaration& d : expanded) {
                 int id = reg.id_of(d.property);
                 const int idx = in_rule++;
+                if (CssPropertyRegistry::is_custom_property(d.property)) continue;
                 // An inline normal declaration loses to an existing !important
                 // one; an inline !important beats a normal one.
                 if (id != kCustomPropertyId && out->is_important(id) && !d.important) continue;
@@ -2126,7 +2127,7 @@ bool CascadeEngine::compute_pseudo_element(const Element& host, std::string_view
             m.source_index = cr.source_index;
             m.scope_distance = scope_distance;
             m.in_rule_index = in_rule++;
-            m.layer_ordinal = cr.layer_ordinal;
+            m.layer_ordinal = layer_rank(cr.layer_ordinal);
             m.selector_text = cr.selector.source_text;
             matches.push_back(std::move(m));
         }

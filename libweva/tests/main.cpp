@@ -80,6 +80,8 @@
     X(test_cascade_order) \
     X(test_cascade_rule_index_equivalence) \
     X(test_cascade_light_dark) \
+    X(test_cascade_nested_layers) \
+    X(test_cascade_custom_property_importance) \
     X(test_cascade_scope) \
     X(test_cascade_nesting) \
     X(test_cascade_compute) \
