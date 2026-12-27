@@ -35,6 +35,7 @@
 #include "weva/invalidation.h"
 #include "weva/incremental_layout.h"
 #include "weva/keyframes.h"
+#include "weva/logical.h"
 #include "weva/paint.h"
 #include "weva/positioning.h"
 #include "weva/scrollbar.h"
@@ -1230,6 +1231,22 @@ struct StyleMap : StyleProvider {
         return repeat_list && count ? nth(list, index % count, false) : std::string_view{};
     }
 
+    // Whether an entry of transition-property that is not the property's own
+    // name covers it: `ALL`, a shorthand, a logical side.
+    static bool transition_covers(const ComputedStyle& style, std::string_view entry, int id) {
+        std::string lower;
+        if (std::any_of(entry.begin(), entry.end(), [](char c) { return c >= 'A' && c <= 'Z'; })) {
+            for (char c : entry) lower += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            entry = lower;
+        }
+        if (entry == "all") return true;
+        const int named = CssPropertyRegistry::instance().id_of(entry);
+        if (named == kCustomPropertyId) return false;
+        const auto lands_here = [&](int property) { return physical_property(style, property) == id; };
+        const std::vector<int>& longhands = longhands_of(named);
+        return lands_here(named) || std::any_of(longhands.begin(), longhands.end(), lands_here);
+    }
+
     // How this property transitions on this style, or false when it does not.
     // The properties are read off the style being transitioned TO, which is
     // what CSS Transitions L1 §3 specifies -- so turning a transition on in a
@@ -1253,7 +1270,7 @@ struct StyleMap : StyleProvider {
                 const size_t last = entry.find_last_not_of(" \t\r\n\f");
                 entry = entry.substr(first, last - first + 1);
             }
-            if (entry == "all" || entry == want) { index = i; found = true; }
+            if (entry == "all" || entry == want || transition_covers(style, entry, id)) { index = i; found = true; }
             if (comma == std::string_view::npos) break;
             start = comma + 1;
         }

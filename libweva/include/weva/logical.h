@@ -31,6 +31,8 @@ struct LogicalAxes {
 
 // `margin-inline-start` and the like: a property that lands on a physical one.
 bool is_logical_property(int property_id);
+// The property it lands on in `style`; any other property is itself.
+int physical_property(const ComputedStyle& style, int property_id);
 
 // Rewrites every logical declaration in `style` onto its physical equivalent.
 //

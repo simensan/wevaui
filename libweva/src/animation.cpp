@@ -383,4 +383,26 @@ bool interpolate_css(std::string_view from, std::string_view to, double t, std::
     return discrete();
 }
 
+const std::vector<int>& longhands_of(int property_id) {
+    // The expander knows a shorthand's longhands only as what a value of it
+    // expands to, so each is asked with a few until one is valid.
+    static const std::vector<std::vector<int>> table = [] {
+        const auto& registry = CssPropertyRegistry::instance();
+        std::vector<std::vector<int>> all(static_cast<size_t>(registry.count()));
+        std::vector<ShorthandLonghand> longhands;
+        for (int id = 0; id < registry.count(); ++id) {
+            for (const char* value : {"none", "auto", "0", "red", "row", "normal", "center", "1px serif"}) {
+                longhands.clear();
+                if (!expand_shorthand(registry.name_of(id), value, &longhands)) break;
+                for (const ShorthandLonghand& longhand : longhands)
+                    all[static_cast<size_t>(id)].push_back(registry.id_of(longhand.property));
+                if (!longhands.empty()) break;
+            }
+        }
+        return all;
+    }();
+    static const std::vector<int> none;
+    return property_id >= 0 && static_cast<size_t>(property_id) < table.size() ? table[static_cast<size_t>(property_id)] : none;
+}
+
 }   // namespace weva

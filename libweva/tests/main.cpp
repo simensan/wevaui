@@ -106,6 +106,7 @@
     X(test_logical_vs_physical_order) \
     X(test_logical_before_substitution) \
     X(test_css_property_index) \
+    X(test_shorthand_longhands) \
     X(test_easing_curves) \
     X(test_keyframes_parsing) \
     X(test_keyframe_sampling) \
@@ -498,6 +499,7 @@
     X(test_abi_hit_testing) \
     X(test_abi_hit_testing_opt_out) \
     X(test_abi_hover_active_focus) \
+    X(test_abi_transition_property_names) \
     X(test_abi_transition_runs) \
     X(test_transition_shorthand_lists) \
     X(test_abi_query_and_bounds) \

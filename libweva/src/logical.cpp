@@ -217,6 +217,14 @@ bool is_logical_property(int property_id) {
     return word < mask.size() && ((mask[word] >> (id % 64)) & 1) != 0;
 }
 
+int physical_property(const ComputedStyle& style, int property_id) {
+    if (!is_logical_property(property_id)) return property_id;
+    const LogicalAxes ax = LogicalAxes::from(axis_keyword(style, "direction"), axis_keyword(style, "writing-mode"));
+    for (const AliasPair& p : alias_table_for(ax))
+        if (p.logical_id == property_id) return p.physical_id;
+    return property_id;
+}
+
 LogicalAxes LogicalAxes::from(std::string_view direction, std::string_view writing_mode) {
     const std::string dir = ascii_lower_trim(direction);
     const std::string wm = ascii_lower_trim(writing_mode);
