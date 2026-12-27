@@ -96,12 +96,12 @@ struct SubgridTracks {
 // The tree identity also isolates reentrant layouts of other documents.
 class SubgridHandoff {
 public:
-    SubgridHandoff() = default;
+    SubgridHandoff() : previous_(current_) {}
     SubgridHandoff(const BoxTree* tree, BoxId box, SubgridTracks tracks)
         : tree_(tree), box_(box), tracks_(std::move(tracks)), previous_(current_) {
         current_ = this;
     }
-    ~SubgridHandoff() { if (tree_) current_ = previous_; }
+    ~SubgridHandoff() { current_ = previous_; }
     SubgridHandoff(const SubgridHandoff&) = delete;
     SubgridHandoff& operator=(const SubgridHandoff&) = delete;
     explicit operator bool() const { return tree_ != nullptr; }
