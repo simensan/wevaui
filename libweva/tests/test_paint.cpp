@@ -817,7 +817,7 @@ void test_paint_scaled_overflow_culling() {
         const auto paint_inputs = [&] {
             BlockLayout block(&f.tree, f.ctx, &f.metrics);
             run_positioning(&f.tree, f.root, f.ctx, &block);
-            compute_visual_overflow(&f.tree, f.root);
+            compute_visual_overflow(&f.tree, f.root, f.ctx);
             SoftwareRenderer backend(160, 160);
             PaintContext paint;
             paint.backend = &backend; paint.reuse = &capture;
@@ -858,7 +858,7 @@ void test_paint_scaled_overflow_culling() {
         CHECK(f.layout("<div id=panel><div id=child></div></div>", 160, 160));
         BlockLayout block(&f.tree, f.ctx, &f.metrics);
         run_positioning(&f.tree, f.root, f.ctx, &block);
-        compute_visual_overflow(&f.tree, f.root);
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
         SoftwareRenderer backend(160, 160);
         PaintContext paint;
         paint.backend = &backend;

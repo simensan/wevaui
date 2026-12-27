@@ -392,7 +392,7 @@ void test_subtree_summaries_match_a_walk() {
             w.escape = escapes(escapes, f.tree, id);
             walked.push_back(w);
         }
-        compute_visual_overflow(&f.tree, f.root);
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
         CHECK(resolve_sticky_offsets(&f.tree, f.root, f.ctx) == sticky);
         for (size_t i = 0; i < boxes.size(); ++i) {
             double w = 0, h = 0;

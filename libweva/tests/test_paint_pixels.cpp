@@ -438,3 +438,23 @@ void test_text_decoration_layers() {
     CHECK(p.near(10, 83, 0, 0, 0) && p.near(10, 95, 255, 0, 0));
     CHECK(p.near(10, 123, 0, 0, 0) && p.near(10, 135, 255, 0, 0));
 }
+
+// A box just outside a clip still shows the shadow or outline that reaches
+// in, whatever unit it is written in.
+void test_decorations_reach_into_a_clip() {
+    const Page p("<style>section{position:absolute;top:0;width:40px;height:50px;overflow:hidden}"
+                 "section div{margin:60px 0 0;height:10px;font-size:20px}</style>"
+                 "<section style='left:0'><div style='box-shadow:0 -1em #f00'></div></section>"
+                 "<section style='left:50px'><div style='outline:2px solid #f00;outline-offset:15px'></div></section>"
+                 "<section style='left:100px'><div style='box-shadow:0 calc(-1 * 20px) rgb(255 0 0)'></div></section>"
+                 "<section style='left:150px'><div style='box-shadow:0 0 0 1rem #f00'></div></section>"
+                 "<section style='left:200px'><div style='filter:drop-shadow(0 -1em #f00);background:#00f'></div></section>"
+                 "<section style='left:250px'><div style='box-shadow:0 0 0 5vw #f00'></div></section>");
+    CHECK(p.near(20, 45, 255, 0, 0));
+    CHECK(p.near(70, 44, 255, 0, 0));
+    CHECK(p.near(120, 45, 255, 0, 0));
+    CHECK(p.near(170, 46, 255, 0, 0));
+    CHECK(p.near(220, 45, 255, 0, 0));
+    CHECK(p.near(270, 45, 255, 0, 0));
+    CHECK(p.near(20, 35, 255, 255, 255));
+}

@@ -210,7 +210,7 @@ struct Fixture {
         BlockLayout bl(&tree, ctx, &metrics);
         bl.layout_root(root, vw, vh);
         run_positioning(&tree, root, ctx, &bl);
-        compute_visual_overflow(&tree, root);
+        compute_visual_overflow(&tree, root, ctx);
         return true;
     }
     BoxId find(std::string_view id, BoxId from = -2) const {

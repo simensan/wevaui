@@ -5305,7 +5305,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         layout_lap("positioning");
         // After positioning, because an absolutely positioned child is not
         // where layout first put it and the rect has to cover where it ended.
-        compute_visual_overflow(&doc->tree, doc->root);
+        compute_visual_overflow(&doc->tree, doc->root, doc->ctx);
         layout_lap("overflow");
         if (reflow_boxes) doc->incremental_layout.refresh_reflow_geometry(doc->tree, doc->root, doc->ctx);
         else doc->incremental_layout.index(doc->tree, doc->root, doc->ctx, pending == Invalidation::Boxes);
@@ -5343,7 +5343,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
             BlockLayout block(&doc->tree,doc->ctx,&doc->metrics_backend());
             block.layout_root(doc->root,doc->ctx.viewport_width_px,doc->ctx.viewport_height_px);
             run_positioning(&doc->tree,doc->root,doc->ctx,&block);
-            compute_visual_overflow(&doc->tree,doc->root);
+            compute_visual_overflow(&doc->tree,doc->root,doc->ctx);
             doc->incremental_layout.index(doc->tree,doc->root,doc->ctx,true);
             subtree_layout=false;
         }
@@ -5475,9 +5475,9 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                      static_cast<int>(pending_at_entry), subtree_layout ? doc->scroll.size() : 0);
     if (pending == Invalidation::Paint) {
         for (BoxId id : paint_changes) {
-            compute_visual_overflow(&doc->tree, id);
+            compute_visual_overflow(&doc->tree, id, doc->ctx);
             for (BoxId p = doc->tree[id].parent; p != kNoBox; p = doc->tree[p].parent)
-                update_visual_overflow(&doc->tree, p);
+                update_visual_overflow(&doc->tree, p, doc->ctx);
         }
     }
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,

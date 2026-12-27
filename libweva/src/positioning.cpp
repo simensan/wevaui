@@ -47,6 +47,7 @@ const int kId_contain = CssPropertyRegistry::instance().id_of("contain");
 const int kId_filter = CssPropertyRegistry::instance().id_of("filter");
 const int kId_margin = CssPropertyRegistry::instance().id_of("margin");
 const int kId_outline_width = CssPropertyRegistry::instance().id_of("outline-width");
+const int kId_outline_offset = CssPropertyRegistry::instance().id_of("outline-offset");
 const int kId_overflow_x = CssPropertyRegistry::instance().id_of("overflow-x");
 const int kId_overflow_y = CssPropertyRegistry::instance().id_of("overflow-y");
 const int kId_will_change = CssPropertyRegistry::instance().id_of("will-change");
@@ -648,6 +649,43 @@ void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockL
     end_anchor_pass();
 }
 
+namespace {
+
+// The lengths in a value, added up without their signs. Colours and
+// percentages are not lengths and are passed over.
+double sum_lengths(std::string_view raw, const LayoutContext& ctx, double font_size) {
+    const auto word = [&](size_t i) {
+        while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '-' ||
+                                  raw[i] == '.' || raw[i] == '#')) ++i;
+        return i;
+    };
+    double total = 0;
+    for (size_t i = 0; i < raw.size();) {
+        size_t end = word(i);
+        if (end == i) { ++i; continue; }
+        const bool function = end < raw.size() && raw[end] == '(';
+        const std::string_view name = raw.substr(i, end - i);
+        if (function && name != "calc" && name != "min" && name != "max" && name != "clamp") {
+            i = end + 1;   // its arguments are read like the rest
+            continue;
+        }
+        if (function) {
+            int depth = 0;
+            do {
+                if (raw[end] == '(') ++depth;
+                else if (raw[end] == ')') --depth;
+                ++end;
+            } while (end < raw.size() && depth > 0);
+        }
+        if (function || std::isdigit(static_cast<unsigned char>(raw[i])) || raw[i] == '-' || raw[i] == '.') {
+            const ResolvedLength r = resolve_length(raw.substr(i, end - i), ctx, font_size, std::nullopt);
+            if (r.kind == LengthKind::Length) total += std::fabs(r.pixels);
+        }
+        i = end;
+    }
+    return total;
+}
+
 // How far this box's own decoration can reach past its border box.
 //
 // A cull that is slightly too generous costs a few boxes of work; one that is
@@ -655,49 +693,33 @@ void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockL
 // length in the shadow and filter declarations rather than parsing them into
 // offset, blur and spread, which bounds the true reach from above without
 // needing the paint code's parser here.
-double decoration_reach(const ComputedStyle* style) {
-    if (!style) return 0;
-    double reach = 0;
-    const auto sum_lengths = [](std::string_view raw, double scale) {
-        double total = 0;
-        for (std::size_t i = 0; i < raw.size();) {
-            if (!(std::isdigit(static_cast<unsigned char>(raw[i])) || raw[i] == '-' ||
-                  raw[i] == '.')) {
-                ++i;
-                continue;
-            }
-            char* end = nullptr;
-            const std::string text(raw.substr(i));
-            const double v = std::strtod(text.c_str(), &end);
-            if (end == text.c_str()) {
-                ++i;
-                continue;
-            }
-            total += std::abs(v);
-            i += static_cast<std::size_t>(end - text.c_str());
-        }
-        return total * scale;
+double decoration_reach(const BoxTree& tree, const Box& b, const LayoutContext& ctx) {
+    if (!b.style) return 0;
+    const auto lengths = [&](int property) {
+        const std::string_view raw = b.style->get(property);
+        if (raw.empty() || raw == "none") return 0.0;
+        const ComputedStyle* parent = b.parent == kNoBox ? nullptr : tree[b.parent].style;
+        return sum_lengths(raw, ctx, font_size_px(b.style, parent, ctx));
     };
-    for (const int prop : {kId_box_shadow, kId_text_shadow}) {
-        const std::string_view raw = style->get(prop);
-        if (!raw.empty() && raw != "none") reach += sum_lengths(raw, 1.0);
-    }
-    const std::string_view outline = style->get(kId_outline_width);
-    if (!outline.empty()) reach += sum_lengths(outline, 1.0) + 4;
-    const std::string_view filter = style->get(kId_filter);
-    // A blur reaches about three sigma, and the declaration's own numbers
-    // already carry the radius.
-    if (!filter.empty() && filter != "none") reach += sum_lengths(filter, 3.0);
-    return reach;
+    // A shadow is drawn to three sigma, which is one and a half times its blur.
+    double reach = 1.5 * (lengths(kId_box_shadow) + lengths(kId_text_shadow));
+    // `thick`, the widest keyword, is 5px.
+    reach += 5;
+    if (b.style->contains(kId_outline_width)) reach += lengths(kId_outline_width);
+    if (b.style->contains(kId_outline_offset)) reach += lengths(kId_outline_offset);
+    // A blur is written as its sigma.
+    return reach + 3 * lengths(kId_filter);
 }
 
-void compute_visual_overflow(BoxTree* tree, BoxId root) {
+}   // namespace
+
+void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     if (!tree || !tree->valid(root)) return;
-    for (BoxId c : tree->children(root)) compute_visual_overflow(tree, c);
-    update_visual_overflow(tree, root);
+    for (BoxId c : tree->children(root)) compute_visual_overflow(tree, c, ctx);
+    update_visual_overflow(tree, root, ctx);
 }
 
-void update_visual_overflow(BoxTree* tree, BoxId root) {
+void update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
     if (!tree || !tree->valid(root)) return;
     Box& b = (*tree)[root];
     if (b.retained_from != kNoBox) return; // includes the deferred children
@@ -706,7 +728,7 @@ void update_visual_overflow(BoxTree* tree, BoxId root) {
     double x0 = 0, y0 = 0, x1 = b.width, y1 = b.height;
     // A shadow, an outline or a filter reaches past the border box, and a box
     // with none of them needs no slack at all.
-    const double slack = decoration_reach(b.style);
+    const double slack = decoration_reach(*tree, b, ctx);
     const bool clips = clips_overflow(b);
     b.subtree_known = true;
     b.absolute_leaves = b.fixed_leaves = b.clip_escaped = false;
