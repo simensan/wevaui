@@ -3568,3 +3568,22 @@ void test_abi_incremental_out_of_flow_sizes() {
                  {"#t", "style", "height:50%"}, {"#u", "style", ""}});
         }
 }
+
+// Badges, tooltips and relative boxes inside text that changes.
+void test_abi_incremental_positioned_boxes_in_text() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* badge : {"right:0;top:0;width:9px;height:9px", "left:50%;bottom:100%", "", "display:block",
+                              "display:block;width:50%", "position:fixed;right:3px", "position:relative;left:10%"})
+        for (const char* link : {"position:relative", "position:relative;top:4px;left:10%", "", "position:relative;padding:3px"}) {
+            const std::string html = std::string("<div id=w><p id=p>aa aaa <a id=l style='") + link +
+                "'>aaa <b id=t>aa</b><b id=b style='" + badge + "'>a</b> aa</a> a<u id=u>aa</u></p><p>aaa</p></div>" + rest;
+            check_steps_match_fresh(badge, html.c_str(),
+                "p{margin:0;background:#345}#w{width:150px;padding:9px;position:relative}#b{position:absolute;background:#123}"
+                "a{background:#567}",
+                {{"#t", nullptr, "aaaaa aaaa aaaa aaaaa aa aaaa aaaaa aa a"}, {"#u", "style", "position:relative;top:3px"},
+                 {"#b", nullptr, "aaa aa"}, {"#t", nullptr, "a"}, {"#w", "style", "width:110px"},
+                 {"#l", "style", "position:relative;left:6px"}, {"#p", "style", "text-align:center"},
+                 {"#b", "style", "position:static"}, {"#b", "style", badge}, {"#t", nullptr, ""}});
+        }
+}

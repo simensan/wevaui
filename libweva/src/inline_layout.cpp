@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
 #include <memory>
 
 namespace weva {
@@ -63,6 +64,10 @@ const int kId_margin_left = CssPropertyRegistry::instance().id_of("margin-left")
 const int kId_margin_right = CssPropertyRegistry::instance().id_of("margin-right");
 const int kId_hyphens = CssPropertyRegistry::instance().id_of("hyphens");
 const int kId_overflow_wrap = CssPropertyRegistry::instance().id_of("overflow-wrap");
+const int kId_top = CssPropertyRegistry::instance().id_of("top");
+const int kId_right = CssPropertyRegistry::instance().id_of("right");
+const int kId_bottom = CssPropertyRegistry::instance().id_of("bottom");
+const int kId_left = CssPropertyRegistry::instance().id_of("left");
 const int kId_position = CssPropertyRegistry::instance().id_of("position");
 const int kId_tab_size = CssPropertyRegistry::instance().id_of("tab-size");
 const int kId_text_align = CssPropertyRegistry::instance().id_of("text-align");
@@ -271,7 +276,26 @@ const FontMetrics* metrics_for_style(const LayoutContext& ctx, const ComputedSty
     return v ? v : base;
 }
 
+// CSS 2.1 §9.4.3: left wins over right, and top over bottom. A percentage of
+// the container's height is left out, as it is for an auto height.
+InlineItem::Relative relative_inside(BoxId box, const ComputedStyle* style, const LayoutContext& ctx,
+                                     double font_size, InlineItem::Relative outer) {
+    const PositionType position = parse_position_type(get(style, kId_position));
+    if (position != PositionType::Static) outer.innermost = box;
+    if (position != PositionType::Relative) return outer;
+    const auto add = [&](int property, double sign, double* pixels, double* share) {
+        const ResolvedLength r = resolve_length(style, property, ctx, font_size, std::nullopt);
+        if (r.kind == LengthKind::Length) *pixels += sign * r.pixels;
+        else if (r.kind == LengthKind::Percent && share) *share += sign * r.percent * 0.01;
+        return r.kind == LengthKind::Length || r.kind == LengthKind::Percent;
+    };
+    if (!add(kId_left, 1, &outer.x, &outer.width_share)) add(kId_right, -1, &outer.x, &outer.width_share);
+    if (!add(kId_top, 1, &outer.y, nullptr)) add(kId_bottom, -1, &outer.y, nullptr);
+    return outer;
+}
+
 void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
+                       InlineItem::Relative relative,
                        const LayoutContext& ctx, const ComputedStyle* inherited,
                        const ComputedStyle* inherited_parent, const FontMetrics* metrics,
                        std::vector<InlineItem>* out) {
@@ -281,6 +305,7 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
             InlineItem item;
             item.source_run = c;
             item.inline_parent = inline_parent;
+            item.relative = relative;
             item.text = b.text;
             item.is_list_marker_outside = b.is_list_marker_outside;
             item.style = b.style ? b.style : inherited;
@@ -332,6 +357,7 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
             InlineItem item;
             item.break_box = c;
             item.inline_parent = inline_parent;
+            item.relative = relative;
             item.style = b.style ? b.style : inherited;
             item.font_size = font_size_px(item.style, inherited, ctx);
             item.metrics = metrics_for_style(ctx, item.style);
@@ -343,8 +369,10 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
             // covers. A marker records where it starts so a box that ends up
             // with no fragments of its own is still placed.
             ResolvedSides pad, bor, mar;
+            InlineItem::Relative inside = relative;
             if (b.kind == BoxKind::Inline && b.style) {
                 const double fs = font_size_px(b.style, inherited, ctx);
+                inside = relative_inside(c, b.style, ctx, fs, relative);
                 const double lh = line_height_px(b.style, fs, ctx, metrics);
                 // Percentages of the containing block's width: the block
                 // container's, which is what the box tree's ancestor chain
@@ -357,6 +385,7 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
                 InlineItem item;
                 item.inline_box_start = c;
                 item.inline_parent = inline_parent;
+                item.relative = inside;
                 item.style = b.style ? b.style : inherited;
                 item.font_size = font_size_px(item.style, inherited, ctx);
                 item.margin_edge = mar.left;
@@ -366,7 +395,7 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
                                                   item.metrics ? item.metrics : metrics);
                 out->push_back(item);
             }
-            collect_recursive(tree, c, c, ctx, b.style ? b.style : inherited,
+            collect_recursive(tree, c, c, inside, ctx, b.style ? b.style : inherited,
                               b.style ? inherited : inherited_parent, metrics, out);
             if (b.kind == BoxKind::Inline) {
                 InlineItem item;
@@ -385,6 +414,7 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
             InlineItem item;
             item.atom_box = c;
             item.inline_parent = inline_parent;
+            item.relative = relative;
             item.is_list_marker_outside = b.is_list_marker_outside;   // an image marker
             item.style = b.style ? b.style : inherited;
             item.font_size = font_size_px(item.style, inherited, ctx);
@@ -399,6 +429,16 @@ void collect_recursive(const BoxTree& tree, BoxId node, BoxId inline_parent,
             // exactly what such a row is for.
             const std::string_view ws = get(inherited ? inherited : item.style, kId_white_space);
             item.allow_wrap = !(iequals(ws, "nowrap") || iequals(ws, "pre"));
+            out->push_back(item);
+        } else if (b.kind == BoxKind::Block) {
+            const PositionType position = parse_position_type(get(b.style, kId_position));
+            if (position != PositionType::Absolute && position != PositionType::Fixed) continue;
+            InlineItem item;
+            item.out_of_flow_box = c;
+            item.on_own_line = get(b.style, kId_display).substr(0, 6) != "inline";
+            item.inline_parent = inline_parent;
+            item.relative = relative;
+            item.style = b.style;
             out->push_back(item);
         }
     }
@@ -448,7 +488,7 @@ std::vector<InlineItem> collect_inline_items(const BoxTree& tree, BoxId containe
     // is the right `em` basis there.
     const ComputedStyle* container_parent =
         cb.parent != kNoBox ? tree[cb.parent].style : nullptr;
-    collect_recursive(tree, container, kNoBox, ctx, cb.style ? cb.style : container_parent,
+    collect_recursive(tree, container, kNoBox, {}, ctx, cb.style ? cb.style : container_parent,
                       cb.style ? container_parent
                                : (cb.parent != kNoBox && tree[cb.parent].parent != kNoBox
                                       ? tree[tree[cb.parent].parent].style
@@ -639,6 +679,8 @@ struct Fragment {
     // (inter-character) and the width this fragment grew by (either mode).
     double justify_spacing = 0;
     double justify_extra = 0;
+    // An out-of-flow box with a line of its own, behind content on this one.
+    bool below_line = false;
 };
 
 // CSS Text L3 §7.3: spread `extra` over the line's justification
@@ -650,7 +692,7 @@ struct Fragment {
 // place and shift what follows, so attach sees final positions.
 void justify_fragments(std::vector<Fragment>& line, double extra, bool inter_character) {
     const auto is_edge = [](const Fragment& f) {
-        return f.item->is_inline_start() || f.item->is_inline_end();
+        return f.item->is_marker();
     };
     const auto is_text = [&](const Fragment& f) {
         return !is_edge(f) && !f.item->is_break() && !f.item->is_atom() &&
@@ -932,6 +974,20 @@ double layout_inline_items(BoxTree* tree, BoxId container,
         }
     }
 
+    // `position: relative` on an inline box moves what is inside it, and the
+    // line keeps the room where it was. Later fragments have no opening item.
+    bool has_out_of_flow = false;
+    std::map<BoxId, InlineItem::Relative> moved_boxes;
+    for (const InlineItem& it : items) {
+        has_out_of_flow |= it.is_out_of_flow();
+        if (it.is_inline_start() && it.relative.moves())
+            moved_boxes[it.inline_box_start] = it.relative;
+    }
+    const auto move = [&](BoxId box, const InlineItem::Relative& by) {
+        (*tree)[box].x += by.x + by.width_share * available_width;
+        (*tree)[box].y += by.y;
+    };
+
     double line_left = 0;
     double line_width = available_width;
     const auto begin_line_at = [&](double line_y) {
@@ -1023,7 +1079,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 m.item->is_inline_start() &&
                 std::find(boxes_with_content.begin(), boxes_with_content.end(),
                           m.item->inline_box_start) != boxes_with_content.end();
-            if (!is_final && has_content_later) {
+            if (!is_final && (has_content_later || (m.item->is_out_of_flow() && !carried.empty()))) {
                 carried.push_back(m);
                 continue;
             }
@@ -1076,6 +1132,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
         bool only_edgeless_inlines = only_markers;
         if (only_edgeless_inlines) {
             for (const Fragment& f : line) {
+                if (f.item->is_out_of_flow()) continue;
                 const BoxId b = f.item->is_inline_start() ? f.item->inline_box_start
                                                           : f.item->inline_box_end;
                 if (b == kNoBox || !inline_edge_is_zero((*tree)[b].style)) {
@@ -1263,7 +1320,13 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             // paint, takes the FIRST box an element owns, so emitting the
             // leading fragment too would report the `<span>` before the block
             // instead of after it.
-            if (only_edgeless_inlines && !emits_trailing_split_fragment) break;
+            // Nor can an out-of-flow box do without the box it is placed
+            // against, which is then empty at the top of the line.
+            if (f.item->is_out_of_flow()) {
+                contribute(f.item->relative.innermost, f.x + dx, f.x + dx, false);
+                continue;
+            }
+            if (only_edgeless_inlines && !emits_trailing_split_fragment) continue;
             if (f.item->is_inline_start()) {
                 const double x0 = f.x + dx + f.item->margin_edge;
                 contribute(f.item->inline_box_start, x0, x0 + f.item->decoration, false);
@@ -1333,7 +1396,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 }
                 continue;
             }
-            if (f.item->is_inline_end()) continue;
+            if (f.item->is_marker()) continue;
             if (f.item->is_break()) {
                 Box& br = (*tree)[f.item->break_box];
                 br.x = f.x + dx;
@@ -1342,6 +1405,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 br.y = baseline - vertical.ascent;
                 br.width = 0;
                 br.height = vertical.ascent + vertical.descent;
+                if (!moved_boxes.empty()) move(f.item->break_box, f.item->relative);
                 tree->append_child(lb, f.item->break_box);
                 continue;
             }
@@ -1354,6 +1418,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                 if (iequals(align, "top")) a.y = a.margin_top;
                 else if (iequals(align, "bottom")) a.y = line_height - a.height - a.margin_bottom;
                 else a.y = baseline - f.item->atom_baseline + a.margin_top;
+                if (!moved_boxes.empty()) move(f.item->atom_box, f.item->relative);
                 tree->append_child(lb, f.item->atom_box);
                 continue;
             }
@@ -1383,6 +1448,7 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             r.justify_letter_spacing = f.justify_spacing;
             r.justify_extra_width = f.justify_extra;
             r.height = vertical.ascent + vertical.descent;
+            if (!moved_boxes.empty()) move(run, f.item->relative);
             tree->append_child(lb, run);
         }
         for (Span& sp : spans) {
@@ -1422,6 +1488,27 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             fb.y = baseline - vertical.ascent - pad.top - border.top;
             fb.width = sp.x1 - sp.x0;
             fb.height = vertical.ascent + vertical.descent + pad.top + pad.bottom + border.top + border.bottom;
+            if (only_edgeless_inlines && !emits_trailing_split_fragment) fb.y = fb.height = 0;
+            const auto moved = moved_boxes.find(sp.box);
+            if (moved != moved_boxes.end()) move(sp.fragment, moved->second);
+        }
+        if (has_out_of_flow) for (const Fragment& f : line) {
+            if (!f.item->is_out_of_flow()) continue;
+            const BoxId box = f.item->out_of_flow_box, within = f.item->relative.innermost;
+            // Its static position, for positioning to use or overrule.
+            Box& b = (*tree)[box];
+            b.x = (f.item->on_own_line ? -line_left : f.x + dx) + b.margin_left;
+            b.y = (f.below_line && f.item->on_own_line ? line_height : 0) + b.margin_top;
+            if (!moved_boxes.empty()) move(box, f.item->relative);
+            // The tree is where positioning looks for its containing block.
+            const BoxId first_line = within == kNoBox ? kNoBox : (*tree)[within].parent;
+            if (first_line == kNoBox || (*tree)[first_line].kind != BoxKind::Line) {
+                tree->append_child(lb, box);
+                continue;
+            }
+            if (b.parent != within) tree->append_child(within, box);
+            b.x += (*tree)[lb].x - (*tree)[first_line].x - (*tree)[within].x;
+            b.y += (*tree)[lb].y - (*tree)[first_line].y - (*tree)[within].y;
         }
 
         line_boxes.push_back(lb);
@@ -1480,6 +1567,11 @@ double layout_inline_items(BoxTree* tree, BoxId container,
             const double w = it.decoration + it.margin_edge;
             line.push_back({&it, {}, false, pen, w});
             pen += w;
+            continue;
+        }
+        if (it.is_out_of_flow()) {
+            line.push_back({&it, {}, false, pen, 0});
+            line.back().below_line = line_has_content();
             continue;
         }
         if (it.is_break()) {
@@ -1751,8 +1843,12 @@ double layout_inline_items(BoxTree* tree, BoxId container,
                     // A collapsed space at the very start of a line is dropped:
                     // it would indent every wrapped line by a space. A line that
                     // holds only inline-box markers counts as its start — the
-                    // whitespace after `<card>` is not a 7px indent.
-                    if (!line_has_content()) continue;
+                    // whitespace after `<card>` is not a 7px indent. So is one
+                    // after another, with a box's edge or an out-of-flow box
+                    // between them or not (CSS Text L3 §4.1.1).
+                    const auto last = std::find_if(line.rbegin(), line.rend(),
+                                                   [](const Fragment& f) { return !f.item->is_marker(); });
+                    if (last == line.rend() || (last->is_space && last->item->collapse_whitespace)) continue;
                     const double w = measure_spaced(metrics, " ", it, first_piece) + it.word_spacing;
                     first_piece = false;
                     grow_line_metrics(it);
@@ -2133,6 +2229,7 @@ IntrinsicWidths intrinsic_widths(const BoxTree& tree, BoxId id, const LayoutCont
                 // An inline box's fragment spans the runs it covers; counting
                 // it as well as them doubled every bold word.
                 if (run.kind == BoxKind::Inline) continue;
+                if (run.position == PositionType::Absolute || run.position == PositionType::Fixed) continue;
                 // An ATOM on the line -- an inline-block, a replaced element --
                 // goes through block_child_contribution rather than being read
                 // off the box, for the same reason a block child does.

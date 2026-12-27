@@ -139,6 +139,7 @@ const int kId_float = CssPropertyRegistry::instance().id_of("float");
 const int kId_height = CssPropertyRegistry::instance().id_of("height");
 const int kId_aspect_ratio = CssPropertyRegistry::instance().id_of("aspect-ratio");
 const int kId_position = CssPropertyRegistry::instance().id_of("position");
+const int kId_display = CssPropertyRegistry::instance().id_of("display");
 const int kId_left = CssPropertyRegistry::instance().id_of("left");
 const int kId_right = CssPropertyRegistry::instance().id_of("right");
 const int kId_top = CssPropertyRegistry::instance().id_of("top");
@@ -1159,6 +1160,11 @@ double BlockLayout::layout_inline_content(BoxId id, double content_width,
 void BlockLayout::size_atoms(std::vector<InlineItem>* items, double available_width,
                              const ComputedStyle* parent_style) {
     for (InlineItem& it : *items) {
+        if (it.is_out_of_flow()) {
+            if (!defers_to_positioning_before_box_model(it.out_of_flow_box, available_width, parent_style))
+                layout_block(it.out_of_flow_box, available_width, parent_style);
+            continue;
+        }
         if (!it.is_atom()) continue;
         shrink_to_fit(it.atom_box, available_width, parent_style);
         const Box& a = (*tree_)[it.atom_box];
@@ -2069,6 +2075,13 @@ void BlockLayout::layout_content_uncached(BoxId id, double font_size, double con
         if (is_out_of_flow(c)) {
             c.x = left_inner + c.margin_left;
             c.y = cursor + c.margin_top;
+            if (!chain_attaches_to_parent_top) c.y += chain_max_pos + chain_min_neg;
+            // One that was inline-level stands where text would start.
+            if (get(c.style, kId_display).substr(0, 6) == "inline" && get(own_style, kId_direction) != "rtl") {
+                const std::string_view align = resolve_text_align(own_style);
+                if (align == "center") c.x += content_w * 0.5;
+                else if (align == "right") c.x += content_w;
+            }
             continue;
         }
         // An inline-block participates in the flow but its margins do NOT

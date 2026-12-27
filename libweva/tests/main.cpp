@@ -53,6 +53,7 @@
     X(test_abi_incremental_shrunk_item_contribution) \
     X(test_abi_incremental_percentage_height) \
     X(test_abi_incremental_out_of_flow_sizes) \
+    X(test_abi_incremental_positioned_boxes_in_text) \
     X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
@@ -228,6 +229,9 @@
     X(test_percentage_height_bounds) \
     X(test_aspect_ratio_from_a_definite_height) \
     X(test_out_of_flow_sizes) \
+    X(test_out_of_flow_boxes_in_text) \
+    X(test_relative_inline_boxes) \
+    X(test_spaces_collapse_across_inline_boxes) \
     X(test_border_box_floors_at_its_own_frame) \
     X(test_aspect_ratio_height_respects_box_sizing) \
     X(test_table_fixed_layout_columns) \

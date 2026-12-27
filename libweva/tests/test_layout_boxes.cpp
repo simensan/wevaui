@@ -8,7 +8,8 @@
 #include <vector>
 
 // Boxes of small pages, each number read off Chrome for the same markup.
-// Text is set at 20px in the built-in metrics: 10px a character, 20px a line.
+// Text is set at 20px in the built-in metrics: 10px a character, 20px a line,
+// of which an inline box takes 24 around the middle.
 
 namespace {
 
@@ -216,4 +217,59 @@ void test_out_of_flow_sizes() {
                 "<div id=b style='position:absolute;top:0;bottom:0;aspect-ratio:1'></div>"
                 "<div id=c style='position:absolute;inset:0;aspect-ratio:1'></div></div>",
                 {{"a", 0, 0, 50, 50}, {"b", 0, 0, 100, 100}, {"c", 0, 0, 200, 200}});
+}
+
+// Badges and tooltips are out-of-flow boxes inside text. The text runs on as
+// if they were not there, and the inline boxes around them can hold them.
+void test_out_of_flow_boxes_in_text() {
+    const std::string in = "<div id=p style='width:200px;position:relative'>";
+    const std::string at = "<b id=a style='position:absolute;";
+    check_boxes("badge in a link", in + "<a>Shop" + at + "top:0;right:0'>3</b></a></div>",
+                {{"p", 0, 0, 200, 20}, {"a", 190, 0, 10, 20}});
+    check_boxes("badge on a relative link", in + "aa <a style='position:relative'>Shop" + at +
+                "top:2px;right:-6px;width:12px;height:12px'></b></a> <b id=c>after</b></div>",
+                {{"a", 64, 0, 12, 12}, {"c", 80, -2, 50, 24}});
+    check_boxes("around a nested inline box", in + "<a style='position:relative'><b>aa</b> <b>bb" + at +
+                "right:0;top:100%;width:8px;height:8px'></b></b> c</a></div>", {{"a", 62, 22, 8, 8}});
+    check_boxes("filling its inline box", in + "x <a style='position:relative;padding:2px 6px;border:1px solid'>Shop" +
+                at + "inset:0'></b></a></div>", {{"a", 21, -4, 52, 28}});
+    check_boxes("static position", in + "aaa " + at + "'>x</b> bbb <b id=c>c</b></div>",
+                {{"p", 0, 0, 200, 20}, {"a", 40, 0, 10, 20}, {"c", 80, -2, 10, 24}});
+    check_boxes("static position in centred text", in + "<div style='text-align:center'>aaa " + at +
+                "width:20px;height:5px'></b> bbb</div></div>", {{"p", 0, 0, 200, 20}, {"a", 105, 0, 20, 5}});
+    check_boxes("static position without text", "<div style='width:200px;text-align:center'>" + at +
+                "width:20px;height:5px'></b></div>", {{"a", 100, 0, 20, 5}});
+    check_boxes("static position of a block", in + "aaa <div id=a style='position:absolute;width:10px;height:10px'>"
+                "</div> bbb<div id=c>block</div> tail</div>",
+                {{"p", 0, 0, 200, 60}, {"a", 0, 20, 10, 10}, {"c", 0, 20, 200, 20}});
+    check_boxes("at a wrap", "<div id=p style='width:90px'>aaaa bbbb " + at + "width:20px;height:5px'></b> cccc</div>",
+                {{"p", 0, 0, 90, 40}, {"a", 90, 0, 20, 5}});
+    check_boxes("fixed", in + "aa " + at.substr(0, at.size() - 9) + "fixed;right:0;bottom:0'>x</b> bb</div>",
+                {{"p", 0, 0, 200, 20}, {"a", 790, 580, 10, 20}});
+    check_boxes("in an empty inline box", in + "<a id=c style='position:relative'>" + at +
+                "left:4px;top:3px;width:8px;height:8px'></b></a></div>",
+                {{"p", 0, 0, 200, 0}, {"c", 0, 0, 0, 0}, {"a", 4, 3, 8, 8}});
+    check_boxes("intrinsic width", "<div style='display:flex'><div id=p>aaa" + at + "'>xxxxxxxxxx</b> b</div></div>",
+                {{"p", 0, 0, 50, 20}, {"a", 30, 0, 100, 20}});
+    check_boxes("after a margin", in + "<i style='height:10px;margin-bottom:20px'></i>"
+                "<div id=a style='position:absolute;width:5px;height:5px'></div></div>", {{"a", 0, 30, 5, 5}});
+}
+
+void test_relative_inline_boxes() {
+    check_boxes("offset", "<div style='width:200px'>aa <a id=a style='position:relative;top:5px;left:7px'>Shop "
+                "<b id=b>bold</b></a> <b id=c>after</b></div>",
+                {{"a", 37, 3, 90, 24}, {"b", 87, 3, 40, 24}, {"c", 130, -2, 50, 24}});
+    check_boxes("nested", "<div style='width:200px'>a <a id=a style='position:relative;bottom:5px'>b"
+                "<b id=b style='position:relative;left:10%'>c<img id=c style='width:10px;height:10px'></b></a></div>",
+                {{"a", 20, -7, 30, 24}, {"b", 50, -7, 20, 24}});
+    check_boxes("over lines", "<div style='width:60px'>aa <a style='position:relative;top:5px;right:3px'>bbbb "
+                "<b id=b>cccc</b></a> <b id=c>e</b></div>", {{"b", -3, 43, 40, 24}, {"c", 50, 38, 10, 24}});
+}
+
+// A collapsible space after another goes, whatever box edges lie between.
+void test_spaces_collapse_across_inline_boxes() {
+    check_boxes("edges", "<div style='width:200px'>aaa <b id=a> bbb</b> <b> </b> <b id=c>c</b></div>",
+                {{"a", 40, -2, 30, 24}, {"c", 80, -2, 10, 24}});
+    check_boxes("preserved", "<div style='width:200px'>aaa <b style='white-space:pre'>  b </b> <b id=c>c</b></div>",
+                {{"c", 90, -2, 10, 24}});
 }
