@@ -160,33 +160,6 @@ void BoxTree::remove_child(BoxId child) {
     c.next_sibling = kNoBox;
 }
 
-void BoxTree::replace_child(BoxId existing, BoxId replacement) {
-    if (!valid(existing) || !valid(replacement) || existing == replacement) return;
-    const BoxId parent = boxes_[static_cast<size_t>(existing)].parent;
-    if (parent == kNoBox) return;
-
-    Box& old = boxes_[static_cast<size_t>(existing)];
-    const BoxId prev = old.prev_sibling;
-    const BoxId next = old.next_sibling;
-
-    Box& rep = boxes_[static_cast<size_t>(replacement)];
-    // As in append_child: unlink an already-attached replacement first.
-    if (rep.parent != kNoBox) remove_child(replacement);
-
-    rep.parent = parent;
-    rep.prev_sibling = prev;
-    rep.next_sibling = next;
-    if (prev != kNoBox) boxes_[static_cast<size_t>(prev)].next_sibling = replacement;
-    else boxes_[static_cast<size_t>(parent)].first_child = replacement;
-    if (next != kNoBox) boxes_[static_cast<size_t>(next)].prev_sibling = replacement;
-    else boxes_[static_cast<size_t>(parent)].last_child = replacement;
-
-    Box& detached = boxes_[static_cast<size_t>(existing)];
-    detached.parent = kNoBox;
-    detached.prev_sibling = kNoBox;
-    detached.next_sibling = kNoBox;
-}
-
 void BoxTree::clear_children(BoxId parent) {
     if (!valid(parent)) return;
     BoxId c = boxes_[static_cast<size_t>(parent)].first_child;

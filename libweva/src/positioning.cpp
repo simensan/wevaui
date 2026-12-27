@@ -1115,11 +1115,4 @@ bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root) {
     return false;
 }
 
-void paint_order_children(const BoxTree& tree, BoxId container, std::vector<BoxId>* out) {
-    out->clear();
-    const ChildPaintOrder order(tree, container);
-    out->reserve(static_cast<size_t>(order.size()));
-    for (BoxId c : order) out->push_back(c);
-}
-
 } // namespace weva

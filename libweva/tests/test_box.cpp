@@ -149,54 +149,6 @@ void test_box_tree_removal() {
     }
 }
 
-void test_box_tree_replace() {
-    for (int which = 0; which < 3; ++which) {
-        BoxTree t;
-        const BoxId p = t.create(BoxKind::Block);
-        const BoxId a = t.create(BoxKind::Block);
-        const BoxId b = t.create(BoxKind::Block);
-        const BoxId c = t.create(BoxKind::Block);
-        const BoxId r = t.create(BoxKind::Inline);
-        t.append_child(p, a);
-        t.append_child(p, b);
-        t.append_child(p, c);
-
-        const BoxId target = which == 0 ? a : (which == 1 ? b : c);
-        t.replace_child(target, r);
-        CHECK(links_consistent(t, p));
-        CHECK(t.child_count(p) == 3);
-        CHECK(t.child_at(p, which) == r);
-        CHECK(t[target].parent == kNoBox);
-    }
-    {
-        // Replacing with a box that is ALREADY attached elsewhere has to unlink
-        // it first — otherwise its old parent keeps a link to a box that now
-        // lives under a different one, and both chains walk through it.
-        BoxTree t;
-        const BoxId p1 = t.create(BoxKind::Block);
-        const BoxId p2 = t.create(BoxKind::Block);
-        const BoxId a = t.create(BoxKind::Block);
-        const BoxId x = t.create(BoxKind::Block);
-        const BoxId y = t.create(BoxKind::Block);
-        t.append_child(p1, a);
-        t.append_child(p2, x);
-        t.append_child(p2, y);
-
-        t.replace_child(a, x);
-        CHECK(links_consistent(t, p1) && links_consistent(t, p2));
-        CHECK(forward(t, p1) == std::vector<BoxId>({x}));
-        CHECK(forward(t, p2) == std::vector<BoxId>({y}));
-    }
-    {
-        BoxTree t;
-        const BoxId a = t.create(BoxKind::Block);
-        const BoxId b = t.create(BoxKind::Block);
-        // An unparented box has no position to replace.
-        t.replace_child(a, b);
-        CHECK(t[b].parent == kNoBox);
-    }
-}
-
 void test_box_tree_replacement_recycles_storage() {
     BoxTree tree, replacement;
     const auto parent=tree.create(BoxKind::Block);

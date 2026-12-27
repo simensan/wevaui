@@ -105,9 +105,6 @@ int main() {
             });
             check(count == (direct ? 0u : 1u), "one allocation only when sorting is needed (positive control)");
             check(box_at_point(tree, root, 50, 50) == ids[expected.back()], "hit follows top painted child");
-            std::vector<BoxId> compatibility;
-            paint_order_children(tree, root, &compatibility);
-            for (size_t i = 0; i < n; ++i) check(compatibility[i] == ids[expected[i]], "vector API order");
         }
         // Every stacking category can use the direct path if already ordered.
         std::stable_sort(sequence.begin(), sequence.end(), [&](int a, int b) { return ranks[a] < ranks[b]; });

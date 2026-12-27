@@ -448,7 +448,6 @@ public:
     // Unlinks `child` from its parent. The box itself stays allocated — the
     // arena is reset wholesale, never per box.
     void remove_child(BoxId child);
-    void replace_child(BoxId existing, BoxId replacement);
     void clear_children(BoxId parent);
     // Splice a separately laid-out subtree while retaining its root identity.
     // Imported runs own their text; no view may point into the scratch tree.

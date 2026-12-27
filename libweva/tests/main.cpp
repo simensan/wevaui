@@ -145,7 +145,6 @@
     X(test_custom_property_keywords) \
     X(test_box_tree) \
     X(test_box_tree_removal) \
-    X(test_box_tree_replace) \
     X(test_box_tree_move_owns_text) \
     X(test_box_tree_replacement_recycles_storage) \
     X(test_box_builder_display) \

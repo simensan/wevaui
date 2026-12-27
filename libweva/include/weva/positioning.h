@@ -140,18 +140,6 @@ void position_descendants(BoxTree* tree, BoxId root, const LayoutContext& ctx, B
 void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx,
                      BlockLayout* block);
 
-// The order a container's children are PAINTED in, per CSS 2.1 Appendix E:
-// negative z-index stacking contexts, then in-flow children in tree order,
-// then positioned children with z-index auto or 0 in tree order, then positive
-// z ascending, ties by tree order.
-//
-// Shared rather than reimplemented because paint and HIT TESTING have to agree
-// on it. They did not: paint sorted, hit testing walked the child list
-// backwards, so a `position: fixed` popover declared before an in-flow sibling
-// was drawn on top of it and could not be clicked -- every click over it went
-// to the element underneath.
-void paint_order_children(const BoxTree& tree, BoxId container, std::vector<BoxId>* out);
-
 bool stacking_context(const Box& box);
 StackingLayer compute_stacking_layer(const BoxTree& tree, BoxId id);
 // The overflow pass over a box leaves the answer on each of its children.
@@ -171,6 +159,14 @@ struct LayerPlace {
     }
 };
 
+// The order a container's children are PAINTED in, per CSS 2.1 Appendix E:
+// negative z-index stacking contexts, then in-flow children in tree order,
+// then positioned children with z-index auto or 0 in tree order, then positive
+// z ascending, ties by tree order.
+//
+// Paint and HIT TESTING share it because they have to agree: a popover drawn
+// on top of a later sibling has to take the click over it.
+//
 // Traverses the existing sibling links when they already follow paint order.
 // Otherwise owns one sorted list for this walk. The tree and its styles must
 // stay unchanged until traversal finishes; nothing is cached between walks.

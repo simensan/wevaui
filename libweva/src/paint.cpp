@@ -38,10 +38,6 @@ TextureHandle TextureCache::get(const std::string& key) {
     auto it = entries_.find(key);
     if (it == entries_.end()) {
         ++misses_;
-        // TEMPORARY probe: which key is missing.
-        if (std::getenv("WEVA_TEXKEY_LOG")) {
-            std::fprintf(stderr, "  MISS %.140s\n", key.c_str());
-        }
         return {};
     }
     it->second.used = true;
@@ -2861,12 +2857,8 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
     ProfileScope prof(&g_paint_profile.backgrounds);
     // A texel per pixel, capped -- except for a background with no
     // discontinuity in it, which the bilinear filter reconstructs from far
-    // fewer. WEVA_SMOOTH_TEXELS overrides the cap, for calibrating it.
-    static const int smooth_cap = [] {
-        const char* e = std::getenv("WEVA_SMOOTH_TEXELS");
-        return e ? std::max(1, std::atoi(e)) : kSmoothGradientTexels;
-    }();
-    const double cap = background_texture_side(layers, area.width, area.height, smooth_cap, ctx, font_size);
+    // fewer.
+    const double cap = background_texture_side(layers, area.width, area.height, kSmoothGradientTexels, ctx, font_size);
     const int tex_w = static_cast<int>(std::min(cap, std::ceil(area.width)));
     const int tex_h = static_cast<int>(std::min(cap, std::ceil(area.height)));
     // Rasterizing is a texel per pixel of the box, so an unchanged background
