@@ -348,7 +348,7 @@ DecodedImage decode_png(const uint8_t* data, size_t size) {
     int depth = 0, colour = 0, interlace = 0;
     std::vector<uint8_t> compressed;
     std::vector<uint8_t> palette;      // RGB triples
-    std::vector<uint8_t> palette_alpha;
+    std::vector<uint8_t> transparency;
     bool saw_header = false;
 
     size_t at = 8;
@@ -370,7 +370,7 @@ DecodedImage decode_png(const uint8_t* data, size_t size) {
         } else if (std::memcmp(kind, "PLTE", 4) == 0) {
             palette.assign(body, body + length);
         } else if (std::memcmp(kind, "tRNS", 4) == 0) {
-            palette_alpha.assign(body, body + length);
+            transparency.assign(body, body + length);
         } else if (std::memcmp(kind, "IDAT", 4) == 0) {
             compressed.insert(compressed.end(), body, body + length);
         } else if (std::memcmp(kind, "IEND", 4) == 0) {
@@ -400,6 +400,11 @@ DecodedImage decode_png(const uint8_t* data, size_t size) {
     const size_t stride = static_cast<size_t>(width) * channels;
     if (raw.size() < static_cast<size_t>(height) * (stride + 1)) return image;
 
+    // Without a palette or an alpha channel, tRNS names one transparent colour
+    // in 16-bit samples, of which an 8-bit image uses the low bytes.
+    const bool keyed = (colour == 0 && transparency.size() >= 2) || (colour == 2 && transparency.size() >= 6);
+    const uint8_t* key = keyed ? transparency.data() : nullptr;
+
     std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4, 0);
     std::vector<uint8_t> previous(stride, 0);
     std::vector<uint8_t> row(stride, 0);
@@ -422,10 +427,11 @@ DecodedImage decode_png(const uint8_t* data, size_t size) {
             switch (colour) {
                 case 0:   // greyscale
                     out[0] = out[1] = out[2] = p[0];
-                    out[3] = 255;
+                    out[3] = key && p[0] == key[1] ? 0 : 255;
                     break;
                 case 2:   // truecolour
-                    out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = 255;
+                    out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+                    out[3] = key && p[0] == key[1] && p[1] == key[3] && p[2] == key[5] ? 0 : 255;
                     break;
                 case 3: {   // indexed
                     const size_t i = static_cast<size_t>(p[0]);
@@ -433,7 +439,7 @@ DecodedImage decode_png(const uint8_t* data, size_t size) {
                     out[0] = palette[i * 3 + 0];
                     out[1] = palette[i * 3 + 1];
                     out[2] = palette[i * 3 + 2];
-                    out[3] = i < palette_alpha.size() ? palette_alpha[i] : 255;
+                    out[3] = i < transparency.size() ? transparency[i] : 255;
                     break;
                 }
                 case 4:   // greyscale + alpha
