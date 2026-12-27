@@ -1,4 +1,5 @@
 #include "weva/selector.h"
+#include "weva/css_token.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -149,10 +150,17 @@ public:
     }
     bool failed() const { return failed_; }
 
+    bool at_escape() const {
+        const char next = peek_at(1);
+        return peek() == '\\' && next != '\0' && next != '\n' && next != '\r' && next != '\f';
+    }
     std::string read_ident() {
         std::string s;
-        while (!at_end() && is_ident_char(peek())) { s.push_back(peek()); advance(); }
-        return s;
+        for (;;) {
+            if (is_ident_char(peek())) { s.push_back(peek()); advance(); }
+            else if (at_escape()) pos_ = css_consume_escape(src_, pos_, &s);
+            else return s;
+        }
     }
 
     bool parse_sequence_list(std::vector<CompoundSequence>* out) {
@@ -368,7 +376,7 @@ bool Parser::parse_compound(CompoundSelector* compound) {
             continue;
         }
 
-        if (is_ident_start(c)) {
+        if (is_ident_start(c) || at_escape()) {
             if (compound->has_pseudo_element) return fail("Selector after pseudo-element");
             if (any) break;   // a type selector may only lead a compound
             std::string name = read_ident();
@@ -443,7 +451,7 @@ bool Parser::parse_attribute(CompoundSelector* compound) {
         char q = peek();
         advance();
         while (!at_end() && peek() != q) {
-            if (peek() == '\\') { advance(); if (at_end()) break; }
+            if (at_escape()) { pos_ = css_consume_escape(src_, pos_, &value); continue; }
             value.push_back(peek());
             advance();
         }

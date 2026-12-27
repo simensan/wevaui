@@ -45,6 +45,28 @@ int hex_value(char c) {
 
 } // namespace
 
+// CSS Syntax §4.3.7. Strings, names and URLs share hex decoding; a non-hex
+// escape is literal, never a C-style \n or \t.
+std::size_t css_consume_escape(std::string_view text, std::size_t at, std::string* out) {
+    ++at;
+    if (at >= text.size()) { append_utf8(0xFFFD, out); return at; }
+    if (!is_hex(text[at])) {
+        out->push_back(text[at]);
+        return at + 1;
+    }
+    uint32_t code = 0;
+    for (int digits = 0; at < text.size() && digits < 6 && is_hex(text[at]); ++digits, ++at) {
+        code = code * 16 + static_cast<uint32_t>(hex_value(text[at]));
+    }
+    if (at < text.size() && is_ws(text[at])) {
+        // CRLF is one CSS newline
+        at += text[at] == '\r' && at + 1 < text.size() && text[at + 1] == '\n' ? 2 : 1;
+    }
+    if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+    append_utf8(code, out);
+    return at;
+}
+
 bool css_parse_double(std::string_view text, double* out) {
     *out = 0;
     if (text.empty()) return false;
@@ -188,27 +210,9 @@ bool CssTokenizer::skip_comment() {
     return true;
 }
 
-// CSS Syntax §4.3.7, entered after the backslash. Strings, names and URLs
-// share hex decoding; a non-hex escape is literal, never a C-style \n or \t.
 void CssTokenizer::consume_escape(std::string* out) {
-    if (at_end()) { append_utf8(0xFFFD, out); return; }
-    if (!is_hex(peek())) {
-        out->push_back(peek());
-        advance();
-        return;
-    }
-    uint32_t code = 0;
-    for (int digits = 0; !at_end() && digits < 6 && is_hex(peek()); ++digits) {
-        code = code * 16 + static_cast<uint32_t>(hex_value(peek()));
-        advance();
-    }
-    if (!at_end() && is_ws(peek())) {
-        const bool cr = peek() == '\r';
-        advance();
-        if (cr && peek() == '\n') advance();  // CRLF is one CSS newline
-    }
-    if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
-    append_utf8(code, out);
+    const std::size_t end = css_consume_escape(src_, pos_, out);
+    while (pos_ < end) advance();
 }
 
 bool CssTokenizer::consume_string(char quote) {
@@ -230,11 +234,10 @@ bool CssTokenizer::consume_string(char quote) {
             return true;
         }
         if (c == '\\') {
-            advance();
-            if (at_end()) break;
-            char e = peek();
+            if (pos_ + 1 >= src_.size()) { advance(); break; }
+            const char e = peek_at(1);
             if (is_newline(e)) {
-                advance();
+                advance(); advance();
                 if (e == '\r' && peek() == '\n') advance();
                 continue;
             }
@@ -377,7 +380,6 @@ bool CssTokenizer::consume_url(const std::string& fn_name) {
                 emit(CssTokenKind::BadUrl, std::move(sb));
                 return true;
             }
-            advance();
             consume_escape(&sb);
             continue;
         }
@@ -415,7 +417,7 @@ std::string CssTokenizer::read_ident() {
     std::string sb;
     while (!at_end()) {
         if (is_name_char(peek())) { sb.push_back(peek()); advance(); }
-        else if (valid_escape(peek(), peek_at(1))) { advance(); consume_escape(&sb); }
+        else if (valid_escape(peek(), peek_at(1))) consume_escape(&sb);
         else break;
     }
     return sb;

@@ -1,5 +1,7 @@
 #include "weva/component_scoping.h"
 
+#include "weva/css_token.h"
+
 #include <cstring>
 
 namespace weva {
@@ -12,6 +14,12 @@ std::string_view trim(std::string_view s) {
     while (!s.empty() && is_ws(s.front())) s.remove_prefix(1);
     while (!s.empty() && is_ws(s.back())) s.remove_suffix(1);
     return s;
+}
+
+// Past the escape at `i`: an escaped ':' or space is part of a name.
+size_t skip_escape(std::string_view s, size_t i) {
+    std::string decoded;
+    return css_consume_escape(s, i, &decoded);
 }
 
 size_t skip_string(std::string_view s, size_t start) {
@@ -33,6 +41,7 @@ size_t skip_balanced(std::string_view s, size_t start) {
     size_t i = start;
     while (i < s.size()) {
         const char c = s[i];
+        if (c == '\\') { i = skip_escape(s, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(s, i); continue; }
         if (c == open) {
             ++depth;
@@ -49,6 +58,7 @@ std::vector<std::string_view> split_top_level_commas(std::string_view s) {
     size_t start = 0, i = 0;
     while (i < s.size()) {
         const char c = s[i];
+        if (c == '\\') { i = skip_escape(s, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(s, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(s, i); continue; }
         if (c == ',') {
@@ -97,11 +107,13 @@ std::vector<Compound> split_compounds(std::string_view selector) {
         if (compound_start == std::string::npos) {
             if (is_ws(c) || c == '>' || c == '+' || c == '~') { ++i; continue; }
             compound_start = i;
-            if (c == '[' || c == '(') i = skip_balanced(selector, i);
+            if (c == '\\') i = skip_escape(selector, i);
+            else if (c == '[' || c == '(') i = skip_balanced(selector, i);
             else if (c == '"' || c == '\'') i = skip_string(selector, i);
             else ++i;
             continue;
         }
+        if (c == '\\') { i = skip_escape(selector, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(selector, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(selector, i); continue; }
         if (is_ws(c) || c == '>' || c == '+' || c == '~') {
@@ -155,6 +167,7 @@ size_t pseudo_start(std::string_view compound) {
     size_t i = 0;
     while (i < compound.size()) {
         const char c = compound[i];
+        if (c == '\\') { i = skip_escape(compound, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(compound, i); continue; }
         if (c == '"' || c == '\'') { i = skip_string(compound, i); continue; }
         if (c == ':') return i;
@@ -175,7 +188,7 @@ std::string with_scope_attribute(std::string_view compound, std::string_view sco
 bool has_direct_nesting(std::string_view compound) {
     for (size_t i = 0; i < compound.size();) {
         const char c = compound[i];
-        if (c == '\\' && i + 1 < compound.size()) { i += 2; continue; }
+        if (c == '\\') { i = skip_escape(compound, i); continue; }
         if (c == '(' || c == '[') { i = skip_balanced(compound, i); continue; }
         if (c == '&') return true;
         ++i;

@@ -76,6 +76,7 @@
     X(test_selector) \
     X(test_selector_has) \
     X(test_selector_match) \
+    X(test_selector_escapes) \
     X(test_property_registry) \
     X(test_computed_style) \
     X(test_cascade_order) \
