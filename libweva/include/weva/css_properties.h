@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <atomic>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,8 @@
 // side map rather than the indexed array, exactly as in the C#.
 
 namespace weva {
+
+struct CssValue;
 
 constexpr int kCustomPropertyId = -1;
 
@@ -64,6 +67,14 @@ public:
         if (id < 0 || static_cast<std::size_t>(id) >= initial_views_.size()) return {};
         return initial_views_[static_cast<std::size_t>(id)];
     }
+    // The same, parsed; null when it does not parse. One for the process:
+    // most properties of most elements are never set, and a style that parsed
+    // its own copy of each default it was asked for spent more on those than
+    // on everything the page said.
+    const CssValue* parsed_initial(int id) const {
+        if (id < 0 || static_cast<std::size_t>(id) >= parsed_initials_.size()) return nullptr;
+        return parsed_initials_[static_cast<std::size_t>(id)].get();
+    }
     int count() const { return static_cast<int>(properties_.size()); }
 
     static bool is_custom_property(std::string_view name) {
@@ -75,6 +86,8 @@ private:
     static CssPropertyRegistry& construct_instance();
     static std::atomic<CssPropertyRegistry*> instance_;
     std::vector<CssProperty> properties_;                 // indexed by id
+    std::vector<std::shared_ptr<const CssValue>> parsed_initials_;
+    void parse_initial(std::size_t id);
     // Open-addressed name -> id index. id_of ran a binary search over
     // `sorted_`, so every `get(style, "border-top-width")` cost about eight
     // string comparisons -- and layout does nothing but that. Sampling a

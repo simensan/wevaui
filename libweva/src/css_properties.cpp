@@ -1,4 +1,5 @@
 #include "weva/css_properties.h"
+#include "weva/css_value.h"
 
 #include <algorithm>
 
@@ -23,8 +24,16 @@ CssPropertyRegistry::CssPropertyRegistry() {
         p.initial_value = d.initial;
         p.id = static_cast<int>(properties_.size());
         properties_.push_back(std::move(p));
+        parse_initial(properties_.size() - 1);
     }
     rebuild_index();
+}
+
+void CssPropertyRegistry::parse_initial(std::size_t id) {
+    if (id >= parsed_initials_.size()) parsed_initials_.resize(id + 1);
+    const std::string& text = properties_[id].initial_value;
+    CssParseError error;
+    parsed_initials_[id] = text.empty() ? nullptr : parse_css_value(text, &error);
 }
 
 CssPropertyRegistry& CssPropertyRegistry::construct_instance() {
@@ -111,6 +120,7 @@ int CssPropertyRegistry::register_property(std::string_view name, bool inherited
             inherited_[i] = inherited ? 1 : 0;
             initial_views_[i] = properties_[i].initial_value;
         }
+        parse_initial(i);
         return existing;
     }
     CssProperty p;
@@ -119,6 +129,7 @@ int CssPropertyRegistry::register_property(std::string_view name, bool inherited
     p.initial_value = std::string(initial);
     p.id = static_cast<int>(properties_.size());
     properties_.push_back(std::move(p));
+    parse_initial(properties_.size() - 1);
     rebuild_index();
     return properties_.back().id;
 }

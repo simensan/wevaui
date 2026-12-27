@@ -68,8 +68,8 @@ void ComputedStyle::report_storage_profile() {
 }
 
 const std::string& ComputedStyle::own_value(size_t id) const {
-    const size_t slot = value_slots_[id] - 1;
-    return (*values_[slot / kValuesPerPage])[slot % kValuesPerPage];
+    const size_t slot = value_slots_[id] - 1u;
+    return values_[slot / kValuesPerPage]->text[slot % kValuesPerPage];
 }
 
 std::string& ComputedStyle::ensure_value(size_t id) {
@@ -85,10 +85,13 @@ std::string& ComputedStyle::ensure_value(size_t id) {
                 storage_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             }
         }
-        value_slots_[id] = static_cast<uint32_t>(slot + 1);
+        value_slots_[id] = static_cast<uint16_t>(slot + 1);
     }
-    const size_t slot = value_slots_[id] - 1;
-    return (*values_[slot / kValuesPerPage])[slot % kValuesPerPage];
+    const size_t slot = value_slots_[id] - 1u;
+    ValuePage& page = *values_[slot / kValuesPerPage];
+    // Asked for to be written: the syntax describes the old string.
+    page.forget(slot % kValuesPerPage);
+    return page.text[slot % kValuesPerPage];
 }
 
 bool ComputedStyle::contains(int id) const {
@@ -158,14 +161,7 @@ void ComputedStyle::set(int id, std::string_view value) {
     // in and frees the slot's existing allocation. assign() reuses the
     // capacity the slot already has, which after the first pass is usually
     // enough.
-    if (!same_value) {
-        ensure_value(i).assign(value.data(), value.size());
-        // The memo describes the old string.
-        if (i < parsed_.size()) {
-            parsed_[i].reset();
-            set_parsed_state(i, 0);
-        }
-    }
+    if (!same_value) ensure_value(i).assign(value.data(), value.size());
     version_ = next_version();
 }
 
@@ -231,45 +227,29 @@ bool ComputedStyle::contains(std::string_view property) const {
     return false;
 }
 
-uint8_t ComputedStyle::parsed_state(size_t id) const {
-    return static_cast<uint8_t>((parsed_ready_[id / 32] >> ((id % 32) * 2)) & 3);
-}
-
-void ComputedStyle::set_parsed_state(size_t id, uint8_t state) const {
-    const size_t shift = (id % 32) * 2;
-    auto& word = parsed_ready_[id / 32];
-    word = (word & ~(uint64_t{3} << shift)) | (uint64_t{state} << shift);
-}
-
 const CssValue* ComputedStyle::parsed(int id) const {
     if (id < 0) return nullptr;
     const auto& reg = CssPropertyRegistry::instance();
-    const bool own = contains(id);
-    if (!own) {
-        // Share the ancestor's entry rather than parsing the same inherited
-        // string again at every level of the subtree.
-        if (parent_ && reg.is_inherited(id)) return parent_->parsed(id);
-        // An initial value is shared and immutable, but the memo lives on the
-        // style, so it is cached here like any other slot. The registry has no
-        // storage of its own to hang it from.
+    // Whoever set it parses it: an inherited string once for a subtree, not
+    // again at every level.
+    const ComputedStyle* owner = this;
+    if (!contains(id)) {
+        owner = nullptr;
+        if (parent_ && reg.is_inherited(id)) {
+            for (const ComputedStyle* p = parent_; p && !owner; p = p->parent_)
+                if (p->contains(id)) owner = p;
+        }
+        if (!owner) return reg.parsed_initial(id);
     }
-    const auto i = static_cast<std::size_t>(id);
-    if (i >= parsed_.size()) {
-        // Syntax is needed only when a consumer reads it. Cascading hidden
-        // elements must not allocate a parsed-value table they never use.
-        // Grow once to the registry size, avoiding repeated growth as layout
-        // reads properties in a different order.
-        const std::size_t need = std::max(i + 1, static_cast<size_t>(reg.count()));
-        parsed_.resize(need);
-        parsed_ready_.resize((need + 31) / 32, 0);
-    }
-    if (parsed_state(i) != (own ? 2 : 1)) {
+    const size_t slot = owner->value_slots_[static_cast<size_t>(id)] - 1u;
+    ValuePage& page = *owner->values_[slot / kValuesPerPage];
+    const size_t i = slot % kValuesPerPage;
+    if (!(page.ready & (1u << i))) {
         CssParseError err;
-        const std::string_view raw = get(id);
-        parsed_[i] = raw.empty() ? nullptr : parse_css_value(raw, &err);
-        set_parsed_state(i, own ? 2 : 1);
+        page.parsed[i] = page.text[i].empty() ? nullptr : parse_css_value(page.text[i], &err);
+        page.ready = static_cast<uint16_t>(page.ready | (1u << i));
     }
-    return parsed_[i].get();
+    return page.parsed[i].get();
 }
 
 const CssValue* ComputedStyle::parsed(std::string_view property) const {
@@ -286,10 +266,6 @@ void ComputedStyle::unset(int id) {
     occupied_[i] = 0;
     occupied_bits_[i >> 6] &= ~(1ULL << (i & 63));
     ensure_value(i).clear();
-    if (i < parsed_.size()) {
-        parsed_[i].reset();
-        set_parsed_state(i, 0);
-    }
     important_[i] = false;
     if (font_size_inherited_ && id == CssPropertyRegistry::instance().id_of("font-size"))
         font_size_inherited_ = false;
@@ -306,7 +282,7 @@ void ComputedStyle::clear() {
     line_height_inherited_ = false;
     // Keep per-property storage and parsed syntax for the next cascade.
     // Ownership is cleared independently: reads must still see initial or
-    // inherited values, and parsed() distinguishes those from stored syntax.
+    // inherited values.
     // Default move leaves scalar counts behind in an otherwise empty source.
     if (values_.empty()) {
         value_count_ = 0;
@@ -315,9 +291,6 @@ void ComputedStyle::clear() {
     std::fill(occupied_.begin(), occupied_.end(), 0);
     std::fill(occupied_bits_.begin(), occupied_bits_.end(), 0);
     std::fill(important_.begin(), important_.end(), false);
-    // Registry initial values may be re-registered between cascades. Only
-    // syntax paired with a retained owned string can survive that boundary.
-    for (auto& word : parsed_ready_) word &= UINT64_C(0xAAAAAAAAAAAAAAAA);
     custom_.clear();
     set_count_ = 0;
     version_ = next_version();

@@ -114,6 +114,9 @@ void test_computed_style() {
         CHECK(lazy.parsed(width)->raw == "19px");
         lazy.unset(color);
         CHECK(lazy.parsed(color)->raw == reg.initial_value(color));
+        // A default is parsed once, not once per element that never set it.
+        ComputedStyle other;
+        CHECK(other.parsed(width) == ComputedStyle().parsed(width));
     }
 
     // Reusing scratch storage must distinguish old owned syntax from initial

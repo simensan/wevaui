@@ -224,22 +224,25 @@ private:
     void ensure_capacity(int id);
 
     static constexpr size_t kValuesPerPage = 16;
-    using ValuePage = std::array<std::string, kValuesPerPage>;
+    struct ValuePage {
+        std::array<std::string, kValuesPerPage> text;
+        // The syntax of each string, once somebody asked for it. The bit in
+        // `ready` tells "not parsed yet" from "parsed, and it was malformed",
+        // which would otherwise be parsed again on every read.
+        std::array<CssValuePtr, kValuesPerPage> parsed;
+        uint16_t ready = 0;
+        void forget(size_t i) {
+            parsed[i].reset();
+            ready = static_cast<uint16_t>(ready & ~(1u << i));
+        }
+    };
     std::vector<std::unique_ptr<ValuePage>> values_;
     // Zero means no slot has been assigned; otherwise the value is slot + 1.
     // Presence remains separate, so unset can preserve reusable string storage.
-    std::vector<uint32_t> value_slots_;
+    std::vector<uint16_t> value_slots_;
     size_t value_count_ = 0;
     const std::string& own_value(size_t id) const;
     std::string& ensure_value(size_t id);
-    // Indexed by property id. `parsed_ready_` distinguishes "not parsed yet" from
-    // "parsed, and the result was null" — without it a malformed value would be
-    // re-parsed on every read, which is the case the cache most needs to cover.
-    mutable std::vector<CssValuePtr> parsed_;
-    // Two bits per property: 0 unresolved, 1 initial, 2 retained owned syntax.
-    mutable std::vector<uint64_t> parsed_ready_;
-    uint8_t parsed_state(size_t id) const;
-    void set_parsed_state(size_t id, uint8_t state) const;
     // uint8_t, not bool. std::vector<bool> is a bitset, so every presence
     // check -- and `get` does one for every property read in a layout pass --
     // paid a shift and a mask to extract one bit. The C# this ports keeps a

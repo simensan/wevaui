@@ -67,9 +67,9 @@ still resolve on every cascade. Scratch styles retain per-property strings and
 parsed owned syntax across clear, while ownership and default/inherited reads
 remain separate. These caches trade bounded retained storage for less repeat work.
 
-Parsed-style tables are allocated on the first syntax read, independently of
-raw declaration storage. Hidden elements still receive their full computed
-styles without reserving parse caches that layout and paint never read. Writes,
+A declared value is parsed on its first syntax read and kept beside its string.
+The registry holds one parsed form of each initial value for the process, so a
+property an element never set costs that element nothing. Writes,
 removals and scratch-style reuse invalidate existing syntax normally. Match
 records borrow selector text from the compiled rules, just as they borrow the
 declarations; stylesheet changes invalidate those records. Inspector snapshots
@@ -453,8 +453,8 @@ cascade fallback. Stable HUD labels therefore reuse unrelated layout and paint
 without assuming that every text replacement has identical sizing or styles.
 
 Computed styles keep a property-id slot table and allocate raw strings in
-stable pages of 16 values as declarations are written. Presence, importance
-and parsed-value metadata remain indexed by property id; lazy inheritance,
+stable pages of 16 values as declarations are written. Presence and importance
+remain indexed by property id; parsed syntax sits in the value's page. Lazy inheritance,
 initial-value lookup and style versions retain their existing contracts.
 Growing the slot table or page list cannot move another property's string.
 `clear()` resets presence, mappings, parsed values, custom properties and the
