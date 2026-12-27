@@ -266,6 +266,21 @@ void test_relative_inline_boxes() {
                 "<b id=b>cccc</b></a> <b id=c>e</b></div>", {{"b", -3, 43, 40, 24}, {"c", 50, 38, 10, 24}});
 }
 
+// Text cut short by an ellipsis or a line clamp still asks for all its width.
+void test_cut_text_keeps_its_width() {
+    const std::string cut = " style='min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>";
+    check_boxes("shared by two", "<div style='display:flex;width:300px'><div id=a" + cut + std::string(20, 'a') +
+                "</div><div id=b" + cut + std::string(40, 'b') + "</div></div>",
+                {{"a", 0, 0, 100, 20}, {"b", 100, 0, 200, 20}});
+    check_boxes("shared by a nested one", "<div style='display:flex;width:300px'><div id=a style='min-width:0'><div" +
+                cut + "aaaa<img style='width:160px;height:5px'></div></div><div id=b" + cut + std::string(40, 'b') +
+                "</div></div>", {{"a", 0, 0, 100, 20}, {"b", 100, 0, 200, 20}});
+    check_boxes("clamped", "<div style='display:grid;width:300px;grid-template-columns:auto auto'><div id=a><div"
+                " style='display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden'>"
+                "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa</div></div><div id=b>aaaaa aaaaa aaaaa aaaaa aaaaa</div></div>",
+                {{"a", 0, 0, 175, 60}, {"b", 175, 0, 125, 60}});
+}
+
 // A collapsible space after another goes, whatever box edges lie between.
 void test_spaces_collapse_across_inline_boxes() {
     check_boxes("edges", "<div style='width:200px'>aaa <b id=a> bbb</b> <b> </b> <b id=c>c</b></div>",

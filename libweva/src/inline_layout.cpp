@@ -531,7 +531,6 @@ std::vector<InlineItem> collect_inline_items(const BoxTree& tree, BoxId containe
 bool wants_ellipsis(const ComputedStyle* style) {
     if (!style) return false;
     if (!iequals(get(style, kId_text_overflow), "ellipsis")) return false;
-    if (!iequals(get(style, kId_white_space), "nowrap")) return false;
     for (const char* prop : {"overflow-x", "overflow"}) {
         const std::string_view v = get(style, prop);
         if (iequals(v, "hidden") || iequals(v, "scroll") || iequals(v, "clip") ||
@@ -567,8 +566,9 @@ int line_clamp_of(const ComputedStyle* style) {
 }
 
 // Cuts the line down so that what is left plus the ellipsis fits, and drops
-// every run after the cut.
-void truncate_line_with_ellipsis(BoxTree* tree, BoxId line, double content_width,
+// the text and atoms after the cut. Inline boxes keep their size, as in a
+// browser, and out-of-flow boxes are no part of the line.
+void truncate_line_with_ellipsis(BoxTree* tree, BoxId line, double content_width, bool more_lines_follow,
                                  const LayoutContext& ctx, const FontMetrics& fallback) {
     // Written as BYTES, not as a character: this literal went through a
     // rewrite that double-encoded it once already, and one that silently
@@ -576,62 +576,92 @@ void truncate_line_with_ellipsis(BoxTree* tree, BoxId line, double content_width
     // without ever looking wrong in the source.
     static constexpr std::string_view kEllipsis = "…";   // U+2026
     std::vector<BoxId> runs;
-    for (BoxId c : tree->children(line)) runs.push_back(c);
-    if (runs.empty()) return;
+    BoxId last_text = kNoBox;
+    double line_end = 0;
+    for (BoxId c : tree->children(line)) {
+        const Box& b = (*tree)[c];
+        if (b.kind == BoxKind::Inline || b.position == PositionType::Absolute ||
+            b.position == PositionType::Fixed) continue;
+        runs.push_back(c);
+        if (b.kind == BoxKind::Text) last_text = c;
+        line_end = std::max(line_end, b.x + b.width);
+    }
+    if (last_text == kNoBox) return;
 
     // A line that fits is left whole. The budget below is the box LESS the
     // ellipsis, so without this a label whose box is exactly as wide as its
     // text -- every shrink-to-fit flex item -- lost its last letters to an
     // ellipsis it had no need of. The reference makes the same test before
     // it truncates (EllipsisHelper.ApplyIfNeeded).
-    double line_end = 0;
-    for (BoxId r : runs) line_end = std::max(line_end, (*tree)[r].x + (*tree)[r].width);
-    if (line_end <= content_width + kFitEpsilon) return;
+    if (!more_lines_follow && line_end <= content_width + kFitEpsilon) return;
 
     // The last run's face draws the ellipsis, as it is the one the eye was
     // following when the text ran out.
-    const Box& last = (*tree)[runs.back()];
+    const Box& last = (*tree)[last_text];
     const FontMetrics* fm = metrics_for_style(ctx, last.style);
     const FontMetrics& metrics = fm ? *fm : fallback;
     const double font_size = last.font_size > 0 ? last.font_size : 16;
     const double ellipsis_width = metrics.measure(kEllipsis, font_size);
     const double budget = std::max(0.0, content_width - ellipsis_width);
 
-    for (std::size_t i = 0; i < runs.size(); ++i) {
-        Box& r = (*tree)[runs[i]];
-        if (r.x + r.width <= budget + 1e-9) continue;
+    std::size_t cut = 0;
+    while (cut + 1 < runs.size() &&
+           (*tree)[runs[cut]].x + (*tree)[runs[cut]].width <= budget + 1e-9) ++cut;
 
-        // This run crosses the budget. Keep the longest prefix of it that
-        // still fits, never splitting a character.
-        const FontMetrics* rm = metrics_for_style(ctx, r.style);
-        const FontMetrics& run_metrics = rm ? *rm : fallback;
-        const double run_size = r.font_size > 0 ? r.font_size : font_size;
-        std::string_view text = r.text;
-        std::size_t keep = 0;
-        double kept_width = 0;
-        while (keep < text.size()) {
-            std::size_t next = keep + 1;
-            while (next < text.size() &&
-                   (static_cast<unsigned char>(text[next]) & 0xC0) == 0x80) {
-                ++next;
-            }
-            const double w = run_metrics.measure(text.substr(0, next), run_size);
-            if (r.x + w > budget) break;
-            kept_width = w;
-            keep = next;
-        }
-        // The text is not owned by the box, so the truncated form plus the
-        // ellipsis has to live somewhere that outlives this call. The tree's
-        // arena is where every other generated string goes.
-        std::string cut(text.substr(0, keep));
-        cut += kEllipsis;
-        r.text = tree->own_text(std::move(cut));
-        r.width = kept_width + ellipsis_width;
-
-        // Everything after it is gone: it was past the edge anyway.
-        for (std::size_t j = runs.size(); j-- > i + 1;) tree->remove_child(runs[j]);
-        return;
+    BoxId target = runs[cut];
+    if ((*tree)[target].kind != BoxKind::Text) {
+        // An icon is shown whole or not at all, with the ellipsis in its place
+        // or, where it is the last thing on the line, after it.
+        const Box atom = (*tree)[target];
+        const bool fits = atom.x + atom.width <= budget + 1e-9;
+        target = tree->create(BoxKind::Text, (*tree)[last_text].element, (*tree)[last_text].style);
+        Box& r = (*tree)[target];
+        const Box& like = (*tree)[last_text];
+        r.source_node = like.source_node;
+        r.font_family = like.font_family;
+        r.font_size = like.font_size;
+        r.y = like.y;
+        r.height = like.height;
+        r.x = fits ? atom.x + atom.width + atom.margin_right : atom.x - atom.margin_left;
+        if (!fits) tree->remove_child(runs[cut]);
+        tree->append_child(line, target);
     }
+
+    // Keep the longest prefix that still fits, never splitting a character.
+    Box& r = (*tree)[target];
+    const FontMetrics* rm = metrics_for_style(ctx, r.style);
+    const FontMetrics& run_metrics = rm ? *rm : fallback;
+    const double run_size = r.font_size > 0 ? r.font_size : font_size;
+    const double letter_spacing = letter_spacing_px(r.style, ctx, run_size);
+    std::string_view text = r.text;
+    std::size_t keep = 0;
+    double kept_width = 0;
+    if (r.x + r.width <= budget + 1e-9) {
+        keep = text.size();
+        kept_width = r.width;
+    }
+    while (keep < text.size()) {
+        std::size_t next = keep + 1;
+        while (next < text.size() &&
+               (static_cast<unsigned char>(text[next]) & 0xC0) == 0x80) {
+            ++next;
+        }
+        double w = run_metrics.measure(text.substr(0, next), run_size);
+        if (letter_spacing != 0) w += letter_spacing * letter_count(text.substr(0, next));
+        if (r.x + w > budget) break;
+        kept_width = w;
+        keep = next;
+    }
+    // The text is not owned by the box, so the truncated form plus the
+    // ellipsis has to live somewhere that outlives this call. The tree's
+    // arena is where every other generated string goes.
+    std::string shown(text.substr(0, keep));
+    shown += kEllipsis;
+    r.text = tree->own_text(std::move(shown));
+    r.width = kept_width + ellipsis_width;
+
+    // Everything after it is gone: it was past the edge anyway.
+    for (std::size_t k = runs.size(); k-- > cut + 1;) tree->remove_child(runs[k]);
 }
 
 
@@ -1933,28 +1963,39 @@ double layout_inline_items(BoxTree* tree, BoxId container,
     }
     flush_line(true);
 
-    // `text-overflow: ellipsis`, once the line is final: the cut needs the
-    // measured runs, and nothing before this point has them.
-    if (wants_ellipsis(container_style) && line_boxes.size() == 1) {
-        truncate_line_with_ellipsis(tree, line_boxes.front(), line_width, ctx, metrics);
-    }
-
-    // `-webkit-line-clamp`: keep the first N lines and end the last of them
-    // with an ellipsis, the way a browser does. The lines past the clamp are
-    // simply not attached to the container below -- they stay in the arena,
-    // like the text boxes the lines replaced.
-    if (line_clamp > 0 && static_cast<int>(line_boxes.size()) > line_clamp) {
-        truncate_line_with_ellipsis(tree, line_boxes[static_cast<size_t>(line_clamp) - 1],
-                                    line_width, ctx, metrics);
-        line_boxes.resize(static_cast<size_t>(line_clamp));
-        y = clamp_bottom;
-    }
-
     // The container's children become its line boxes. The original text boxes
     // stay allocated in the arena but are no longer reachable from the tree —
     // the line's runs carry the geometry now.
     tree->clear_children(container);
     for (BoxId lb : line_boxes) tree->append_child(container, lb);
+
+    // `text-overflow: ellipsis` and `-webkit-line-clamp`, once the lines are
+    // final: the cut needs the measured runs, and nothing before this point
+    // has them. What the text asks its container for is still all of it.
+    const bool clamped = line_clamp > 0 && static_cast<int>(line_boxes.size()) > line_clamp;
+    const bool ellipsis = wants_ellipsis(container_style);
+    if ((clamped || ellipsis) && !line_boxes.empty()) {
+        const double minimum = min_content_width(*tree, container, &ctx);
+        const double maximum = max_content_width(*tree, container, &ctx);
+        (*tree)[line_boxes.front()].uncut_min_content = minimum;
+        (*tree)[line_boxes.front()].uncut_max_content = maximum;
+    }
+    // The first N lines stay, and the last of them ends with an ellipsis, the
+    // way a browser does. The rest stay in the arena, like the text boxes.
+    if (clamped) {
+        while (static_cast<int>(line_boxes.size()) > line_clamp) {
+            tree->remove_child(line_boxes.back());
+            line_boxes.pop_back();
+        }
+        y = clamp_bottom;
+    }
+    if (clamped || ellipsis) {
+        for (BoxId lb : line_boxes) {
+            const bool cut_here = clamped && lb == line_boxes.back();
+            if (cut_here || ellipsis)
+                truncate_line_with_ellipsis(tree, lb, available_width - ((*tree)[lb].x - left_inner), cut_here, ctx, metrics);
+        }
+    }
 
     return y - top_inner;
 }
@@ -2209,6 +2250,7 @@ IntrinsicWidths intrinsic_widths(const BoxTree& tree, BoxId id, const LayoutCont
         if (b.is_float()) continue;
 
         if (b.kind == BoxKind::Line) {
+            if (b.uncut_max_content >= 0) return {b.uncut_min_content, b.uncut_max_content};
             // The line's own width is post-alignment; summing the raw run
             // widths gives the natural text advance instead. For min-content
             // the widest single run — a word, a space, an atom — is the

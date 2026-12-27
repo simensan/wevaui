@@ -64,9 +64,9 @@ are a v1 simplification).
   `overflow-wrap: anywhere`. `word-break: keep-all` falls back to `normal`
   (CJK is a v2 concern).
 - Manual `hyphens` (soft-hyphen breaks) work; dictionary `hyphens: auto` is v2.
-- `text-overflow: ellipsis` truncates single-line clipping containers
-  (`overflow: hidden|scroll|clip|auto` + `white-space: nowrap`). Multi-line
-  `-webkit-line-clamp` works with `display: -webkit-box` or
+- `text-overflow: ellipsis` cuts every line that overflows a clipping container
+  (`overflow: hidden|scroll|clip|auto`), usually with `white-space: nowrap`.
+  Multi-line `-webkit-line-clamp` ends its last line with an ellipsis and works with `display: -webkit-box` or
   `-webkit-inline-box`; unprefixed `line-clamp` is not implemented.
 - `text-justify`: `auto`, `inter-word`, `inter-character`, and `none`.
 

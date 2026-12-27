@@ -54,6 +54,7 @@
     X(test_abi_incremental_percentage_height) \
     X(test_abi_incremental_out_of_flow_sizes) \
     X(test_abi_incremental_positioned_boxes_in_text) \
+    X(test_abi_incremental_text_behind_an_ellipsis) \
     X(test_abi_incremental_vertical_grid_item) \
     X(test_abi_incremental_nested_containers) \
     X(test_abi_incremental_selector_dependencies) \
@@ -232,6 +233,7 @@
     X(test_out_of_flow_sizes) \
     X(test_out_of_flow_boxes_in_text) \
     X(test_relative_inline_boxes) \
+    X(test_cut_text_keeps_its_width) \
     X(test_spaces_collapse_across_inline_boxes) \
     X(test_border_box_floors_at_its_own_frame) \
     X(test_aspect_ratio_height_respects_box_sizing) \
@@ -299,6 +301,7 @@
     X(test_cjk_kinsoku_prohibitions) \
     X(test_cjk_does_not_break_latin_runs) \
     X(test_text_overflow_conditions) \
+    X(test_ellipsis_around_inline_boxes) \
     X(test_list_markers) \
     X(test_list_marker_ordinals) \
     X(test_marker_pseudo_styles_the_marker) \

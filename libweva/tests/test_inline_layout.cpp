@@ -1382,9 +1382,11 @@ void test_text_overflow_conditions() {
     const std::string full = "abcdefghijklmnop";
 
     // A line that can WRAP does not overflow, so there is nothing to cut --
-    // it becomes two lines instead.
+    // it becomes two lines instead. One long word cannot.
     CHECK(text_of("#w { display: block; width: 100px; font-size: 20px; overflow: hidden;"
-                  "     text-overflow: ellipsis }") != "abcdefghi…");
+                  "     text-overflow: ellipsis }") == "abcdefghi…");
+    CHECK(text_of("#w { display: block; width: 100px; font-size: 20px; overflow: hidden;"
+                  "     text-overflow: ellipsis; overflow-wrap: anywhere }") == "abcdefghij");
     // A box that does not clip lets the text spill, which is what `visible`
     // asks for.
     CHECK(text_of("#w { display: block; width: 100px; font-size: 20px; white-space: nowrap;"
@@ -1411,6 +1413,42 @@ void test_text_overflow_conditions() {
             "; font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }";
         CHECK(text_of(css.c_str()) == full);
     }
+}
+
+// What an ellipsis leaves of lines that hold more than plain text.
+void test_ellipsis_around_inline_boxes() {
+    const auto lines_of = [](const std::string& html, const std::string& css) {
+        Fixture f;
+        CHECK(f.css("#w{display:block;width:100px;font-size:20px;overflow:hidden;text-overflow:ellipsis;" + css +
+                    "}img{width:30px;height:10px}"));
+        CHECK(f.layout("<body><div id=w>" + html + "</div></body>"));
+        std::string out;
+        for (const BoxId line : f.lines("w")) {
+            for (const BoxId c : f.tree.children(line)) {
+                const Box& b = f.tree[c];
+                if (b.kind == BoxKind::Block) out += "[" + std::to_string(static_cast<int>(b.x)) + "]";
+                out += std::string(b.text);
+            }
+            out += "|";
+        }
+        return out;
+    };
+    const std::string nowrap = "white-space:nowrap";
+    CHECK_EQ(lines_of("<b>Long item name here</b>", nowrap), "Long item…|");
+    CHECK_EQ(lines_of("aaaa <b>bbbb <i>cccc</i> dd</b> e", nowrap), "aaaa bbbb…|");
+    CHECK_EQ(lines_of("<b>a</b>aaaaaaaaaa", nowrap), "aaaaaaaaa…|");
+    // An icon is shown whole or not at all.
+    CHECK_EQ(lines_of("aaaa <img>aaaa", nowrap), "aaaa [50]a…|");
+    CHECK_EQ(lines_of("aaaaaaa <img> aaaa", nowrap), "aaaaaaa …|");
+    CHECK_EQ(lines_of("aaaaaaaaaa", "white-space:nowrap;letter-spacing:5px"), "aaaaaa…|");
+    CHECK_EQ(lines_of("aaaaaaaaaaaa\naaa\naaaaaaaaaaa", "white-space:pre"), "aaaaaaaaa…|aaa|aaaaaaaaa…|");
+    CHECK_EQ(lines_of("aaaaaaaaa <span style='position:absolute'>b</span>aaaa", nowrap), "aaaaaaaaa…[100]|");
+
+    const std::string clamp = "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:";
+    CHECK_EQ(lines_of("aaaa bbbb cccc dddd eeee", clamp + "2"), "aaaa bbbb|cccc dddd…|");
+    CHECK_EQ(lines_of("aaaa bbbb cccccccccc dddd", clamp + "2"), "aaaa bbbb|ccccccccc…|");
+    CHECK_EQ(lines_of("aaaa bbbb cccc", clamp + "2"), "aaaa bbbb|cccc|");
+    CHECK_EQ(lines_of("aa <img> aaaaa", clamp + "1"), "aa [30]…|");
 }
 
 // CSS Lists L3 3. `li { display: list-item }` is in the user-agent

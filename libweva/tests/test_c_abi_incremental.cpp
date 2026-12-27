@@ -3577,6 +3577,23 @@ void test_abi_incremental_vertical_grid_item() {
         {{"#t", "style", "padding-left:11px"}, {"#t", "style", "padding-left:12px"}, {"#t", nullptr, "a"}});
 }
 
+// An edit behind an ellipsis changes nothing in sight of its own box, but the
+// room the text asks for.
+void test_abi_incremental_text_behind_an_ellipsis() {
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section><section>aaaa</section>";
+    for (const char* cut : {"white-space:nowrap;text-overflow:ellipsis",
+                            "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1"}) {
+        const std::string css = std::string(".r{display:flex;width:300px}.r>div{min-width:0}.e{overflow:hidden;") +
+            cut + "}";
+        check_steps_match_fresh(cut, ("<div class=r><div><div class=e id=a>aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa</div></div>"
+            "<div><div class=e id=b>aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa</div></div></div>" + rest).c_str(), css.c_str(),
+            {{"#a", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa"},
+             {"#b", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa"}, {"#a", nullptr, "aa"},
+             {"#a", nullptr, "aaaaaaaa aaaaaaaa aaaaaaaa"}, {"#b", "style", "padding-left:9px"}});
+    }
+}
+
 // Badges, tooltips and relative boxes inside text that changes.
 void test_abi_incremental_positioned_boxes_in_text() {
     const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
