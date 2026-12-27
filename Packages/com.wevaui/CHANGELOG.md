@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asks for it, and `text-decoration` takes a thickness.
 - The `mask` shorthand works, and `background` sets and resets
   `background-clip` and `background-attachment`.
+- A translucent element whose shapes do not overlap, such as an icon or a label,
+  no longer takes a full-screen surface and an intermediate camera target.
 - Underlines, masks and border images that change on hover repaint without a
   new layout, and an `<img decoding="async">` that arrives lays out itself only.
 - Input: wheel notches that arrive in one frame add up; a press and release in

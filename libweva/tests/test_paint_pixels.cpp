@@ -605,3 +605,73 @@ void test_decorations_reach_descendants() {
         }
     }
 }
+
+// A group is a surface the size of the page to a host, so the ones that would
+// look the same without it are published as plain draws.
+void test_opacity_groups_only_where_shapes_overlap() {
+    struct Count { size_t groups = 0, draws = 0; float opacity = 0; };
+    const auto count = [](const Page& page) {
+        Count c;
+        const weva_draw* draws = weva_document_draws(page.doc, &c.draws);
+        for (size_t i = 0; i < c.draws; ++i) {
+            if (draws[i].kind != WEVA_DRAW_BEGIN_OPACITY_GROUP) continue;
+            ++c.groups;
+            c.opacity = draws[i].group_opacity;
+        }
+        return c;
+    };
+    const auto style = [](Page& page, const char* id, const char* text) {
+        const weva_element_t element = weva_document_query(page.doc, id);
+        weva_element_set_attribute(page.doc, element, "style", text);
+        page.render();
+    };
+    const std::string css = "<style>div{position:absolute;width:40px;height:40px}</style>";
+    {
+        std::string body = css;
+        for (int i = 0; i < 40; ++i)
+            body += "<div style='background:#000;opacity:.5;left:" + std::to_string(i % 8 * 50) + "px;top:" +
+                    std::to_string(i / 8 * 50) + "px'></div>";
+        Page page(body);
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 128, 128, 128));
+        CHECK(page.near(45, 20, 255, 255, 255));
+        CHECK(page.near(370, 220, 128, 128, 128));
+    }
+    {   // Children apart, then one over the other, then apart again: the one
+        // that did not change has to get its own colour back each time.
+        Page page(css + "<div id=p style='opacity:.5;width:200px'><div id=a style='background:#000;left:0'></div>"
+                        "<div id=b style='background:#f00;left:60px'></div></div>");
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 128, 128, 128));
+        CHECK(page.near(80, 20, 255, 128, 128));
+        style(page, "#b", "background:#f00;left:20px");
+        CHECK(count(page).groups == 1);
+        CHECK(page.near(10, 20, 128, 128, 128));
+        CHECK(page.near(30, 20, 255, 128, 128));
+        style(page, "#b", "background:#f00;left:60px");
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 128, 128, 128));
+        style(page, "#p", "opacity:.25;width:200px");
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 191, 191, 191));
+        style(page, "#p", "width:200px");
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 0, 0, 0));
+    }
+    {   // One inside the other: the inner fades by both.
+        Page page(css + "<div style='opacity:.5'><div style='opacity:.5;background:#000'></div></div>");
+        CHECK(count(page).groups == 0);
+        CHECK(page.near(20, 20, 191, 191, 191));
+    }
+    {   // The inner folds into the outer, whose own background it covers.
+        Page page(css + "<div style='opacity:.5;background:#fff'><div style='opacity:.5;background:#000'></div></div>");
+        CHECK(count(page).groups == 1);
+        CHECK(count(page).opacity == .5f);
+        CHECK(page.near(20, 20, 191, 191, 191));
+    }
+    {   // What reads or mixes with the surface below keeps its group.
+        Page page(css + "<div style='opacity:.5;background:#000;mix-blend-mode:multiply'></div>"
+                        "<div style='opacity:.5;backdrop-filter:blur(2px);left:100px'></div>");
+        CHECK(count(page).groups == 2);
+    }
+}

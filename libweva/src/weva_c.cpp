@@ -139,6 +139,15 @@ public:
         RoundedRect rounded_rect;
         int32_t blend = WEVA_BLEND_NORMAL;
         float group_opacity = 1;
+        // Opacity folded into the colours (fold_opacity_groups), and the
+        // alphas as painted, kept while it is not 1.
+        float folded = 1;
+        std::vector<float> own_alpha;
+        // BEGIN_OPACITY_GROUP only: the content its last answer was for.
+        uint64_t checked = 0;
+        bool apart = false;
+        // Not published: the boundary of a folded group.
+        bool omitted = false;
     };
 
     void begin_frame() {
@@ -363,6 +372,47 @@ public:
         draws.push_back(std::move(d));
     }
 
+    // A group costs the host a surface the size of the page. Shapes that do
+    // not touch each other look the same with the opacity in their own
+    // colours, so such a group is published without its boundaries.
+    void fold_opacity_groups() {
+        open_groups_.clear();
+        factors_.assign(draws.size(), 1);
+        bool any = false;
+        for (size_t i = 0; i < draws.size(); ++i) {
+            Draw& d = draws[i];
+            any = any || d.folded != 1;
+            if (d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP) {
+                d.omitted = false;
+                open_groups_.push_back(i);
+            } else if (d.kind == WEVA_DRAW_END_OPACITY_GROUP) {
+                d.omitted = false;
+                if (open_groups_.empty()) continue;
+                const size_t begin = open_groups_.back();
+                open_groups_.pop_back();
+                if (!shapes_are_apart(begin, i)) continue;
+                draws[begin].omitted = d.omitted = any = true;
+                for (size_t k = begin + 1; k < i; ++k) factors_[k] *= draws[begin].group_opacity;
+            }
+        }
+        if (!any) return;
+        for (size_t i = 0; i < draws.size(); ++i) {
+            Draw& d = draws[i];
+            if (d.folded == factors_[i] || d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP ||
+                d.kind == WEVA_DRAW_END_OPACITY_GROUP) continue;
+            if (d.own_alpha.empty()) {
+                d.own_alpha.reserve(d.vertices.size() + 1);
+                for (const Vertex& v : d.vertices) d.own_alpha.push_back(v.color.a);
+                d.own_alpha.push_back(d.rounded_rect.color.a);
+            }
+            d.folded = factors_[i];
+            for (size_t k = 0; k < d.vertices.size(); ++k) d.vertices[k].color.a = d.own_alpha[k] * d.folded;
+            d.rounded_rect.color.a = d.own_alpha.back() * d.folded;
+            if (d.folded == 1) d.own_alpha.clear();
+            d.version = next_draw_version_++;
+        }
+    }
+
     void begin_opacity_group(float opacity) override {
         Draw d;
         d.kind = WEVA_DRAW_BEGIN_OPACITY_GROUP;
@@ -472,6 +522,59 @@ private:
     std::unordered_map<BoxId, PaintReplayInputs> boundary_inputs_;
     std::vector<Range> ranges_, previous_ranges_;
     std::vector<Draw> previous_draws_;
+    std::vector<size_t> open_groups_;
+    std::vector<float> factors_;
+    struct Shape { float x0, y0, x1, y1; };
+    std::vector<Shape> shapes_;
+
+    // Whether nothing drawn between two group boundaries covers anything else
+    // drawn there. Only shapes that say so cheaply are read: described boxes
+    // and lists of quads, which is what fills, images and glyph runs are.
+    bool shapes_are_apart(size_t begin, size_t end) {
+        uint64_t content = 1469598103934665603ull;
+        for (size_t i = begin + 1; i < end; ++i) content = (content ^ draws[i].version) * 1099511628211ull;
+        Draw& group = draws[begin];
+        if (group.checked == content) return group.apart;
+        group.checked = content;
+        group.apart = false;
+        constexpr size_t kMostShapes = 256;
+        shapes_.clear();
+        for (size_t i = begin + 1; i < end; ++i) {
+            const Draw& d = draws[i];
+            if (d.omitted) continue;
+            if (d.blend != WEVA_BLEND_NORMAL) return false;
+            const bool described = d.kind == WEVA_DRAW_ROUNDED_RECT;
+            if (!described && d.kind != WEVA_DRAW_GEOMETRY) return false;
+            const size_t n = d.vertices.size(), quads = n / 4;
+            if (!described && (n % 4 || d.indices.size() != quads * 6)) return false;
+            if (shapes_.size() + (described ? 1 : quads) > kMostShapes) return false;
+            const size_t per_shape = described ? n : 4;
+            for (size_t v = 0; v < n; v += per_shape) {
+                if (!described) {
+                    const uint32_t* index = &d.indices[v / 4 * 6];
+                    for (size_t k = 0; k < 6; ++k) if (index[k] < v || index[k] >= v + 4) return false;
+                }
+                Shape s{d.vertices[v].position.x, d.vertices[v].position.y,
+                        d.vertices[v].position.x, d.vertices[v].position.y};
+                for (size_t k = v + 1; k < v + per_shape; ++k) {
+                    const Vec2 p = d.vertices[k].position;
+                    s.x0 = std::min(s.x0, p.x); s.x1 = std::max(s.x1, p.x);
+                    s.y0 = std::min(s.y0, p.y); s.y1 = std::max(s.y1, p.y);
+                }
+                shapes_.push_back(s);
+            }
+        }
+        std::sort(shapes_.begin(), shapes_.end(), [](const Shape& a, const Shape& b) { return a.x0 < b.x0; });
+        // Less than a hundredth of a pixel is rounding, not an overlap.
+        constexpr float kTouching = 0.01f;
+        for (size_t i = 0; i < shapes_.size(); ++i) {
+            const Shape& a = shapes_[i];
+            for (size_t k = i + 1; k < shapes_.size() && shapes_[k].x0 < a.x1 - kTouching; ++k) {
+                if (shapes_[k].y0 < a.y1 - kTouching && a.y0 < shapes_[k].y1 - kTouching) return false;
+            }
+        }
+        return group.apart = true;
+    }
     void invalidate_subtree(BoxId id, const std::vector<BoxId>* retained = nullptr) {
         if (retained && std::find(retained->begin(), retained->end(), id) != retained->end()) return;
         input_versions_[id] = input_serial_;
@@ -5656,12 +5759,14 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     //
     // The POD views point straight at the collected buffers: nothing is copied
     // across the boundary, which is what the documented lifetime buys.
+    doc->backend.fold_opacity_groups();
     ++doc->draw_serial;
     doc->draw_views.clear();
     doc->draw_views.reserve(doc->backend.draws.size());
     doc->draw_versions.clear();
     doc->draw_versions.reserve(doc->backend.draws.size());
     for (const auto& d : doc->backend.draws) {
+        if (d.omitted) continue;
         weva_draw v{};
         v.vertices = reinterpret_cast<const weva_vertex*>(d.vertices.data());
         v.vertex_count = d.vertices.size();
