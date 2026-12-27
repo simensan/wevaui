@@ -423,3 +423,18 @@ void test_background_clip_text_reaches_nested_text() {
     CHECK(p.near(5, 105, 220, 0, 35, 9) && p.near(5, 135, 29, 0, 227, 9));
     CHECK(p.near(42, 150, 228, 0, 27) && p.near(30, 150, 255, 255, 255));
 }
+
+// A line-through lies over the glyphs, the other rules under them.
+void test_text_decoration_layers() {
+    const weva_font_backend font = block_font();
+    const Page p("<style>div,input{position:absolute;left:0;font:20px/20px x;color:#000;padding:0;border:0;"
+                 "text-decoration-line:line-through;text-decoration-thickness:6px;text-decoration-color:#f00}</style>"
+                 "<div style='top:0'>aa</div>"
+                 "<div style='top:40px;text-decoration-line:overline'>aa</div>"
+                 "<div style='top:80px;text-decoration-line:overline line-through'>aa</div>"
+                 "<input value=aa style='top:120px;height:20px'>", 100, 160, &font);
+    CHECK(p.near(10, 3, 0, 0, 0) && p.near(10, 15, 255, 0, 0));
+    CHECK(p.near(10, 43, 0, 0, 0));
+    CHECK(p.near(10, 83, 0, 0, 0) && p.near(10, 95, 255, 0, 0));
+    CHECK(p.near(10, 123, 0, 0, 0) && p.near(10, 135, 255, 0, 0));
+}

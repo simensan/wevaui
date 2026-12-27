@@ -250,10 +250,10 @@ int main() {
         paint.caret.composition_from = 5; paint.caret.composition_to = 8;
         paint_tree(tree, root, ctx, paint);
         check(backend.draws.size() >= 5, "input paints text, its decorations and the edit markers");
-        // Two double lines are four rects in one draw, until a rotated clip
-        // cuts them into other shapes.
-        check(std::string_view(transform) != "none" || std::any_of(backend.draws.begin(), backend.draws.end(),
-                          [](const Mesh& m) { return m.vertices.size() == 16 && m.indices.size() == 24; }),
+        // The underline before the text and the line-through after it, two
+        // rects each, until a rotated clip cuts them into other shapes.
+        check(std::string_view(transform) != "none" || std::count_if(backend.draws.begin(), backend.draws.end(),
+                          [](const Mesh& m) { return m.vertices.size() == 8 && m.indices.size() == 12; }) == 2,
               "input paints both double decorations");
         output.add(backend.geometry()); output.add(backend.events.value);
     }

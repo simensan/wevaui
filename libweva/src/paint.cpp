@@ -2682,6 +2682,11 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
             for (const Vertex& v : text.vertices)
                 run_w = std::max<double>(run_w, v.position.x - text_left);
         }
+        const auto rules = [&](int flags) {
+            paint_text_decorations(flags, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
+                                   state.opacity, xf, &clip, text_clip, state.filter.get());
+        };
+        rules(deco & ~kLineThrough);
         draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, text_clip);
         if (!t.placeholder && paint.caret.element == &e &&
             paint.caret.composition_to > paint.caret.composition_from) {
@@ -2692,10 +2697,7 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
                             color, &underline, false);
             draw_mesh(std::move(underline), paint.backend, {}, state.opacity, xf, text_clip, state.filter.get());
         }
-        if (deco) {
-            paint_text_decorations(deco, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
-                                   state.opacity, xf, &clip, text_clip, state.filter.get());
-        }
+        rules(deco & kLineThrough);
 
         // The caret, at the character the cursor sits before. Its x is the
         // width of the text up to that point, measured the same way the run
@@ -4274,22 +4276,26 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
         if (clip_owner != kNoBox && text_color.a < 1)
             color_text_from_background(tree, clip_owner, clip_area, text_color, ctx, paint, &text);
-        // The rules over the glyphs, so a line-through reads as struck rather
-        // than as a rule the text happens to sit near.
-        if (const int deco = decoration_flags_of(b.style)) {
+        const int deco = decoration_flags_of(b.style);
+        double dascent = 0, run_w = 0;
+        if (deco) {
             const FontMetrics* dm = control_metrics(ctx, b.style);
-            const double dascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
-            double run_w = 0;
+            dascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
             for (const Vertex& v : text.vertices) run_w = std::max<double>(run_w, v.position.x - x);
             if (run_w <= 0) run_w = b.width;
-            paint_text_decorations(deco, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
+        }
+        const auto rules = [&](int flags) {
+            paint_text_decorations(flags, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
                                    text_color, paint, state.opacity, xf,
                                    state.scissor ? &*state.scissor : nullptr, state.clip.get(),
                                    state.filter.get());
-        }
+        };
+        // A line-through strikes the glyphs; the other rules lie under them.
+        rules(deco & ~kLineThrough);
         // The handle from the single up-front upload, never a fresh one: see
         // prepare_glyphs.
         draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
+        rules(deco & kLineThrough);
     }
 
     // A preserved tab has no glyph ink, but text decoration spans its advance.
