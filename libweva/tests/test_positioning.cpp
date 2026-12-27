@@ -429,3 +429,76 @@ void test_hit_test_skips_only_what_cannot_be_hit() {
         check_hits(f, entry.path().filename().string().c_str(), 1280, 720, 13);
     }
 }
+
+// What the visual-overflow pass keeps on each box answers for its whole
+// subtree, so it has to match a walk of that subtree in every combination of
+// clips, containing blocks and out-of-flow boxes.
+void test_subtree_summaries_match_a_walk() {
+    const auto escapes = [](const auto& self, const BoxTree& tree, BoxId id) -> bool {
+        const Box& b = tree[id];
+        if (b.position == PositionType::Absolute || b.position == PositionType::Fixed) {
+            for (BoxId p = b.parent; p != kNoBox; p = tree[p].parent) {
+                const ContainingBlockKinds kinds = containing_block_kinds(tree[p]);
+                if (b.position == PositionType::Fixed ? kinds.fixed : kinds.absolute) break;
+                if (clips_overflow(tree[p])) return true;
+            }
+        }
+        for (BoxId c : tree.children(id))
+            if (self(self, tree, c)) return true;
+        return false;
+    };
+    unsigned seed = 7;
+    const auto random = [&seed](unsigned n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+    int escaped = 0, scrolls = 0, stuck = 0;
+    for (int round = 0; round < 60; ++round) {
+        const auto markup = [&](const auto& self, int depth) -> std::string {
+            const char* kinds[] = {"", "", "a", "f", "r", "s", "t", "h", "o", "r h", "t o", "a h", "f o", "i"};
+            std::string out = "<div class='" + std::string(kinds[random(14)]) + "' style='width:" +
+                std::to_string(random(90)) + "px;height:" + std::to_string(random(60)) + "px;margin:" +
+                std::to_string(random(5)) + "px;border:" + std::to_string(random(3)) + "px solid'>";
+            for (unsigned n = depth < 5 ? random(4) : 0; n > 0; --n) out += self(self, depth + 1);
+            return out + "x</div>";
+        };
+        Fixture f;
+        CHECK(f.css(".a{position:absolute;left:30px;top:9px}.f{position:fixed;right:4px;top:80px}.r{position:relative;"
+                    "left:7px}.s{position:sticky;top:5px}.t{transform:rotate(9deg)}.h{overflow:hidden}"
+                    ".o{overflow:auto;padding:3px}.i{display:inline-block}"));
+        CHECK(f.layout("<body>" + markup(markup, 0) + markup(markup, 0) + markup(markup, 0) + "</body>", 200, 150));
+        std::vector<BoxId> boxes;
+        const auto collect = [&](const auto& self, BoxId id) -> void {
+            boxes.push_back(id);
+            for (BoxId c : f.tree.children(id)) self(self, c);
+        };
+        collect(collect, f.root);
+        // Without the pass, everything is measured by walking.
+        struct Walked { double w, h, sticky_x, sticky_y; bool escape; };
+        std::vector<Walked> walked;
+        for (BoxId id : boxes) f.tree[id].scroll_y = static_cast<double>(random(40));
+        resolve_sticky_offsets(&f.tree, f.root, f.ctx);
+        for (BoxId id : boxes) {
+            CHECK(subtree_has_overflow_escape(f.tree, id));
+            Walked w{};
+            scrollable_overflow(f.tree, id, &w.w, &w.h);
+            w.sticky_x = f.tree[id].sticky_offset_x;
+            w.sticky_y = f.tree[id].sticky_offset_y;
+            w.escape = escapes(escapes, f.tree, id);
+            walked.push_back(w);
+        }
+        compute_visual_overflow(&f.tree, f.root, f.ctx);
+        resolve_sticky_offsets(&f.tree, f.root, f.ctx);
+        for (size_t i = 0; i < boxes.size(); ++i) {
+            double w = 0, h = 0;
+            scrollable_overflow(f.tree, boxes[i], &w, &h);
+            CHECK(near(w, walked[i].w) && near(h, walked[i].h));
+            CHECK(subtree_has_overflow_escape(f.tree, boxes[i]) == walked[i].escape);
+            CHECK(near(f.tree[boxes[i]].sticky_offset_x, walked[i].sticky_x) &&
+                  near(f.tree[boxes[i]].sticky_offset_y, walked[i].sticky_y));
+            escaped += walked[i].escape;
+            stuck += walked[i].sticky_y != 0;
+            double mx = 0, my = 0;
+            max_scroll(f.tree, boxes[i], &mx, &my);
+            scrolls += my > 0;
+        }
+    }
+    CHECK(escaped > 100 && scrolls > 100 && stuck > 10);
+}

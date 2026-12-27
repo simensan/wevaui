@@ -248,6 +248,7 @@
     X(test_table_opacity_stacking) \
     X(test_positioned_overflow_containing_blocks) \
     X(test_hit_test_skips_only_what_cannot_be_hit) \
+    X(test_subtree_summaries_match_a_walk) \
     X(test_table_unequal_border_intersections) \
     X(test_table_collapsed_content_box_width) \
     X(test_table_border_spacing_and_auto_layout) \
@@ -333,6 +334,17 @@
     X(test_glyph_atlas) \
     X(test_text_geometry) \
     X(test_blurred_text_shadow_is_one_blurred_run) \
+    X(test_gradient_corner_angles) \
+    X(test_color_filters_on_every_paint_path) \
+    X(test_color_filters_on_color_glyphs) \
+    X(test_gradient_stop_units) \
+    X(test_background_clip_text_reaches_nested_text) \
+    X(test_clips_agree_between_paint_and_hits) \
+    X(test_text_shadows_follow_the_font) \
+    X(test_wide_backgrounds_stay_sharp) \
+    X(test_blurred_text_shadow_color) \
+    X(test_empty_clip_path_paints_nothing) \
+    X(test_column_rules_between_filled_columns) \
     X(test_abi_version_and_lifecycle) \
     X(test_abi_stylesheet_replacement) \
     X(test_abi_field_selection_memory) \
@@ -575,6 +587,9 @@
     X(test_abi_set_style_is_one_declaration) \
     X(test_abi_text_direction_chunks) \
     X(test_hostile_nested_intrinsic_layout) \
+    X(test_hostile_paint_pattern_counts) \
+    X(test_hostile_gradient_stops) \
+    X(test_hostile_text_shadow_textures) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
     X(test_html_end_tag_scope_matches_chrome) \

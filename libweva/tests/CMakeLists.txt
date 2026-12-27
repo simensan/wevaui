@@ -49,6 +49,7 @@ add_executable(weva_tests
     test_multicol.cpp
     test_writing_mode.cpp
     test_paint.cpp
+    test_paint_pixels.cpp
     test_software_renderer.cpp
     test_text_render.cpp
     test_c_abi.cpp

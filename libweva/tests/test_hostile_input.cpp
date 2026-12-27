@@ -440,6 +440,77 @@ void test_hostile_nested_intrinsic_layout() {
     }
 }
 
+// Lengths and counts a page picks freely drew one mesh per dash or column: a
+// dotted underline a billion pixels wide, two billion column rules. What a
+// frame draws is bounded by what can show, however large the numbers are.
+void test_hostile_paint_pattern_counts() {
+    struct Drawn { size_t draws = 0, vertices = 0; };
+    const auto draw = [](const std::string& css, const std::string& html) {
+        weva_document_t d = load("body{margin:0;font:16px/20px monospace}" + css, html);
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        Drawn total;
+        const weva_draw* list = weva_document_draws(d, &total.draws);
+        for (size_t i = 0; i < total.draws; ++i) total.vertices += list[i].vertex_count;
+        weva_document_destroy(d);
+        return total;
+    };
+    const struct { const char* css; const char* html; } pages[] = {
+        {"div{column-count:2000000000;column-rule:1px solid}", "<div>x</div>"},
+        {"div{column-count:2;column-gap:1e-9px;column-rule:1px dotted;height:100px}",
+         "<div><p>a</p><p>b</p></div>"},
+        {"span{text-decoration:underline dotted;letter-spacing:1000000000px}", "<span>ab</span>"},
+        {"span{text-decoration:underline dashed;letter-spacing:1e17px}", "<span>ab</span>"},
+        {"span{text-decoration:underline wavy;letter-spacing:1000000000px;transform:rotate(1deg);"
+         "display:inline-block}", "<span>ab</span>"},
+        {"table{border-collapse:collapse;height:1000000000px}td{border:1px dotted red}",
+         "<table><tr><td>x</td></tr></table>"},
+    };
+    for (const auto& page : pages) {
+        const Drawn total = draw(page.css, page.html);
+        CHECK(total.draws < 64);
+        CHECK(total.vertices < 200000);
+    }
+    // An ordinary dotted underline keeps its dots, in one draw.
+    const Drawn plain = draw("", "<span>abcdefghij</span>");
+    const Drawn dotted = draw("span{text-decoration:underline dotted}", "<span>abcdefghij</span>");
+    CHECK(dotted.draws == plain.draws + 1);
+    CHECK(dotted.vertices > plain.vertices + 4 * 20);
+}
+
+// The blur of a text shadow set the size of its texture, 61 MB for a run with
+// a 1300px blur, and every line of every shadow has its own.
+void test_hostile_text_shadow_textures() {
+    const auto bytes = [](const std::string& shadow, const std::string& html) {
+        weva_document_t d = load("p{margin:0;font:16px/20px monospace;text-shadow:" + shadow + "}", html);
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        size_t count = 0, total = 0;
+        const weva_texture* textures = weva_document_textures(d, &count);
+        for (size_t i = 0; i < count; ++i) total += static_cast<size_t>(textures[i].width) * textures[i].height * 4;
+        weva_document_destroy(d);
+        return total;
+    };
+    std::string lines;
+    for (int i = 0; i < 20; ++i) lines += "<p>line " + std::to_string(i) + "</p>";
+    const size_t plain = bytes("none", lines);
+    for (const char* blur : {"200px", "600px", "1300px", "1e9px"}) {
+        CHECK(bytes(std::string("0 0 ") + blur + " red", lines) < plain + (size_t{8} << 20));
+    }
+    // An ordinary glow still has a texel per pixel, 24px of blur around it.
+    CHECK(bytes("0 0 16px red", "<p>glow</p>") > plain + 75 * 60 * 4);
+}
+
+// Every sample of a gradient searched its stops one by one, which took ten
+// seconds here and minutes on a box the size of a page.
+void test_hostile_gradient_stops() {
+    std::string stops;
+    for (int i = 0; i < 100000; ++i) stops += i % 2 ? ",#000" : ",#fff";
+    const std::string css = "div{width:400px;height:300px}#a{background:linear-gradient(33deg" + stops +
+                            ")}#b{background:repeating-linear-gradient(33deg" + stops + " 90%)}";
+    weva_document_t d = load(css, "<div id=a></div><div id=b></div>");
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    weva_document_destroy(d);
+}
+
 // Content nested at the parser's 512-level limit lays out, paints and hit
 // tests on a 512 KB stack: half the 1 MB a Windows main thread gets. Nested
 // inline-blocks are two frames of paint recursion a level, so boxes stop at

@@ -13,6 +13,9 @@ and masks.
   `image-set()` and `cross-fade()` are not painted by the current core.
 - `background-size`, `background-position`, `background-repeat`, and
   `background-clip: text` for gradient text (see [Text & Fonts](text-and-fonts.md)).
+  The gradient spans the element's box, as in Chrome: on a wide heading a short
+  text shows its first part only, so give the heading `width: fit-content` or
+  `display: inline-block` to run it through the text.
   Other background origin/clip boxes are not implemented beyond the default
   border-box behavior.
 - `background-blend-mode`: `normal`, `multiply`, `screen`, `overlay`,
@@ -34,7 +37,9 @@ through the shared background rasterizer.
 Decoded image/background layers use area filtering when shrinking and bilinear
 filtering when enlarging, in premultiplied sRGB. Transparent source colors do
 not bleed into visible edges. `image-rendering` is not implemented; border-image
-slices still use nearest sampling.
+slices still use nearest sampling. An image is as sharp as its source on a box of
+up to 4096 pixels a side (3072 when both sides are that large); a gradient's hard
+edges are up to a pixel or two soft on a box wider than 1024.
 
 ## Borders
 
@@ -74,7 +79,8 @@ including fractional border widths.
   isolated surface. The Unity host supports these nested roots; consult the
   Godot host guide for its renderer-specific dependency limits.
 - `clip-path`: `inset()`, `circle()`, `ellipse()`, and `polygon()` clip the
-  element and its descendants through core geometry. `xywh()`, `path()`,
+  element and its descendants through core geometry, and what is cut away takes
+  no pointer events. An empty shape hides the element. `xywh()`, `path()`,
   `shape()`, and SVG references are not implemented. Polygon fill-rule keywords
   are not distinguished, and rounded inset parsing supports only simple forms.
 - `mask-image`: gradient and decoded URL layers can mask the background

@@ -1142,7 +1142,13 @@ void test_gradient_calc_stop_position() {
     CHECK(g.stops[0].has_position && !g.stops[0].is_px && std::fabs(g.stops[0].position - 0.72) < 1e-9);
     Gradient h;
     CHECK(parse_gradient("linear-gradient(red calc(10px + 5px), blue)", LinearColor::white(), &h));
-    CHECK(h.stops[0].has_position && h.stops[0].is_px && std::fabs(h.stops[0].position - 15) < 1e-9);
+    // A length resolves with the box: red up to 15px, then a ramp.
+    CHECK(h.stops[0].has_position && h.stops[0].is_px);
+    float at[4];
+    sample_gradient(h, 0, 14.9, 10, 115, LayoutContext{}, 16, at);
+    CHECK(at[0] == 1 && at[2] == 0);
+    sample_gradient(h, 0, 65, 10, 115, LayoutContext{}, 16, at);
+    CHECK(near(at[0], .5, 1e-3) && near(at[2], .5, 1e-3));
 }
 
 // Compare prepared interpolation against the original scalar arithmetic,
@@ -1504,7 +1510,7 @@ void test_paint_gradient_backgrounds_and_canvas() {
     // A texel per pixel, up to the cap the layer's content earns. Both of
     // these gradients are smooth -- no conic, no repeated stop position -- so
     // both take the smooth cap, which the 1000x600 canvas hits and the 40x40
-    // box is well under. See background_texture_detail().
+    // box is well under. See background_texture_side().
     bool has_canvas_tex = false, has_small_tex = false;
     for (const auto& kv : backend.textures) {
         if (kv.second.x == kSmoothGradientTexels && kv.second.y == kSmoothGradientTexels) {
@@ -2144,8 +2150,9 @@ void test_background_size_independence() {
         {"radial-gradient(circle closest-side at 50% 50%, #fff, #000)", false, true},
         // Off the axes, the iso-lines are only at that angle on a square box.
         {"linear-gradient(135deg, #36c2ff, #5b8cff)", false, true},
-        // The magic corners ARE an aspect-dependent angle.
-        {"linear-gradient(to bottom right, #36c2ff, #5b8cff)", false, true},
+        // The magic corners put the same colours in the corners of any box, but
+        // through an angle that depends on the box, so only to within rounding.
+        {"linear-gradient(to bottom right, #36c2ff, #5b8cff)", false, false},
         // Angles around a centre distort with the aspect ratio.
         {"conic-gradient(from 0deg at 50% 50%, #f00, #0f0, #00f, #f00)", false, true},
         // A px stop sits a different fraction along the line on every width.

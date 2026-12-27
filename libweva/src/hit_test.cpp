@@ -80,6 +80,29 @@ bool rounded_box_contains(const BoxTree& tree, BoxId id, const LayoutContext& ct
            corner(br, left + width - br.x_radius, top + height - br.y_radius, x > left + width - br.x_radius && y > top + height - br.y_radius);
 }
 
+bool outside_clip_path(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double bx, double by,
+                       double x, double y) {
+    const Box& b = tree[id];
+    if (!b.style || b.width <= 0 || b.height <= 0 || b.kind == BoxKind::Text || b.kind == BoxKind::Line ||
+        b.kind == BoxKind::AnonymousBlock || b.kind == BoxKind::AnonymousInline) return false;
+    const std::string_view raw = get(b.style, WEVA_PROP("clip-path"));
+    if (raw.empty() || raw == "none") return false;
+    const auto* parent = b.parent == kNoBox ? nullptr : tree[b.parent].style;
+    std::vector<ClipPoint> shape;
+    if (!resolve_clip_path(b.style, ctx, font_size_px(b.style, parent, ctx), Rect(bx, by, b.width, b.height), &shape))
+        return false;
+    // The winding number: how often the outline goes round the point.
+    int winding = 0;
+    for (size_t i = 0; i < shape.size(); ++i) {
+        const ClipPoint& p = shape[i];
+        const ClipPoint& q = shape[(i + 1) % shape.size()];
+        if ((p.y <= y) == (q.y <= y)) continue;
+        const double side = (q.x - p.x) * (y - p.y) - (x - p.x) * (q.y - p.y);
+        if (q.y > p.y ? side > 0 : side < 0) winding += q.y > p.y ? 1 : -1;
+    }
+    return winding == 0;
+}
+
 struct Search {
     const BoxTree& tree;
     const LayoutContext& ctx;
@@ -132,7 +155,7 @@ struct Search {
         // ancestor can place a positioned descendant elsewhere, so such a
         // branch is walked.
         if (b.vis_bounds_hits && !options.exhaustive &&
-            !(overflow && (b.vis_open_absolute || b.vis_open_fixed))) {
+            !(overflow && (b.absolute_leaves || b.fixed_leaves))) {
             // Layout sums the same offsets in another order.
             constexpr double kRounding = 1.0 / 64;
             const double px = x - ox - b.x, py = y - oy - b.y;
@@ -162,15 +185,18 @@ struct Search {
             if (!unapply(local, &x, &y)) return kNoBox;
             x += bx; y += by;
         }
+        // Nothing below the box gets out of its clip-path, wherever it is
+        // positioned.
+        if (outside_clip_path(tree, id, ctx, bx, by, x, y)) return kNoBox;
         const bool ignore = options.ignore_pointer_events ? false : (b.style ? ignores_pointer(b.style) : blocked);
         const bool clipped_self = overflow && overflow->any_outside;
-        if (clipped_self && !subtree_has_overflow_escape(tree, id, ctx)) return kNoBox;
+        if (clipped_self && !subtree_has_overflow_escape(tree, id)) return kNoBox;
         bool visit_children = !own_only;
         // Keep the clip's owner so a descendant positioned against an external
         // containing block can escape it. Ordinary offscreen branches still prune.
         if (clips_overflow(b)) {
             const bool outside = !rounded_box_contains(tree, id, ctx, bx, by, x, y, true);
-            if (outside && !subtree_has_overflow_escape(tree, id, ctx)) visit_children = false;
+            if (outside && !subtree_has_overflow_escape(tree, id)) visit_children = false;
             if (visit_children && (outside || b.scroll_x != 0 || b.scroll_y != 0))
                 overflow = std::make_shared<Overflow>(Overflow{id, outside, outside || clipped_self,
                     b.scroll_x, b.scroll_y, overflow});

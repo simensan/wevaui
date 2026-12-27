@@ -11,7 +11,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
+#include <tuple>
 
 namespace weva {
 
@@ -97,8 +99,11 @@ bool has_token(std::string_view value, std::string_view token) {
     return false;
 }
 
+// None of the properties asked about here are inherited, and none of their
+// initial values count: an unset one needs no lookup.
 bool set_and_not_none(const ComputedStyle* s, int property) {
-    const std::string_view v = get(s, property);
+    if (!s->contains(property)) return false;
+    const std::string_view v = s->get(property);
     return !v.empty() && !iequals(v, "none");
 }
 
@@ -113,11 +118,14 @@ bool has_containing_block_property(const Box& b) {
     if (set_and_not_none(b.style, kId_scale)) return true;
     if (set_and_not_none(b.style, kId_filter)) return true;
     if (set_and_not_none(b.style, kId_perspective)) return true;
-    const std::string_view wc = get(b.style, kId_will_change);
-    if (has_token(wc, "transform") || has_token(wc, "filter") || has_token(wc, "perspective")) {
-        return true;
+    if (b.style->contains(kId_will_change)) {
+        const std::string_view wc = b.style->get(kId_will_change);
+        if (has_token(wc, "transform") || has_token(wc, "filter") || has_token(wc, "perspective")) {
+            return true;
+        }
     }
-    const std::string_view contain = get(b.style, kId_contain);
+    if (!b.style->contains(kId_contain)) return false;
+    const std::string_view contain = b.style->get(kId_contain);
     return has_token(contain, "layout") || has_token(contain, "paint") ||
            has_token(contain, "strict") || has_token(contain, "content");
 }
@@ -353,7 +361,12 @@ void scrollable_overflow(const BoxTree& tree, BoxId box, double* out_width, doub
         const Box& b = tree[box];
         // Children sit on the BORDER-box origin, so stepping in by the border
         // puts the measure in the padding box where the spec wants it.
-        reach_of(tree, box, -b.border_left, -b.border_top, &w, &h);
+        if (b.subtree_known) {
+            w = std::max(w, b.reach_x - b.border_left);
+            h = std::max(h, b.reach_y - b.border_top);
+        } else {
+            reach_of(tree, box, -b.border_left, -b.border_top, &w, &h);
+        }
         // End padding counts as part of the scrollable area (§3), which is why
         // a padded list does not end flush against its last row.
         if (w > 0) w += b.padding_right;
@@ -708,12 +721,35 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
     // with none of them needs no slack at all.
     const double slack = decoration_reach(b.style, ctx);
     const bool clips = clips_overflow(b);
-    bool open_absolute = false, open_fixed = false, children_bounded = true;
+    const auto kept = [&b] {
+        return std::make_tuple(b.vis_x0, b.vis_y0, b.vis_x1, b.vis_y1, b.vis_bounds_hits, b.subtree_known,
+                               b.absolute_leaves, b.fixed_leaves, b.clip_escaped, b.has_sticky, b.reach_x, b.reach_y);
+    };
+    const auto before = kept();
+    bool children_bounded = true;
+    b.subtree_known = true;
+    b.absolute_leaves = b.fixed_leaves = b.clip_escaped = false;
+    b.has_sticky = b.position == PositionType::Sticky || b.sticky_offset_x != 0 || b.sticky_offset_y != 0;
+    b.reach_x = b.reach_y = -std::numeric_limits<double>::infinity();
     for (BoxId c : tree->children(root)) {
         const Box& cb = (*tree)[c];
-        open_absolute |= cb.vis_open_absolute;
-        open_fixed |= cb.vis_open_fixed;
+        b.absolute_leaves |= cb.absolute_leaves;
+        b.fixed_leaves |= cb.fixed_leaves;
+        b.clip_escaped |= cb.clip_escaped;
         children_bounded &= cb.vis_bounds_hits;
+        b.has_sticky |= cb.has_sticky;
+        // The sums reach_of makes, one level at a time.
+        if (cb.position != PositionType::Fixed) {
+            if (cb.width > 0 || cb.height > 0) {
+                b.reach_x = std::max(b.reach_x, cb.x + cb.width);
+                b.reach_y = std::max(b.reach_y, cb.y + cb.height);
+            }
+            const double right = cb.x + cb.reach_x, bottom = cb.y + cb.reach_y;
+            if ((right > b.reach_x || bottom > b.reach_y) && !clips_overflow(cb)) {
+                b.reach_x = std::max(b.reach_x, right);
+                b.reach_y = std::max(b.reach_y, bottom);
+            }
+        }
         // A clipping box's children are drawn shifted by its scroll offset,
         // and the offset moves -- so the union is taken UNSHIFTED and the clip
         // below bounds it to what the box can show. Otherwise every scroll
@@ -724,26 +760,19 @@ bool update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx)
         x1 = std::max(x1, cb.x + cb.vis_x1);
         y1 = std::max(y1, cb.y + cb.vis_y1);
     }
-    if (open_absolute || open_fixed) {
-        const auto contains = containing_block_kinds(b);
-        open_absolute &= !contains.absolute;
-        open_fixed &= !contains.fixed;
-    }
-    const bool bounded = b.position != PositionType::Sticky && !has_transform_property(b.style) &&
-        (clips ? !open_absolute && !open_fixed : children_bounded);
-    open_absolute |= b.position == PositionType::Absolute;
-    open_fixed |= b.position == PositionType::Fixed;
-    x0 -= slack; y0 -= slack; x1 += slack; y1 += slack;
-    const bool changed = x0 != b.vis_x0 || y0 != b.vis_y0 || x1 != b.vis_x1 || y1 != b.vis_y1 ||
-        bounded != b.vis_bounds_hits || open_absolute != b.vis_open_absolute || open_fixed != b.vis_open_fixed;
-    b.vis_x0 = x0;
-    b.vis_y0 = y0;
-    b.vis_x1 = x1;
-    b.vis_y1 = y1;
-    b.vis_bounds_hits = bounded;
-    b.vis_open_absolute = open_absolute;
-    b.vis_open_fixed = open_fixed;
-    return changed;
+    if (b.absolute_leaves && establishes_absolute_containing_block(b)) b.absolute_leaves = false;
+    if (b.fixed_leaves && establishes_fixed_containing_block(b)) b.fixed_leaves = false;
+    const bool leaves = b.absolute_leaves || b.fixed_leaves;
+    if (clips && leaves) b.clip_escaped = true;
+    b.vis_bounds_hits = b.position != PositionType::Sticky && !has_transform_property(b.style) &&
+        (clips ? !leaves : children_bounded);
+    if (b.position == PositionType::Absolute) b.absolute_leaves = true;
+    if (b.position == PositionType::Fixed) b.fixed_leaves = true;
+    b.vis_x0 = x0 - slack;
+    b.vis_y0 = y0 - slack;
+    b.vis_x1 = x1 + slack;
+    b.vis_y1 = y1 + slack;
+    return kept() != before;
 }
 
 ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(tree) {
@@ -811,17 +840,16 @@ bool overflow_clip_applies(const BoxTree& tree, BoxId clip, BoxId containing_blo
     return false;
 }
 
-bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root, const LayoutContext& ctx) {
+bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root) {
     const Box& b = tree[root];
-    if (b.position == PositionType::Absolute || b.position == PositionType::Fixed) {
-        const BoxId cb = (b.position == PositionType::Absolute
-            ? resolve_absolute_containing_block(tree, root, ctx)
-            : resolve_fixed_containing_block(tree, root, ctx)).box;
-        for (BoxId p = b.parent; p != cb && p != kNoBox; p = tree[p].parent)
-            if (clips_overflow(tree[p])) return true;
+    if (!b.subtree_known || b.clip_escaped) return true;
+    // Up to the containing blocks of the boxes that leave this subtree.
+    bool absolute = b.absolute_leaves, fixed = b.fixed_leaves;
+    for (BoxId p = b.parent; p != kNoBox && (absolute || fixed); p = tree[p].parent) {
+        if (absolute && establishes_absolute_containing_block(tree[p])) absolute = false;
+        if (fixed && establishes_fixed_containing_block(tree[p])) fixed = false;
+        if ((absolute || fixed) && clips_overflow(tree[p])) return true;
     }
-    for (const BoxId child : tree.children(root))
-        if (subtree_has_overflow_escape(tree, child, ctx)) return true;
     return false;
 }
 

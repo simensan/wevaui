@@ -157,6 +157,10 @@ prevented.
 | `@import` | Depth 8, and 256 loads per document |
 | PNG inflate | Output stops at the header's scanline size |
 | JPEG | 64 megapixels, 100 scans, and at least a bit of file for every 8x8 block |
+| Dashes | Only those the scissor leaves visible are built, and a line that would show more than 8,192 is drawn solid |
+| Text shadow blur | The texture stops growing once neighbouring texels differ by less than a level, at most 2048 a side |
+| Background and image textures | A box is painted into one texture of at most a texel per pixel: up to 1024 a side for gradients, and for images as many as the source fills, up to 4096 a side and 9.4 million in all |
+| Column rules | One between each two columns with content, however large `column-count` is |
 | Host lengths | Binding values 64 MiB, assets 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,

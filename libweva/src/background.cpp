@@ -3,6 +3,7 @@
 #include "weva/box.h"
 #include "weva/style_resolver.h"
 
+#include "weva/css_calc.h"
 #include "weva/css_value.h"
 
 #include <algorithm>
@@ -90,8 +91,28 @@ bool parse_number(std::string_view s, double* out) {
     return true;
 }
 
-bool parse_angle_deg(std::string_view s, double* out) {
+// `turn_percentages`: percentages count too, of a turn, as in the stops of a
+// conic-gradient().
+bool parse_angle_deg(std::string_view s, double* out, bool turn_percentages = false) {
     s = trim(s);
+    if (!s.empty() && s.back() == ')') {
+        CssParseError err;
+        const CssValuePtr v = parse_css_value(s, &err);
+        if (!v || v->kind() != CssValueKind::Calc) return false;
+        const auto& calc = static_cast<const CssCalc&>(*v);
+        if (!calc.expression) return false;
+        const CalcType type = calc_classify(*calc.expression);
+        if (type != CalcType::Angle && !(turn_percentages && type == CalcType::Percentage)) return false;
+        LengthContext ctx;
+        ctx.has_basis = turn_percentages;
+        ctx.basis_pixels = 360;
+        return calc.evaluate(ctx, out, nullptr);
+    }
+    if (turn_percentages && !s.empty() && s.back() == '%') {
+        if (!parse_number(s.substr(0, s.size() - 1), out)) return false;
+        *out *= 3.6;
+        return true;
+    }
     static const struct { const char* unit; double to_deg; } units[] = {
         {"deg", 1.0}, {"grad", 0.9}, {"rad", 180.0 / kPi}, {"turn", 360.0}};
     for (const auto& u : units) {
@@ -125,26 +146,11 @@ bool looks_like_color(std::string_view s, const LinearColor& current) {
     return parse_color_token(s, current, &c);
 }
 
-// A stop position: `%`, `px` (kept as px), a bare number (fraction), or a
-// calc() of either — `calc(var(--pct) * 1%)` after substitution is how a
-// conic progress ring states its angle. A calc mentioning `%` resolves as a
-// percentage (against 100, so the pixels ARE the percent), otherwise as px.
-bool parse_stop_position(std::string_view s, GradientStop* stop) {
+// A stop position: `%`, `px` (kept as px), a bare number (fraction), or any
+// other length, which goes into `lengths` until the box is known.
+bool parse_stop_position(std::string_view s, GradientStop* stop, std::vector<std::string>* lengths) {
     s = trim(s);
     double n = 0;
-    if (s.size() > 5 && iequals(s.substr(0, 5), "calc(")) {
-        const bool pct = s.find('%') != std::string_view::npos;
-        LayoutContext ctx;
-        const ResolvedLength r =
-            resolve_length(s, ctx, 16, pct ? std::optional<double>(100.0) : std::nullopt);
-        if (r.kind == LengthKind::Length) {
-            stop->position = pct ? r.pixels * 0.01 : r.pixels;
-            stop->has_position = true;
-            stop->is_px = !pct;
-            return true;
-        }
-        return false;
-    }
     if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
@@ -164,30 +170,39 @@ bool parse_stop_position(std::string_view s, GradientStop* stop) {
         stop->is_px = false;
         return true;
     }
-    return false;
+    CssParseError err;
+    const CssValuePtr v = parse_css_value(s, &err);
+    if (!v || (v->kind() != CssValueKind::Length && v->kind() != CssValueKind::Calc)) return false;
+    if (v->kind() == CssValueKind::Calc) {
+        const auto& calc = static_cast<const CssCalc&>(*v);
+        const CalcType type = calc.expression ? calc_classify(*calc.expression) : CalcType::Unknown;
+        if (type == CalcType::Percentage) {
+            LengthContext fraction;
+            fraction.has_basis = true;
+            fraction.basis_pixels = 1;
+            stop->has_position = calc.evaluate(fraction, &stop->position, nullptr);
+            return stop->has_position;
+        }
+        if (type != CalcType::Length) return false;
+    }
+    stop->has_position = true;
+    stop->is_px = true;
+    stop->length = static_cast<int>(lengths->size());
+    lengths->emplace_back(s);
+    return true;
 }
 
 // A conic stop position is an angle or a percentage, as a fraction of a turn.
 bool parse_conic_position(std::string_view s, GradientStop* stop) {
     s = trim(s);
     double n = 0;
-    // calc() of a percentage — `calc(var(--pct) * 1%)` is the progress-ring
-    // idiom; a calc of angles is not resolved here.
-    if (s.size() > 5 && iequals(s.substr(0, 5), "calc(") && s.find('%') != std::string_view::npos) {
-        LayoutContext ctx;
-        const ResolvedLength r = resolve_length(s, ctx, 16, 100.0);
-        if (r.kind != LengthKind::Length) return false;
-        stop->position = r.pixels * 0.01;
-        stop->has_position = true;
-        return true;
-    }
     if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
         return true;
     }
     double deg = 0;
-    if (parse_angle_deg(s, &deg)) {
+    if (parse_angle_deg(s, &deg, true)) {
         stop->position = deg / 360.0;
         stop->has_position = true;
         return true;
@@ -201,8 +216,12 @@ bool parse_conic_position(std::string_view s, GradientStop* stop) {
 }
 
 // `<color> [<pos> [<pos>]]?` or a bare `<pos>` hint (§3.4.3, L4 §3.4.2).
-void append_stops(std::string_view arg, const LinearColor& current, bool conic,
-                  std::vector<GradientStop>* stops) {
+void append_stops(std::string_view arg, const LinearColor& current, Gradient* g) {
+    std::vector<GradientStop>* stops = &g->stops;
+    const auto parse_position = [&](std::string_view s, GradientStop* stop) {
+        return g->kind == Gradient::Kind::Conic ? parse_conic_position(s, stop)
+                                                : parse_stop_position(s, stop, &g->lengths);
+    };
     const std::vector<std::string_view> parts = split_top_level(arg, ' ');
     if (parts.empty()) return;
     LinearColor color;
@@ -214,8 +233,7 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
     // token thanks to split_top_level, but `rgb(0 0 0 / 50%)` still parses.
     if (color_idx < 0) {
         GradientStop hint;
-        const bool ok = conic ? parse_conic_position(parts[0], &hint) : parse_stop_position(parts[0], &hint);
-        if (ok && parts.size() == 1 && !stops->empty()) {
+        if (parts.size() == 1 && !stops->empty() && parse_position(parts[0], &hint)) {
             hint.is_hint = true;
             stops->push_back(hint);
         }
@@ -225,8 +243,7 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
     for (size_t i = 0; i < parts.size(); ++i) {
         if (static_cast<int>(i) == color_idx) continue;
         GradientStop p;
-        const bool ok = conic ? parse_conic_position(parts[i], &p) : parse_stop_position(parts[i], &p);
-        if (ok) positions.push_back(p);
+        if (parse_position(parts[i], &p)) positions.push_back(p);
     }
     if (positions.empty()) {
         GradientStop s;
@@ -241,11 +258,15 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
 }
 
 // Which stops are hints is decided when parsing; here the positions are
-// made concrete: px against the line length, missing ones spread evenly,
+// made concrete: lengths against the line length, missing ones spread evenly,
 // and each no earlier than the one before (§3.4.3).
-void normalize_stops(std::vector<GradientStop>* stops, double line_length) {
+void normalize_stops(std::vector<GradientStop>* stops, const std::vector<std::string>& lengths,
+                     double line_length, const LayoutContext& ctx, double font_size) {
     if (stops->empty()) return;
     for (GradientStop& s : *stops) {
+        if (s.length >= 0) {
+            s.position = resolve_length(lengths[static_cast<size_t>(s.length)], ctx, font_size, line_length).pixels;
+        }
         if (s.has_position && s.is_px) {
             s.position = line_length > 0 ? s.position / line_length : 0;
             s.is_px = false;
@@ -529,7 +550,8 @@ void parse_conic_prefix(std::string_view arg, Gradient* g) {
 // neighbouring corners.
 double linear_angle_for(const Gradient& g, double w, double h) {
     if (!g.corner) return g.angle_deg;
-    const double a = std::atan2(w, h) * 180.0 / kPi;   // "to top right"
+    // Along the other diagonal's normal, (h, w): not towards the corner itself.
+    const double a = std::atan2(h, w) * 180.0 / kPi;   // "to top right"
     switch (g.corner) {
         case 2 | 4: return a;              // top right
         case 2 | 8: return 180 - a;        // bottom right
@@ -642,7 +664,7 @@ PreparedGradient prepare(const Gradient& g, double w, double h, const LayoutCont
         p.cy = resolve_center(g.pos_y_raw, h, false, ctx, font_size);
         length = 1;
     }
-    normalize_stops(&p.stops, length);
+    normalize_stops(&p.stops, g.lengths, length, ctx, font_size);
     for (const GradientStop& s : p.stops) p.colors.push_back(to_srgb(s.color));
 
     // A conic gradient always closes on itself, so its first and last stops
@@ -730,7 +752,17 @@ Srgb sample_stops(const PreparedGradient& p, double t) {
     }
     if (t <= first) return colors[0];
     if (t >= last) return colors[count - 1];
-    for (const PreparedGradient::Segment& seg : p.segments) {
+    // The segments are in order and each starts where the last one ended.
+    // Walking to `t` is quickest over the few an ordinary gradient has.
+    constexpr size_t kWalkedSegments = 16;
+    auto from = p.segments.begin();
+    if (p.segments.size() > kWalkedSegments) {
+        from = std::partition_point(from, p.segments.end(), [&](const PreparedGradient::Segment& seg) {
+            return !seg.terminal && seg.p1 < t;
+        });
+    }
+    for (auto at = from; at != p.segments.end(); ++at) {
+        const PreparedGradient::Segment& seg = *at;
         if (seg.terminal) return colors[seg.first];
         if (t < seg.p0 || t > seg.p1) continue;
         const ColorSpan& span = p.color_spans[static_cast<size_t>(seg.first)];
@@ -813,7 +845,7 @@ bool parse_gradient(std::string_view raw, const LinearColor& current_color, Grad
         }
     }
     for (size_t i = first_stop; i < args.size(); ++i) {
-        append_stops(args[i], current_color, g.kind == Gradient::Kind::Conic, &g.stops);
+        append_stops(args[i], current_color, &g);
     }
     size_t colored = 0;
     for (const GradientStop& s : g.stops) if (!s.is_hint) ++colored;
@@ -960,8 +992,9 @@ bool proportional(std::string_view raw) {
 bool aspect_invariant(const Gradient& g) {
     switch (g.kind) {
         case Gradient::Kind::Linear: {
-            // A corner keyword IS an aspect-dependent angle -- that is the
-            // whole point of the magic corners (Images L3 3.1.1).
+            // The magic corners (Images L3 3.1.1) do give every box the same
+            // colours at the same fractions, but through an angle that depends
+            // on the box, so not to the byte.
             if (g.corner != 0) return false;
             const double a = std::fmod(std::fmod(g.angle_deg, 90.0) + 90.0, 90.0);
             return a < 1e-9;
@@ -974,30 +1007,116 @@ bool aspect_invariant(const Gradient& g) {
     return false;
 }
 
+struct TileSize {
+    double width, height;
+};
+
+// CSS Backgrounds L3 §3.9. An image has a size of its own, so `auto` is that
+// size, `cover` and `contain` scale it to the area keeping its aspect ratio,
+// and one explicit axis sets the other from the same ratio. A gradient has
+// none, so all three mean the area.
+TileSize tile_size(const BackgroundLayer& l, double width, double height, const LayoutContext& ctx,
+                   double font_size) {
+    const DecodedImage* image = l.is_gradient ? nullptr : l.image;
+    const bool cover = iequals(l.size_x, "cover");
+    const bool contain = iequals(l.size_x, "contain");
+    const bool auto_x = iequals(l.size_x, "auto") || cover || contain;
+    const bool auto_y = iequals(l.size_y, "auto");
+    const auto explicit_x = [&] { return std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size)); };
+    const auto explicit_y = [&] { return std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size)); };
+    if (!image) return {auto_x ? width : explicit_x(), auto_y ? height : explicit_y()};
+    const double iw = std::max(1, image->width);
+    const double ih = std::max(1, image->height);
+    if (cover || contain) {
+        const double sx = width / iw, sy = height / ih;
+        const double scale = cover ? std::max(sx, sy) : std::min(sx, sy);
+        return {iw * scale, ih * scale};
+    }
+    if (auto_x && auto_y) return {iw, ih};
+    if (auto_x) {
+        const double h = explicit_y();
+        return {h * (iw / ih), h};
+    }
+    const double w = explicit_x();
+    return {w, auto_y ? w * (ih / iw) : explicit_y()};
+}
+
+// Whether two stops lie closer together than two texels of `texel_w` x
+// `texel_h` pixels, which would smear the step between them. Zero for an axis
+// that keeps a texel per pixel, where nothing smears.
+bool has_sharp_step(const Gradient& g, double w, double h, double texel_w, double texel_h,
+                    const LayoutContext& ctx, double font_size) {
+    double length, texel;   // of the gradient line, and a texel's share of it
+    if (g.kind == Gradient::Kind::Linear) {
+        const double angle = linear_angle_for(g, w, h) * kPi / 180.0;
+        const double dx = std::fabs(std::sin(angle)), dy = std::fabs(std::cos(angle));
+        length = std::max(1e-6, w * dx + h * dy);
+        texel = (texel_w * dx + texel_h * dy) / length;
+    } else {
+        const RadialGeometry r = radial_geometry(g, w, h, ctx, font_size);
+        length = r.rx;
+        texel = std::max(texel_w / r.rx, texel_h / r.ry);
+    }
+    // Positions as normalize_stops makes them; a run of stops without one is
+    // spread evenly, so only its two ends need placing.
+    double previous = 0;
+    size_t from = 0;
+    for (size_t i = 0; i < g.stops.size(); ++i) {
+        const GradientStop& s = g.stops[i];
+        const bool end = i + 1 == g.stops.size();
+        if (!s.has_position && i > 0 && !end) continue;
+        double at = s.has_position ? s.position : i > 0 ? 1 : 0;
+        if (s.length >= 0) at = resolve_length(g.lengths[static_cast<size_t>(s.length)], ctx, font_size, length).pixels;
+        if (s.has_position && s.is_px) at /= length;
+        if (i > 0) {
+            at = std::max(at, previous);
+            if (at - previous < 2 * texel * static_cast<double>(i - from)) return true;
+        }
+        previous = at;
+        from = i;
+    }
+    return false;
+}
+
 }   // namespace
 
-int background_texture_detail(const std::vector<BackgroundLayer>& layers) {
+int image_texture_side(double width, double height) {
+    constexpr double kSide = 4096, kTexels = 4096.0 * 2304.0;
+    if (std::min(width, kSide) * std::min(height, kSide) <= kTexels) return static_cast<int>(kSide);
+    return static_cast<int>(std::sqrt(kTexels));
+}
+
+int background_texture_side(const std::vector<BackgroundLayer>& layers, double width, double height,
+                            int smooth_side, const LayoutContext& ctx, double font_size) {
+    constexpr int kSharpSide = 1024;
+    if (std::max(width, height) <= smooth_side) return smooth_side;   // a texel per pixel either way
+    int side = smooth_side;
     for (const BackgroundLayer& l : layers) {
-        // An image carries whatever detail it carries.
-        if (!l.is_gradient || l.image || !l.url.empty()) return 0;
-        // A tiled layer repeats its picture across the box, so the texture
-        // needs the resolution of the whole strip, not of one tile.
-        if (l.repeat_x || l.repeat_y) {
-            if (!iequals(trim(l.size_x), "auto") || !iequals(trim(l.size_y), "auto")) return 0;
+        const double area_w = l.area_w > 0 ? l.area_w : width, area_h = l.area_h > 0 ? l.area_h : height;
+        if (l.is_gradient) {
+            // A conic gradient closes on itself and a repeating one starts
+            // over: steps both. A tiled layer repeats its picture across the
+            // box, so its texels are those of the whole strip, not one tile.
+            const bool tiled = (l.repeat_x || l.repeat_y) &&
+                               (!iequals(trim(l.size_x), "auto") || !iequals(trim(l.size_y), "auto"));
+            if (tiled || l.gradient.repeating || l.gradient.kind == Gradient::Kind::Conic)
+                side = std::max(side, kSharpSide);
+            if (side < kSharpSide) {
+                const TileSize tile = tile_size(l, area_w, area_h, ctx, font_size);
+                const auto texel = [&](double extent) { return extent > smooth_side ? extent / smooth_side : 0; };
+                if (has_sharp_step(l.gradient, tile.width, tile.height, texel(width), texel(height), ctx, font_size))
+                    side = kSharpSide;
+            }
+            continue;
         }
-        const Gradient& g = l.gradient;
-        if (g.repeating) return 0;
-        // A conic gradient always closes on itself, and any two stops sharing a
-        // position are a hard band boundary. Both are discontinuities, and a
-        // discontinuity is exactly the thing a coarse texture turns to mush.
-        if (g.kind == Gradient::Kind::Conic) return 0;
-        for (size_t i = 1; i < g.stops.size(); ++i) {
-            if (!g.stops[i].has_position || !g.stops[i - 1].has_position) continue;
-            if (g.stops[i].is_px != g.stops[i - 1].is_px) continue;
-            if (std::fabs(g.stops[i].position - g.stops[i - 1].position) < 1e-6) return 0;
-        }
+        side = std::max(side, kSharpSide);
+        if (!l.image) continue;
+        // As many texels as the image has pixels for the box, and no more.
+        const TileSize tile = tile_size(l, area_w, area_h, ctx, font_size);
+        const double density = std::max(l.image->width / tile.width, l.image->height / tile.height);
+        side = std::max(side, static_cast<int>(std::min(1.0, density) * std::ceil(std::max(width, height))));
     }
-    return layers.empty() ? 0 : kSmoothGradientTexels;
+    return std::min(side, image_texture_side(width, height));
 }
 
 bool background_size_independent(const std::vector<BackgroundLayer>& layers) {
@@ -1299,42 +1418,9 @@ std::shared_ptr<const BackgroundPlan> prepare_background(
         // A fixed layer measures against the viewport rather than the box.
         const double width = l.area_w > 0 ? l.area_w : outer_width;
         const double height = l.area_h > 0 ? l.area_h : outer_height;
-        t.tw = width;
-        t.th = height;
-        const bool cover = iequals(l.size_x, "cover");
-        const bool contain = iequals(l.size_x, "contain");
-        const bool auto_x = iequals(l.size_x, "auto") || cover || contain;
-        const bool auto_y = iequals(l.size_y, "auto");
-        if (t.image) {
-            // CSS Backgrounds L3 s3.9, the half a gradient never reaches: an
-            // image has a size of its own, so `auto` is that size, `cover` and
-            // `contain` scale it to the area keeping its aspect ratio, and one
-            // explicit axis sets the other from the same ratio.
-            const double iw = std::max(1, t.image->width);
-            const double ih = std::max(1, t.image->height);
-            if (cover || contain) {
-                const double sx_scale = width / iw, sy_scale = height / ih;
-                const double scale = cover ? std::max(sx_scale, sy_scale)
-                                           : std::min(sx_scale, sy_scale);
-                t.tw = iw * scale;
-                t.th = ih * scale;
-            } else if (auto_x && auto_y) {
-                t.tw = iw;
-                t.th = ih;
-            } else if (auto_x) {
-                t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-                t.tw = t.th * (iw / ih);
-            } else if (auto_y) {
-                t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-                t.th = t.tw * (ih / iw);
-            } else {
-                t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-                t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-            }
-        } else {
-        if (!auto_x) t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-        if (!auto_y) t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-        }
+        const TileSize size = tile_size(l, width, height, ctx, font_size);
+        t.tw = size.width;
+        t.th = size.height;
         t.ox = resolve_position(l.pos_x, width, t.tw, true, ctx, font_size) + l.shift_x;
         t.oy = resolve_position(l.pos_y, height, t.th, false, ctx, font_size) + l.shift_y;
         t.repeat_x = l.repeat_x;
@@ -1565,6 +1651,13 @@ void rasterize_background(const BackgroundPlan& prepared, std::vector<uint8_t>* 
         return static_cast<uint8_t>(scaled + 0.5f);
     };
 
+    // Whether a position, moved by `shift`, lies in [lo, hi]. They ascend.
+    const auto reaches = [](const std::vector<double>& positions, double shift, double lo, double hi) {
+        const auto at = std::partition_point(positions.begin(), positions.end(),
+                                             [&](double pos) { return pos + shift < lo; });
+        return at != positions.end() && *at + shift <= hi;
+    };
+
     // True when the texel's t-range reaches a stop, so the value across it is
     // not one straight ramp.
     const auto steps_here = [&](size_t i, double t, double half_width) {
@@ -1574,20 +1667,14 @@ void rasterize_background(const BackgroundPlan& prepared, std::vector<uint8_t>* 
             if (2 * half_width >= e.span) return true;
             const double base = e.positions.front();
             const double w = base + wrap_positive(t - base, e.span);
-            for (const double pos : e.positions) {
-                for (int k = -1; k <= 1; ++k) {
-                    const double q = pos + k * e.span;
-                    if (q >= w - half_width && q <= w + half_width) return true;
-                }
+            for (int k = -1; k <= 1; ++k) {
+                if (reaches(e.positions, k * e.span, w - half_width, w + half_width)) return true;
             }
             return false;
         }
         // Outside the first and last stop the colour is flat, but the knee at
         // each end is itself a corner in the ramp.
-        for (const double pos : e.positions) {
-            if (pos >= lo && pos <= hi) return true;
-        }
-        return false;
+        return reaches(e.positions, 0, lo, hi);
     };
 
     // True when tile i is not one straight ramp across texel (px, py): the

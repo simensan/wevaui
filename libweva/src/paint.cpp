@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -313,7 +314,9 @@ bool PaintReplayInputs::operator==(const PaintReplayInputs& o) const {
         scissor.has_value() != o.scissor.has_value() ||
         !same_owner(absolute_cb, absolute_cb_element, o.absolute_cb, o.absolute_cb_element) ||
         !same_owner(fixed_cb, fixed_cb_element, o.fixed_cb, o.fixed_cb_element) ||
-        blend != o.blend) return false;
+        text_clip_element != o.text_clip_element || text_clip_area.x != o.text_clip_area.x ||
+        text_clip_area.y != o.text_clip_area.y || text_clip_area.width != o.text_clip_area.width ||
+        text_clip_area.height != o.text_clip_area.height || blend != o.blend) return false;
     if (scissor && (scissor->x != o.scissor->x || scissor->y != o.scissor->y ||
                     scissor->width != o.scissor->width || scissor->height != o.scissor->height)) return false;
     const ClipNode* a = clip.get();
@@ -410,13 +413,14 @@ float linear_to_srgb_f(float v) {
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - 0.055f;
 }
 
+LinearColor filter_color(const LinearColor& c, const ColorFilter& f) {
+    float r = linear_to_srgb_f(c.r), g = linear_to_srgb_f(c.g), b = linear_to_srgb_f(c.b), a = c.a;
+    f.apply_srgb(&r, &g, &b, &a);
+    return LinearColor(srgb_to_linear_f(r), srgb_to_linear_f(g), srgb_to_linear_f(b), a);
+}
+
 void filter_vertices(std::vector<Vertex>* vertices, const ColorFilter& f) {
-    for (Vertex& v : *vertices) {
-        float r = linear_to_srgb_f(v.color.r), g = linear_to_srgb_f(v.color.g),
-              b = linear_to_srgb_f(v.color.b), a = v.color.a;
-        f.apply_srgb(&r, &g, &b, &a);
-        v.color = LinearColor(srgb_to_linear_f(r), srgb_to_linear_f(g), srgb_to_linear_f(b), a);
-    }
+    for (Vertex& v : *vertices) v.color = filter_color(v.color, f);
 }
 
 // Straight-alpha sRGB8 texels, in place (generated backgrounds).
@@ -703,8 +707,9 @@ void draw_mesh(Mesh&& mesh, RenderInterface* backend, TextureHandle tex, double 
         if (clip) ++g_paint_profile.submit_clipped;
     }
     // A colour filter rewrites the vertex colours: the whole story for solid
-    // geometry and coverage text; textured draws had their texels filtered
-    // where they were generated (see filter_rgba), and keep white vertices.
+    // geometry and coverage text. A textured draw has its texels filtered
+    // where they are generated (see filter_rgba) and passes no filter here:
+    // vertices multiply texels, so filtering both would apply it twice.
     if (filter) filter_vertices(&mesh.vertices, *filter);
     if (clip) {
         // Into screen space first, then geometric clipping, innermost clip
@@ -1156,9 +1161,12 @@ float srgb_to_linear_f(float v) {
 
 bool clips_background_to_text(const ComputedStyle* style) {
     // The prefixed name is not a registered property, so it is found among
-    // the custom ones by name; only the standard one can be read by id.
+    // the custom ones by name; only the standard one can be read by id. Those
+    // are inherited, and this one must not be.
     static const int standard = CssPropertyRegistry::instance().id_of("background-clip");
-    return (style && style->get(standard) == "text") || get(style, WEVA_PROP("-webkit-background-clip")) == "text";
+    constexpr std::string_view prefixed = "-webkit-background-clip";
+    return style && (style->get(standard) == "text" ||
+                     (style->contains_own(prefixed) && style->get(prefixed) == "text"));
 }
 
 // `filter: blur(<length>)` — the one filter painted; the rest pass through.
@@ -1315,12 +1323,7 @@ bool paint_blurred_box_shadow(const Shadow& sh, const Rect& border_box, const Bo
 
     // A filter rewrites the shadow's colour; it is flat, so filtering it here
     // is the same as filtering every texel and costs one call.
-    LinearColor col = sh.color;
-    if (filter) {
-        float a = col.a;
-        filter->apply_srgb(&col.r, &col.g, &col.b, &a);
-        col.a = a;
-    }
+    const LinearColor col = filter ? filter_color(sh.color, *filter) : sh.color;
     if (col.a <= 0) return true;   // nothing to draw, but handled
 
     const double sigma = sh.blur * 0.5;
@@ -1418,7 +1421,7 @@ bool paint_blurred_box_shadow(const Shadow& sh, const Rect& border_box, const Bo
         v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                        static_cast<float>((v.position.y - area.y) / area.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, nullptr);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -1566,6 +1569,18 @@ void append_image_versions(std::string& key, const std::vector<BackgroundLayer>&
     }
 }
 
+// Texels that went through a colour filter are not those of the same picture
+// without it.
+void append_filter_input(std::string& key, const ColorFilter* filter) {
+    append_texture_input(key, filter != nullptr);
+    if (!filter) return;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) append_texture_input(key, filter->m[r][c]);
+        append_texture_input(key, filter->add[r]);
+    }
+    append_texture_input(key, filter->alpha);
+}
+
 // <img> uses the same rasterizer as layered backgrounds, but its inputs come
 // from src/object-fit/object-position. Own the key; never retain image pointers.
 std::string replaced_image_key(const BackgroundLayer& layer, const Rect& area,
@@ -1588,14 +1603,7 @@ std::string replaced_image_key(const BackgroundLayer& layer, const Rect& area,
     append_texture_input(key, ctx.viewport_width_px);
     append_texture_input(key, ctx.viewport_height_px);
     append_texture_input(key, ctx.dpi_pixels_per_inch);
-    append_texture_input(key, filter != nullptr);
-    if (filter) {
-        for (int r=0; r<3; ++r) {
-            for (int c=0; c<3; ++c) append_texture_input(key, filter->m[r][c]);
-            append_texture_input(key, filter->add[r]);
-        }
-        append_texture_input(key, filter->alpha);
-    }
+    append_filter_input(key, filter);
     return key;
 }
 
@@ -1670,15 +1678,7 @@ std::string background_key(const ComputedStyle* style, const LinearColor& color,
             num(l.shift_y);
         }
     }
-    // A colour filter rewrites the texels, so two boxes alike but for their
-    // filter are not the same texture.
-    if (filter) {
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) num(filter->m[r][c]);
-            num(filter->add[r]);
-        }
-        num(filter->alpha);
-    }
+    if (filter) append_filter_input(k, filter);
     return k;
 }
 
@@ -1698,6 +1698,10 @@ struct PaintState {
     // extent per-draw blending can express it (exact where the subtree's
     // draws do not overlap each other).
     BlendMode blend = BlendMode::Normal;
+    // The nearest block with `background-clip: text`, and its border box: the
+    // text below shows that background.
+    BoxId text_clip = kNoBox;
+    Rect text_clip_area;
 };
 
 bool ci_equal(std::string_view a, std::string_view b);
@@ -1876,10 +1880,12 @@ void push_clip(PaintState* state, std::vector<ClipPoint> polygon, BoxId overflow
 
 bool ci_equal(std::string_view a, std::string_view b);   // defined with the form controls below
 
-double clip_len(std::string_view raw, const LayoutContext& ctx, double font_size, double basis) {
+// Clears `valid` for anything but a length or percentage.
+double clip_len(std::string_view raw, const LayoutContext& ctx, double font_size, double basis, bool* valid) {
     const ResolvedLength r = resolve_length(raw, ctx, font_size, basis);
     if (r.kind == LengthKind::Length) return r.pixels;
     if (r.kind == LengthKind::Percent) return basis * r.percent * 0.01;
+    *valid = false;
     return 0;
 }
 
@@ -1911,11 +1917,11 @@ std::vector<std::string_view> split_ws(std::string_view s) {
 
 // A <position> component: keyword or length-percentage, against `basis`.
 double position_component(std::string_view raw, const LayoutContext& ctx, double font_size,
-                          double basis) {
+                          double basis, bool* valid) {
     if (ci_equal(raw, "left") || ci_equal(raw, "top")) return 0;
     if (ci_equal(raw, "center")) return basis * 0.5;
     if (ci_equal(raw, "right") || ci_equal(raw, "bottom")) return basis;
-    return clip_len(raw, ctx, font_size, basis);
+    return clip_len(raw, ctx, font_size, basis, valid);
 }
 
 void ellipse_points(double cx, double cy, double rx, double ry, std::vector<ClipPoint>* out) {
@@ -1926,6 +1932,9 @@ void ellipse_points(double cx, double cy, double rx, double ry, std::vector<Clip
     }
 }
 
+// False when there is no clip, which is also what an invalid value means. True
+// with fewer than three points is a shape without an area -- `circle(0)`, the
+// start of a reveal -- and clips everything.
 bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
                      const Rect& box, std::vector<ClipPoint>* out) {
     const std::string_view raw = trim_view(get(style, WEVA_PROP("clip-path")));
@@ -1937,6 +1946,7 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
     for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const std::string_view inner = trim_view(raw.substr(open + 1, close - open - 1));
     out->clear();
+    bool valid = true;
 
     if (name == "polygon") {
         size_t i = 0;
@@ -1951,10 +1961,10 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
             first = false;
             const std::vector<std::string_view> parts = split_ws(seg);
             if (parts.size() < 2) return false;
-            out->push_back({box.x + clip_len(parts[0], ctx, font_size, box.width),
-                            box.y + clip_len(parts[1], ctx, font_size, box.height)});
+            out->push_back({box.x + clip_len(parts[0], ctx, font_size, box.width, &valid),
+                            box.y + clip_len(parts[1], ctx, font_size, box.height, &valid)});
         }
-        return out->size() >= 3;
+        return valid && !out->empty();
     }
 
     // circle( [<radius>]? [at <position>]? ), ellipse( [rx ry]? [at ...]? )
@@ -1971,15 +1981,23 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         double cx = box.width * 0.5, cy = box.height * 0.5;
         if (!pos.empty()) {
             const std::vector<std::string_view> p = split_ws(pos);
-            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width);
-            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height);
+            if (!p.empty()) cx = position_component(p[0], ctx, font_size, box.width, &valid);
+            if (p.size() > 1) cy = position_component(p[1], ctx, font_size, box.height, &valid);
         }
+        // Distances to the box's sides from a centre that may lie outside it.
+        const double left = std::fabs(cx), right = std::fabs(box.width - cx);
+        const double top = std::fabs(cy), bottom = std::fabs(box.height - cy);
+        // A negative radius is invalid; a calc() that comes out negative is 0.
+        const auto radius = [&](std::string_view r, double basis) {
+            const double v = clip_len(r, ctx, font_size, basis, &valid);
+            if (v < 0 && r.find('(') == std::string_view::npos) valid = false;
+            return std::max(0.0, v);
+        };
         const auto side_radius = [&](std::string_view r, double along_basis, bool horizontal) {
-            const double d0 = horizontal ? cx : cy;
-            const double d1 = (horizontal ? box.width : box.height) - d0;
+            const double d0 = horizontal ? left : top, d1 = horizontal ? right : bottom;
             if (r.empty() || ci_equal(r, "closest-side")) return std::min(d0, d1);
             if (ci_equal(r, "farthest-side")) return std::max(d0, d1);
-            return clip_len(r, ctx, font_size, along_basis);
+            return radius(r, along_basis);
         };
         double rx = 0, ry = 0;
         const std::vector<std::string_view> rs = split_ws(shape);
@@ -1987,19 +2005,18 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
             const double basis = std::sqrt(box.width * box.width + box.height * box.height) / std::sqrt(2.0);
             const std::string_view r = rs.empty() ? std::string_view() : rs[0];
             if (r.empty() || ci_equal(r, "closest-side")) {
-                rx = ry = std::min({cx, cy, box.width - cx, box.height - cy});
+                rx = ry = std::min({left, top, right, bottom});
             } else if (ci_equal(r, "farthest-side")) {
-                rx = ry = std::max({cx, cy, box.width - cx, box.height - cy});
+                rx = ry = std::max({left, top, right, bottom});
             } else {
-                rx = ry = clip_len(r, ctx, font_size, basis);
+                rx = ry = radius(r, basis);
             }
         } else {
             rx = side_radius(rs.empty() ? std::string_view() : rs[0], box.width, true);
             ry = side_radius(rs.size() > 1 ? rs[1] : std::string_view(), box.height, false);
         }
-        if (rx <= 0 || ry <= 0) return false;
-        ellipse_points(box.x + cx, box.y + cy, rx, ry, out);
-        return true;
+        if (rx > 0 && ry > 0) ellipse_points(box.x + cx, box.y + cy, rx, ry, out);
+        return valid;
     }
 
     // inset( <top> [<right> [<bottom> [<left>]]] [round <radius>] )
@@ -2012,24 +2029,24 @@ bool parse_clip_path(const ComputedStyle* style, const LayoutContext& ctx, doubl
         }
         const std::vector<std::string_view> o = split_ws(offsets);
         if (o.empty()) return false;
-        const double t = clip_len(o[0], ctx, font_size, box.height);
-        const double rt = clip_len(o.size() > 1 ? o[1] : o[0], ctx, font_size, box.width);
-        const double bt = clip_len(o.size() > 2 ? o[2] : o[0], ctx, font_size, box.height);
-        const double lt = clip_len(o.size() > 3 ? o[3] : (o.size() > 1 ? o[1] : o[0]), ctx, font_size, box.width);
+        const double t = clip_len(o[0], ctx, font_size, box.height, &valid);
+        const double rt = clip_len(o.size() > 1 ? o[1] : o[0], ctx, font_size, box.width, &valid);
+        const double bt = clip_len(o.size() > 2 ? o[2] : o[0], ctx, font_size, box.height, &valid);
+        const double lt = clip_len(o.size() > 3 ? o[3] : (o.size() > 1 ? o[1] : o[0]), ctx, font_size, box.width, &valid);
         const Rect inset(box.x + lt, box.y + t, box.width - lt - rt, box.height - t - bt);
-        if (inset.width <= 0 || inset.height <= 0) return false;
+        if (inset.width <= 0 || inset.height <= 0) return valid;
         BorderRadii radii;
         if (!round.empty()) {
             const std::vector<std::string_view> rr = split_ws(round);
             const auto cr = [&](size_t i) {
                 const std::string_view v = rr[std::min(i, rr.size() - 1)];
-                return CornerRadius(clip_len(v, ctx, font_size, inset.width),
-                                    clip_len(v, ctx, font_size, inset.height));
+                return CornerRadius(clip_len(v, ctx, font_size, inset.width, &valid),
+                                    clip_len(v, ctx, font_size, inset.height, &valid));
             };
             radii = BorderRadii(cr(0), cr(1), cr(2), cr(3));
         }
         *out = rounded_rect_outline(inset, radii);
-        return out->size() >= 3;
+        return valid;
     }
     return false;
 }
@@ -2265,6 +2282,41 @@ int decoration_flags_of(const ComputedStyle* style) {
     return flags;
 }
 
+// Calls `emit(offset, extent)` for each dash of a line `length` long, a dash
+// and a gap of the same size in turn, leaving out those outside `visible_from`
+// .. `visible_to`. The page chooses the length and the dash freely, so a line
+// that would still take more dashes than any screen shows is drawn solid.
+template <typename Emit>
+void for_each_dash(double length, double dash, double visible_from, double visible_to, Emit&& emit) {
+    constexpr double kMaxDashes = 8192;
+    const double from = std::max(0.0, visible_from), to = std::min(length, visible_to);
+    if (!(to > from)) return;
+    const double period = dash * 2;
+    const double first = std::floor(from / period), last = std::ceil(to / period);
+    if (!(last - first <= kMaxDashes)) {
+        emit(from, to - from);
+        return;
+    }
+    const int count = static_cast<int>(last - first);
+    for (int i = 0; i < count; ++i) {
+        const double at = (first + i) * period;
+        if (at < length) emit(at, std::min(dash, length - at));
+    }
+}
+
+// The part of an axis the scissor leaves visible, from `origin`; all of it
+// when there is no scissor, or a transform between the two.
+struct VisibleSpan {
+    double from = -std::numeric_limits<double>::infinity(), to = std::numeric_limits<double>::infinity();
+};
+VisibleSpan visible_span(const Recti* scissor, bool horizontal, double origin) {
+    VisibleSpan span;
+    if (!scissor) return span;
+    span.from = (horizontal ? scissor->x : scissor->y) - origin;
+    span.to = span.from + (horizontal ? scissor->width : scissor->height);
+    return span;
+}
+
 // Solid, and everything else drawn as solid for now: a dashed or wavy rule is
 // a pattern of rects, and getting the line there at all is the difference
 // between a link that looks like one and a link that does not.
@@ -2272,7 +2324,7 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
                             double font_size, const ComputedStyle* style,
                             const LayoutContext& ctx, const LinearColor& text_color,
                             const PaintContext& paint, double opacity,
-                            const Transform2D* xf, const ClipNode* clip,
+                            const Transform2D* xf, const Recti* scissor, const ClipNode* clip,
                             const ColorFilter* filter) {
     if (flags == kNoDecoration || width <= 0) return;
     // CSS Text Decoration L4 3.2: `auto` is the font's own, and this is the
@@ -2300,11 +2352,9 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
     // places -- and `wavy` is drawn as dashed by both, since a sine needs a
     // curve primitive neither renderer has.
     const std::string_view deco_style = get(style, WEVA_PROP("text-decoration-style"));
+    Mesh mesh;
     const auto segment = [&](double sx, double sy, double sw) {
-        if (sw <= 0) return;
-        Mesh m;
-        tessellate_rect(Rect(sx, sy, sw, thickness), color, &m, false);
-        draw_mesh(std::move(m), paint.backend, {}, opacity, xf, clip, filter);
+        if (sw > 0) tessellate_rect(Rect(sx, sy, sw, thickness), color, &mesh, false);
     };
     const auto line = [&](double y) {
         if (deco_style == "double") {
@@ -2319,10 +2369,9 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
             // overrunning it.
             const double dot = deco_style == "dotted" ? std::max(1.0, thickness)
                                                       : std::max(2.0, thickness * 3.0);
-            const double period = dot * 2.0;
-            for (double cursor = x; cursor < x + width; cursor += period) {
-                segment(cursor, y, std::min(dot, x + width - cursor));
-            }
+            const VisibleSpan span = visible_span(xf ? nullptr : scissor, true, x);
+            for_each_dash(width, dot, span.from, span.to,
+                          [&](double at, double extent) { segment(x + at, y, extent); });
             return;
         }
         segment(x, y, width);
@@ -2332,6 +2381,7 @@ void paint_text_decorations(int flags, double x, double baseline, double width, 
     if (flags & kUnderline) line(baseline + ascent / 8.0 + extra);
     if (flags & kOverline) line(baseline - ascent);
     if (flags & kLineThrough) line(baseline - ascent * 0.4);
+    draw_mesh(std::move(mesh), paint.backend, {}, opacity, xf, clip, filter);
 }
 
 const FontMetrics* control_metrics(const LayoutContext& ctx, const ComputedStyle* style) {
@@ -2440,6 +2490,54 @@ void fill_rounded(const Rect& r, double radius, const LinearColor& color, Render
     const CornerRadius cr(rr);
     tessellate_rounded_rect(r, BorderRadii(cr, cr, cr, cr), color, &mesh);
     draw_mesh(std::move(mesh), backend, {}, opacity, xf, clip, filter);
+}
+
+// Draws a run's glyphs. A filter works on the vertex colour of coverage
+// glyphs, but a colour glyph's colours are texels in the atlas every run
+// shares, so under a filter it is drawn from a filtered copy.
+void draw_glyphs(Mesh&& text, const std::vector<uint32_t>& color_quads, const PaintContext& paint,
+                 TextureHandle atlas_texture, const PaintState& state, const Transform2D* xf,
+                 const ClipNode* clip) {
+    const ColorFilter* filter = state.filter.get();
+    if (filter) {
+        const int aw = paint.atlas->width(), ah = paint.atlas->height();
+        for (size_t i = color_quads.size(); i-- > 0;) {
+            const Vertex* corner = &text.vertices[size_t{color_quads[i]} * 4];
+            const int x = static_cast<int>(std::lround(corner[0].tex_coord.x * aw));
+            const int y = static_cast<int>(std::lround(corner[0].tex_coord.y * ah));
+            const int w = static_cast<int>(std::lround(corner[2].tex_coord.x * aw)) - x;
+            const int h = static_cast<int>(std::lround(corner[2].tex_coord.y * ah)) - y;
+            std::string key("glyph|");
+            for (const int v : {x, y, w, h}) append_texture_input(key, v);
+            append_texture_input(key, paint.atlas->slot_version());
+            append_filter_input(key, filter);
+            TextureHandle tex;
+            if (paint.texture_cache) tex = paint.texture_cache->get(key);
+            if (!tex) {
+                const uint8_t* atlas = paint.atlas->pixels().data();
+                std::vector<uint8_t> rgba;
+                for (int row = y; row < y + h; ++row) {
+                    const uint8_t* start = atlas + (static_cast<size_t>(row) * aw + x) * 4;
+                    rgba.insert(rgba.end(), start, start + static_cast<size_t>(w) * 4);
+                }
+                filter_rgba(&rgba, *filter);
+                tex = paint.backend->generate_texture(rgba, {w, h});
+                if (paint.texture_cache) paint.texture_cache->put(key, tex);
+                else if (paint.owned_textures) paint.owned_textures->push_back(tex);
+            }
+            Mesh glyph;
+            glyph.vertices.assign(corner, corner + 4);
+            glyph.indices = {0, 1, 2, 0, 2, 3};
+            for (int k = 0; k < 4; ++k) {
+                glyph.vertices[k].tex_coord = {k == 1 || k == 2 ? 1.f : 0.f, k >= 2 ? 1.f : 0.f};
+            }
+            const auto quad = text.indices.begin() + static_cast<std::ptrdiff_t>(color_quads[i]) * 6;
+            text.indices.erase(quad, quad + 6);
+            draw_mesh(std::move(glyph), paint.backend, tex, state.opacity, xf, clip);
+        }
+    }
+    if (text.indices.empty()) return;
+    draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, clip, filter);
 }
 
 void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double y, double fs,
@@ -2576,14 +2674,15 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
             }
         }
         Mesh text;
-        build_text_geometry(t.text, text_left, baseline, fs, color, paint, &text, spacing, &face, xf);
+        std::vector<uint32_t> color_quads;
+        build_text_geometry(t.text, text_left, baseline, fs, color, paint, &text, spacing, &face, xf, &color_quads);
         const int deco = decoration_flags_of(b.style);
         double run_w = 0;
         if (deco) {
             for (const Vertex& v : text.vertices)
                 run_w = std::max<double>(run_w, v.position.x - text_left);
         }
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, text_clip, state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, text_clip);
         if (!t.placeholder && paint.caret.element == &e &&
             paint.caret.composition_to > paint.caret.composition_from) {
             const double from = advance_to(paint.caret.composition_from);
@@ -2595,7 +2694,7 @@ void paint_form_control(const Box& b, const LayoutContext& ctx, double x, double
         }
         if (deco) {
             paint_text_decorations(deco, text_left, baseline, run_w, ascent, fs, b.style, ctx, color, paint,
-                                   state.opacity, xf, text_clip, state.filter.get());
+                                   state.opacity, xf, &clip, text_clip, state.filter.get());
         }
 
         // The caret, at the character the cursor sits before. Its x is the
@@ -2811,10 +2910,9 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
     // fewer. WEVA_SMOOTH_TEXELS overrides the cap, for calibrating it.
     static const int smooth_cap = [] {
         const char* e = std::getenv("WEVA_SMOOTH_TEXELS");
-        return e ? std::atoi(e) : kSmoothGradientTexels;
+        return e ? std::max(1, std::atoi(e)) : kSmoothGradientTexels;
     }();
-    const int detail = background_texture_detail(layers) ? smooth_cap : 0;
-    const double cap = detail > 0 ? static_cast<double>(detail) : 1024.0;
+    const double cap = background_texture_side(layers, area.width, area.height, smooth_cap, ctx, font_size);
     const int tex_w = static_cast<int>(std::min(cap, std::ceil(area.width)));
     const int tex_h = static_cast<int>(std::min(cap, std::ceil(area.height)));
     // Rasterizing is a texel per pixel of the box, so an unchanged background
@@ -2867,7 +2965,7 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
         v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                        static_cast<float>((v.position.y - area.y) / area.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, filter);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -2942,8 +3040,9 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
         return false;
     }
 
-    const int tex_w = static_cast<int>(std::min(1024.0, std::ceil(border_box.width)));
-    const int tex_h = static_cast<int>(std::min(1024.0, std::ceil(border_box.height)));
+    const double cap = image_texture_side(border_box.width, border_box.height);
+    const int tex_w = static_cast<int>(std::min(cap, std::ceil(border_box.width)));
+    const int tex_h = static_cast<int>(std::min(cap, std::ceil(border_box.height)));
 
     // Cached, like a rasterized background and for the same reason, which
     // measurement made unarguable: twelve 9-sliced panels on a page with an
@@ -2955,12 +3054,14 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
     if (paint.texture_cache) {
         key = border_image_key(b.style, border_box.width, border_box.height, bi);
         append_texture_input(key, source->resource_version);
+        append_filter_input(key, filter);
         tex = paint.texture_cache->get(key);
     }
     if (!tex) {
         std::vector<uint8_t> rgba;
         rasterize_border_image(bi, border_box.width, border_box.height, tex_w, tex_h, &rgba);
         if (rgba.empty()) return false;
+        if (filter) filter_rgba(&rgba, *filter);
         tex = paint.backend->generate_texture(rgba, {tex_w, tex_h});
         if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
         else if (paint.owned_textures) paint.owned_textures->push_back(tex);
@@ -2974,7 +3075,7 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
         v.tex_coord = {static_cast<float>((v.position.x - border_box.x) / border_box.width),
                        static_cast<float>((v.position.y - border_box.y) / border_box.height)};
     }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, filter);
+    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
     return true;
 }
 
@@ -3057,6 +3158,40 @@ std::vector<BackgroundLayer> layers_of(const Box& b, const PaintContext& paint) 
     return layers;
 }
 
+// Gives glyphs the background of `owner`, whose border box is `area`, under
+// their own colour. Each vertex takes the colour where it lies, so a gradient
+// runs through the text as it would through the box. Of the image layers only
+// the first gradient is used.
+void color_text_from_background(const BoxTree& tree, BoxId owner, const Rect& area, const LinearColor& text_color,
+                                const LayoutContext& ctx, const PaintContext& paint, Mesh* text) {
+    struct Rgba { float r, g, b, a; };
+    const auto over = [](const Rgba& top, const Rgba& under) {
+        const float rest = under.a * (1 - top.a), a = top.a + rest;
+        if (a <= 0) return Rgba{0, 0, 0, 0};
+        return Rgba{(top.r * top.a + under.r * rest) / a, (top.g * top.a + under.g * rest) / a,
+                    (top.b * top.a + under.b * rest) / a, a};
+    };
+    const auto srgb = [](const LinearColor& c) {
+        return Rgba{linear_to_srgb_f(c.r), linear_to_srgb_f(c.g), linear_to_srgb_f(c.b), c.a};
+    };
+    const Box& b = tree[owner];
+    const Rgba own = srgb(text_color), base = srgb(resolve_color(b.style, "background-color"));
+    const std::vector<BackgroundLayer> layers = layers_of(b, paint);
+    const auto gradient = std::find_if(layers.begin(), layers.end(), [](const auto& l) { return l.is_gradient; });
+    const double font_size = font_size_px(b.style, b.parent == kNoBox ? nullptr : tree[b.parent].style, ctx);
+    for (Vertex& v : text->vertices) {
+        Rgba c = base;
+        if (gradient != layers.end()) {
+            float at[4];
+            sample_gradient(gradient->gradient, v.position.x - area.x, v.position.y - area.y,
+                            std::max(1.0, area.width), std::max(1.0, area.height), ctx, font_size, at);
+            c = over({at[0], at[1], at[2], at[3]}, c);
+        }
+        c = over(own, c);
+        v.color = LinearColor(srgb_to_linear_f(c.r), srgb_to_linear_f(c.g), srgb_to_linear_f(c.b), c.a);
+    }
+}
+
 // A blurred text-shadow, done by blurring the run rather than stacking copies
 // of it.
 //
@@ -3068,14 +3203,12 @@ std::vector<BackgroundLayer> layers_of(const Box& b, const PaintContext& paint) 
 // So the run is composited into its own buffer from the glyph atlas, blurred
 // with the same blur_rgba() that `filter: blur()` uses, and drawn as ONE
 // textured quad. Better and cheaper: one draw instead of twenty-five.
-//
-// Returns false when the run has no ink to blur, and the caller falls back.
-bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_y,
+void paint_blurred_text_shadow(std::string_view text, double x, double baseline_y,
                                double font_size, double letter_spacing, const FaceHandle& face,
                                const TextShadow& sh, const PaintContext& paint, double opacity,
                                const Transform2D* xf, const ClipNode* clip,
                                const ColorFilter* filter) {
-    if (!paint.font || !paint.atlas || !paint.backend || text.empty()) return false;
+    if (!paint.font || !paint.atlas || !paint.backend || text.empty()) return;
 
     // The blurred image depends on the run and the shadow, not on where the
     // run sits, so a glow that has not changed is blurred once. Neon-style
@@ -3087,24 +3220,12 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
                       font_size, letter_spacing, static_cast<unsigned long long>(face.id), sh.blur,
                       sh.color.r, sh.color.g, sh.color.b, sh.color.a, sh.x, sh.y);
         key = buf;
-        if (filter) {
-            for (int r = 0; r < 3; ++r) {
-                for (int c = 0; c < 3; ++c) {
-                    std::snprintf(buf, sizeof(buf), "%.4f;", filter->m[r][c]);
-                    key += buf;
-                }
-                std::snprintf(buf, sizeof(buf), "%.4f;", filter->add[r]);
-                key += buf;
-            }
-            std::snprintf(buf, sizeof(buf), "%.4f|", filter->alpha);
-            key += buf;
-        }
+        append_filter_input(key, filter);
         key.append(text);
     }
 
     std::vector<ShapedGlyph> glyphs;
     paint.font->shape(face, text, font_size, &glyphs);
-    if (glyphs.empty()) return false;
 
     // Where the run's ink actually is, so the buffer is the run's size rather
     // than the page's.
@@ -3125,87 +3246,88 @@ bool paint_blurred_text_shadow(std::string_view text, double x, double baseline_
         }
         pen += g.x_advance + letter_spacing;
     }
-    if (placed.empty()) return false;
+    if (placed.empty()) return;
 
     const double sigma = sh.blur * 0.5;
-    const int pad = std::max(1, static_cast<int>(std::ceil(sigma * 3.0)));
-    const int w = static_cast<int>(std::ceil(hi_x - lo_x)) + 2 * pad;
-    const int h = static_cast<int>(std::ceil(hi_y - lo_y)) + 2 * pad;
-    // A run wider than the atlas is not worth a buffer this size; the caller's
-    // fallback is wrong but bounded, which is better than a huge allocation.
-    if (w <= 0 || h <= 0 || static_cast<long long>(w) * h > 16LL * 1024 * 1024) return false;
+    const double ink_w = hi_x - lo_x, ink_h = hi_y - lo_y;
+    // The most a blur this wide can leave of the ink. Below half a level the
+    // shadow has spread until nothing of it shows.
+    const double peak = std::min(1.0, ink_w * ink_h / (2 * 3.14159265358979323846 * sigma * sigma));
+    if (peak * 255 < 0.5) return;
+    // One texel per pixel, until neighbours would differ by less than a level:
+    // the steepest slope of a Gaussian is 0.6 of its peak per sigma. The page
+    // chooses the blur, so its texture must not grow with it. The longest
+    // side is the atlas's own limit.
+    const double scale = std::min({1.0, std::max(8.0, 0.6 * 255 * peak) / sigma,
+                                   2048 / (std::max(ink_w, ink_h) + 6 * sigma)});
+    const int pad = std::max(1, static_cast<int>(std::ceil(sigma * scale * 3.0)));
+    const int w = static_cast<int>(std::ceil(ink_w * scale)) + 2 * pad;
+    const int h = static_cast<int>(std::ceil(ink_h * scale)) + 2 * pad;
 
-    TextureHandle cached;
-    if (!key.empty()) cached = paint.texture_cache->get(key);
-    if (cached) {
-        const Rect area(x + sh.x + lo_x - pad, baseline_y + sh.y + lo_y - pad, w, h);
+    const auto draw = [&](TextureHandle tex) {
+        const Rect area(x + sh.x + lo_x - pad / scale, baseline_y + sh.y + lo_y - pad / scale, w / scale,
+                        h / scale);
         Mesh mesh;
         tessellate_rect(area, LinearColor::white(), &mesh, false);
         for (Vertex& v : mesh.vertices) {
             v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                            static_cast<float>((v.position.y - area.y) / area.height)};
         }
-        draw_mesh(std::move(mesh), paint.backend, cached, opacity, xf, clip, nullptr);
-        return true;
-    }
+        draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip);
+    };
+    TextureHandle cached;
+    if (!key.empty()) cached = paint.texture_cache->get(key);
+    if (cached) return draw(cached);
 
-    std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4, 0);
+    // Coverage first: on a coarser grid several atlas texels share one here.
+    std::vector<float> coverage(static_cast<size_t>(w) * h, 0.0f);
     const std::vector<uint8_t>& atlas = paint.atlas->pixels();
     const int aw = paint.atlas->width();
-    LinearColor col = sh.color;
-    if (filter) {
-        float a = col.a;
-        filter->apply_srgb(&col.r, &col.g, &col.b, &a);
-        col.a = a;
-    }
-    const auto byte = [](float v) {
-        return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
-    };
-    // Straight alpha, which is what blur_rgba expects; the shadow's colour is
-    // flat and only its coverage varies.
-    const uint8_t cr = byte(col.r), cg = byte(col.g), cb = byte(col.b);
+    const LinearColor col = filter ? filter_color(sh.color, *filter) : sh.color;
+    // Texels are sRGB; the resolved colour is linear.
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(linear_to_srgb_f(v) * 255.0f)); };
     for (const Placed& p : placed) {
+        const long px = std::lround(p.gx - lo_x), py = std::lround(p.gy - lo_y);
         for (int gy = 0; gy < p.slot->height; ++gy) {
-            const int dy = static_cast<int>(std::lround(p.gy - lo_y)) + pad + gy;
+            const int dy = static_cast<int>((py + gy) * scale) + pad;
             if (dy < 0 || dy >= h) continue;
             for (int gx = 0; gx < p.slot->width; ++gx) {
-                const int dx = static_cast<int>(std::lround(p.gx - lo_x)) + pad + gx;
+                const int dx = static_cast<int>((px + gx) * scale) + pad;
                 if (dx < 0 || dx >= w) continue;
                 const size_t src = (static_cast<size_t>(p.slot->y + gy) * aw + p.slot->x + gx) * 4;
                 if (src + 3 >= atlas.size()) continue;
-                const uint8_t cov = atlas[src + 3];
-                if (cov == 0) continue;
-                uint8_t* d = rgba.data() + (static_cast<size_t>(dy) * w + dx) * 4;
+                const float cov = atlas[src + 3];
+                float& d = coverage[static_cast<size_t>(dy) * w + dx];
                 // Overlapping glyphs keep the strongest coverage rather than
                 // summing, or a kerned pair darkens where it overlaps.
-                const uint8_t a = static_cast<uint8_t>(cov * col.a);
-                if (a <= d[3]) continue;
-                d[0] = cr;
-                d[1] = cg;
-                d[2] = cb;
-                d[3] = a;
+                d = scale < 1 ? d + cov * static_cast<float>(scale * scale) : std::max(d, cov);
             }
         }
+    }
+    // Straight alpha, which is what blur_rgba expects; the shadow's colour is
+    // flat and only its coverage varies.
+    const uint8_t cr = byte(col.r), cg = byte(col.g), cb = byte(col.b);
+    std::vector<uint8_t> rgba(coverage.size() * 4, 0);
+    for (size_t i = 0; i < coverage.size(); ++i) {
+        const uint8_t a = static_cast<uint8_t>(std::min(255.0f, coverage[i]) * col.a);
+        if (a == 0) continue;
+        uint8_t* d = rgba.data() + i * 4;
+        d[0] = cr;
+        d[1] = cg;
+        d[2] = cb;
+        d[3] = a;
     }
     // The stamping above reads the atlas, which later text may grow, so only
     // the blur waits for the pass's other rasters.
     // Not shared: the glyphs come from this document's atlas and fonts.
     const TextureHandle tex = make_texture(paint, w, h, "text", blur_cost(w, h, 1), std::string(),
-                                           [rgba = std::move(rgba), w, h, sigma](std::vector<uint8_t>* out) mutable {
+                                           [rgba = std::move(rgba), w, h, sigma = sigma * scale](std::vector<uint8_t>* out) mutable {
         blur_flat_rgba(&rgba, w, h, sigma);
         *out = std::move(rgba);
     });
     if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
     else if (paint.owned_textures) paint.owned_textures->push_back(tex);
-    const Rect area(x + sh.x + lo_x - pad, baseline_y + sh.y + lo_y - pad, w, h);
-    Mesh mesh;
-    tessellate_rect(area, LinearColor::white(), &mesh, false);
-    for (Vertex& v : mesh.vertices) {
-        v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
-                       static_cast<float>((v.position.y - area.y) / area.height)};
-    }
-    draw_mesh(std::move(mesh), paint.backend, tex, opacity, xf, clip, nullptr);
-    return true;
+    draw(tex);
 }
 
 // How wide `text` is when laid out the way `run` was. Used for both ends of a
@@ -3360,14 +3482,16 @@ void paint_table_borders(const std::vector<TableBorderSegment>& segments, double
             fill(width * .5 - stripe, stripe, color);
         } else if (kind == TableBorderStyle::Dotted || kind == TableBorderStyle::Dashed) {
             const double dash = kind == TableBorderStyle::Dotted ? width : 3 * width;
-            for (double at = 0; at < segment.length; at += dash * 2) {
-                const Rect r = rect(at, -width * .5, std::min(dash, segment.length - at), width);
+            const VisibleSpan span = visible_span(xf || !state.scissor ? nullptr : &*state.scissor, segment.horizontal,
+                                                  segment.horizontal ? x + segment.x : y + segment.y);
+            for_each_dash(segment.length, dash, span.from, span.to, [&](double at, double extent) {
+                const Rect r = rect(at, -width * .5, extent, width);
                 if (kind == TableBorderStyle::Dotted) {
                     BorderRadii radius;
                     radius.top_left = radius.top_right = radius.bottom_left = radius.bottom_right = {width * .5, width * .5};
                     tessellate_rounded_rect(r, radius, color, &mesh);
                 } else tessellate_rect(r, color, &mesh, false);
-            }
+            });
         } else if (kind == TableBorderStyle::Inset || kind == TableBorderStyle::Ridge ||
                    kind == TableBorderStyle::Outset || kind == TableBorderStyle::Groove) {
             const bool ridge = kind == TableBorderStyle::Inset || kind == TableBorderStyle::Ridge;
@@ -3383,7 +3507,7 @@ void paint_table_borders(const std::vector<TableBorderSegment>& segments, double
 // accepting those values so an ordinary fill/border does not resolve them again.
 void paint_resolved_decorations(const Box& b, const Rect& border_box, const BorderRadii& radii,
                                 const LinearColor& bg, Mesh* out, bool with_background,
-                                bool skip_border) {
+                                bool skip_border, const Recti* scissor = nullptr) {
     ProfileScope prof(&g_paint_profile.decoration_build);
     if (!b.style || b.width <= 0 || b.height <= 0) return;
     // Background under the border: transparent borders reveal it.
@@ -3410,10 +3534,11 @@ void paint_resolved_decorations(const Box& b, const Rect& border_box, const Bord
     }
 
     // CSS Multi-column §7: the column rule, drawn in the middle of each gap
-    // for the height of each balanced set, taking no space of its own. Its
+    // between two columns that both have content, for the height of the
+    // balanced set they are in, taking no space of its own. Its
     // width and style are the border's kinds; `none` and `hidden` draw
     // nothing, and a width wider than the gap is clipped to it.
-    if (b.is_multicol && b.column_count_used > 1 && !b.column_sets.empty() && b.style) {
+    if (b.is_multicol && b.column_count_used > 0 && !b.column_sets.empty() && b.style) {
         const std::string_view rule_style = get(b.style, WEVA_PROP("column-rule-style"));
         if (!rule_style.empty() && !border_keyword(rule_style, "none") && !border_keyword(rule_style, "hidden")) {
             double width = std::min(b.column_rule_width_used, b.column_gap_used);
@@ -3424,21 +3549,23 @@ void paint_resolved_decorations(const Box& b, const Rect& border_box, const Bord
                 const double content_left = border_box.x + b.border_left + b.padding_left;
                 const double content_width = b.content_width();
                 const double stride = (content_width + b.column_gap_used) / b.column_count_used;
-                for (int k = 1; k < b.column_count_used; ++k) {
-                    // The gap before column k, from the previous column's right edge.
-                    const double gap_start = rtl ? content_width - k * stride + (stride - b.column_width_used) - b.column_gap_used
-                                                 : k * stride - b.column_gap_used;
-                    const double x = content_left + gap_start + (b.column_gap_used - width) * 0.5;
-                    for (const auto& set : b.column_sets) {
-                        const Rect rule(x, border_box.y + set.first, width, set.second);
+                for (const ColumnSet& set : b.column_sets) {
+                    const VisibleSpan span = visible_span(scissor, false, border_box.y + set.top);
+                    for (int k = 1; k < set.columns; ++k) {
+                        // The gap before column k, from the previous column's right edge.
+                        const double gap_start = rtl ? content_width - k * stride + (stride - b.column_width_used) - b.column_gap_used
+                                                     : k * stride - b.column_gap_used;
+                        const double x = content_left + gap_start + (b.column_gap_used - width) * 0.5;
+                        const Rect rule(x, border_box.y + set.top, width, set.height);
                         if (border_keyword(rule_style, "double") && width >= 3) {
                             const double stripe = width / 3;
                             tessellate_rect(Rect(rule.x, rule.y, stripe, rule.height), color, out, false);
                             tessellate_rect(Rect(rule.x + width - stripe, rule.y, stripe, rule.height), color, out, false);
                         } else if (border_keyword(rule_style, "dotted") || border_keyword(rule_style, "dashed")) {
                             const double dash = border_keyword(rule_style, "dotted") ? width : 3 * width;
-                            for (double at = 0; at < rule.height; at += dash * 2)
-                                tessellate_rect(Rect(rule.x, rule.y + at, width, std::min(dash, rule.height - at)), color, out, false);
+                            for_each_dash(rule.height, dash, span.from, span.to, [&](double at, double extent) {
+                                tessellate_rect(Rect(rule.x, rule.y + at, width, extent), color, out, false);
+                            });
                         } else {
                             tessellate_rect(rule, color, out, false);
                         }
@@ -3588,6 +3715,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             inputs.canvas_element = tree.valid(canvas_owner) ? tree[canvas_owner].element : nullptr;
             inputs.absolute_cb_element = tree.valid(state.absolute_cb) ? tree[state.absolute_cb].element : nullptr;
             inputs.fixed_cb_element = tree.valid(state.fixed_cb) ? tree[state.fixed_cb].element : nullptr;
+            inputs.text_clip_element = tree.valid(state.text_clip) ? tree[state.text_clip].element : nullptr;
+            inputs.text_clip_area = state.text_clip_area;
             if (paint.reuse->replay(id, inputs)) return;
         } else if (paint.reuse->replay(id)) return;
     }
@@ -3623,11 +3752,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         if (state.scissor) {
             const Recti& r = *state.scissor;
             if ((cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
-                !subtree_has_overflow_escape(tree, id, ctx)) return;
+                !subtree_has_overflow_escape(tree, id)) return;
         }
         for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
             if (!n->intersects_box(cx0, cy0, cx1, cy1) &&
-                (n->overflow_owner == kNoBox || !subtree_has_overflow_escape(tree, id, ctx))) return;
+                (n->overflow_owner == kNoBox || !subtree_has_overflow_escape(tree, id))) return;
         }
     }
 
@@ -3711,7 +3840,23 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // `clip-path` clips the box's own paint and everything below it.
     if (decorated && b.style && b.width > 0 && b.height > 0) {
         std::vector<ClipPoint> poly;
-        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) push_clip(&state, std::move(poly));
+        if (parse_clip_path(b.style, ctx, fs, border_box, &poly)) {
+            if (poly.size() < 3) return;
+            push_clip(&state, std::move(poly));
+        }
+    }
+
+    // `filter`'s colour functions apply to the box and its subtree, composed
+    // under any filter already in force; drop-shadow()s paint as outer
+    // shadows of the border box.
+    std::vector<Shadow> drop_shadows;
+    if (decorated && b.style && b.width > 0 && b.height > 0) {
+        ColorFilter own;
+        if (parse_color_filter(b.style, ctx, fs, &own, &drop_shadows)) {
+            auto combined = std::make_shared<ColorFilter>(own);
+            if (state.filter) combined->then(*state.filter);
+            state.filter = std::move(combined);
+        }
     }
 
     // `filter: blur()`: the box's own paint — background and shape — is
@@ -3737,8 +3882,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             std::string key, shared_key;
             TextureHandle tex;
             if (paint.texture_cache && b.style) {
-                key = background_key(b.style, bg, border_box.width, border_box.height, radii, fs, blur, nullptr,
-                                     &layers, tex_w, tex_h);
+                key = background_key(b.style, bg, border_box.width, border_box.height, radii, fs, blur,
+                                     state.filter.get(), &layers, tex_w, tex_h);
                 shared_key = shared_background_key("filter", key, layers, ctx);
                 append_image_versions(key, layers);
                 if (!shared_key.empty()) append_image_versions(shared_key, layers);
@@ -3747,6 +3892,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             if (!tex) {
                 if (g_paint_profile.on) ++g_paint_profile.filter_textures;
                 const BorderRadii job_radii = radii;
+                const std::shared_ptr<const ColorFilter> job_filter = state.filter;
                 // A wide blur is drawn on a coarser grid and resampled; see ReducedBlur.
                 const ReducedBlur grid = reduced_blur_grid(tex_w - 2 * pad, tex_h - 2 * pad, blur * scale);
                 const int raster_w = grid.reduced ? grid.width() : tex_w;
@@ -3768,6 +3914,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                     ProfileScope convolution(&g_paint_profile.filter_blur);
                     blur_rgba(raster, raster_w, raster_h, grid.reduced ? grid.sigma() : blur * scale);
                     if (grid.reduced) upsample_blurred(coarse, grid, tex_w, tex_h, pad, rgba);
+                    if (job_filter) filter_rgba(rgba, *job_filter);
                 });
                 if (paint.texture_cache && !key.empty()) paint.texture_cache->put(key, tex);
                 else if (paint.owned_textures) paint.owned_textures->push_back(tex);
@@ -3781,21 +3928,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 v.tex_coord = {static_cast<float>((v.position.x - area.x) / area.width),
                                static_cast<float>((v.position.y - area.y) / area.height)};
             }
-            draw_mesh(std::move(mesh), paint.backend, tex, state.opacity, xf, state.clip.get(), state.filter.get());
+            draw_mesh(std::move(mesh), paint.backend, tex, state.opacity, xf, state.clip.get());
             blurred = true;
-        }
-    }
-
-    // `filter`'s colour functions apply to the box and its subtree, composed
-    // under any filter already in force; drop-shadow()s paint as outer
-    // shadows of the border box.
-    std::vector<Shadow> drop_shadows;
-    if (decorated && b.style && b.width > 0 && b.height > 0) {
-        ColorFilter own;
-        if (parse_color_filter(b.style, ctx, fs, &own, &drop_shadows)) {
-            auto combined = std::make_shared<ColorFilter>(own);
-            if (state.filter) combined->then(*state.filter);
-            state.filter = std::move(combined);
         }
     }
 
@@ -3859,6 +3993,10 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // its border through the mesh; one that clips its background to its text
     // paints it through the glyphs instead (see the text branch).
     const bool clip_text = decorated && b.style && clips_background_to_text(b.style);
+    if (clip_text) {
+        state.text_clip = id;
+        state.text_clip_area = border_box;
+    }
     bool background_done = id == canvas_owner || !decorated || hidden || blurred || clip_text;
     if (!background_done && b.style && b.width > 0 && b.height > 0) {
         std::vector<BackgroundLayer> layers = layers_of(b, paint);
@@ -3930,11 +4068,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             !radii.is_zero() && b.width > 0 && b.height > 0) {
             LinearColor c = bg_color;
             c.a *= static_cast<float>(std::max(0.0, state.opacity));
-            if (state.filter) {
-                float a = c.a;
-                state.filter->apply_srgb(&c.r, &c.g, &c.b, &a);
-                c.a = a;
-            }
+            if (state.filter) c = filter_color(c, *state.filter);
             RoundedRect shape;
             shape.x = border_box.x;
             shape.y = border_box.y;
@@ -3955,8 +4089,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         }
 
         Mesh mesh;
-        paint_resolved_decorations(b, border_box, radii, bg_color, &mesh, !background_done,
-                                   border_image_drawn);
+        paint_resolved_decorations(b, border_box, radii, bg_color, &mesh, !background_done, border_image_drawn,
+                                   xf || !state.scissor ? nullptr : &*state.scissor);
         {
             ProfileScope decoration_draw(&g_paint_profile.decoration_draw);
             draw_mesh(std::move(mesh), paint.backend, {}, state.opacity, xf, state.clip.get(), state.filter.get());
@@ -4060,7 +4194,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
                 continue;
             }
-            // The stack of copies, as the horizontal fallback below draws it.
+            // A 5x5 Gaussian kernel of glyph copies: each copy's alpha is its
+            // share of the remaining coverage, so the centre sums to the
+            // shadow's own alpha rather than saturating.
             const double sigma = sh.blur * 0.5;
             double weights[5][5];
             double total = 0;
@@ -4084,10 +4220,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             }
         }
         Mesh text;
+        std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, 0, rotated_baseline, b.font_size, text_color, paint, &text,
-                            spacing, &run_face);
+                            spacing, &run_face, nullptr, &color_quads);
         turn(&text, 0, 0);
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
     }
 
     // A text run's own y is its top; the baseline is where the glyphs sit, and
@@ -4103,10 +4240,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const LinearColor text_color = resolve_color(b.style, "color");
         const FaceHandle run_face = face_for_run(b, ctx, paint);
         // text-shadow first, under the glyphs: the offset run in the shadow
-        // colour. A blur is a 5x5 Gaussian kernel of glyph copies, sigma =
-        // blur / 2, weights normalised so the stack's coverage approaches
-        // the shadow's alpha at the centre — no blur pass exists in the
-        // canvas, and text is cheap to draw 25 times.
+        // colour, blurred with sigma = blur / 2.
         for (const TextShadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
             if (sh.blur <= 0) {
                 Mesh shadow;
@@ -4115,59 +4249,31 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
                 continue;
             }
-            if (paint_blurred_text_shadow(b.text, x, baseline, b.font_size, spacing, run_face, sh,
-                                          paint, state.opacity, xf, state.clip.get(),
-                                          state.filter.get())) {
-                continue;
-            }
-            // Fallback for a run with no ink to blur, or one too large to
-            // buffer: the old stack of copies, which is a poor blur but never
-            // nothing.
-            const double sigma = sh.blur * 0.5;
-            double weights[5][5];
-            double total = 0;
-            for (int i = -2; i <= 2; ++i) {
-                for (int j = -2; j <= 2; ++j) {
-                    weights[i + 2][j + 2] = std::exp(-(i * i + j * j) / 2.0);
-                    total += weights[i + 2][j + 2];
-                }
-            }
-            for (int i = -2; i <= 2; ++i) {
-                for (int j = -2; j <= 2; ++j) {
-                    LinearColor c = sh.color;
-                    // Source-over of the stack: each copy's alpha is its share
-                    // of the remaining coverage, so the centre sums to the
-                    // shadow's own alpha rather than saturating.
-                    c.a = static_cast<float>(sh.color.a * weights[i + 2][j + 2] / total * 1.6);
-                    if (c.a > 1) c.a = 1;
-                    Mesh shadow;
-                    build_text_geometry(b.text, x + sh.x + i * sigma, baseline + sh.y + j * sigma,
-                                        b.font_size, c, paint, &shadow, spacing, &run_face, xf);
-                    draw_mesh(std::move(shadow), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
-                }
-            }
+            paint_blurred_text_shadow(b.text, x, baseline, b.font_size, spacing, run_face, sh, paint,
+                                      state.opacity, xf, state.clip.get(), state.filter.get());
         }
         Mesh text;
+        std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, x, baseline, b.font_size, text_color, paint, &text, spacing,
-                            &run_face, xf);
-        // `background-clip: text`: the run's element paints its gradient
-        // through the glyphs. Each glyph vertex takes the gradient's colour
-        // at its position over the run — right for a run-wide gradient,
-        // approximate for a multi-line one.
-        if (clips_background_to_text(b.style)) {
-            const std::vector<BackgroundLayer> layers = layers_of(b, paint);
-            const BackgroundLayer* grad = nullptr;
-            for (const BackgroundLayer& l : layers) if (l.is_gradient) { grad = &l; break; }
-            if (grad) {
-                for (Vertex& v : text.vertices) {
-                    float c[4];
-                    sample_gradient(grad->gradient, v.position.x - x, v.position.y - y,
-                                    std::max(1.0, b.width), std::max(1.0, b.height), ctx, b.font_size, c);
-                    v.color = LinearColor(srgb_to_linear_f(c[0]), srgb_to_linear_f(c[1]),
-                                          srgb_to_linear_f(c[2]), c[3]);
-                }
+                            &run_face, xf, &color_quads);
+        // `background-clip: text`: the glyphs show the background of the
+        // element that asks for it, which may be any ancestor. An inline one
+        // is a fragment beside the run on its line, not a box around it.
+        BoxId clip_owner = state.text_clip;
+        Rect clip_area = state.text_clip_area;
+        const bool on_line = line != kNoBox && tree[line].kind == BoxKind::Line;
+        for (const ComputedStyle* s = on_line ? b.style : nullptr; s && s != tree[line].style; s = s->inherit_parent()) {
+            if (!clips_background_to_text(s)) continue;
+            for (const BoxId c : tree.children(line)) {
+                const Box& fragment = tree[c];
+                if (fragment.kind != BoxKind::Inline || fragment.style != s) continue;
+                clip_owner = c;
+                clip_area = Rect(origin_x + fragment.x, origin_y + fragment.y, fragment.width, fragment.height);
             }
+            break;
         }
+        if (clip_owner != kNoBox && text_color.a < 1)
+            color_text_from_background(tree, clip_owner, clip_area, text_color, ctx, paint, &text);
         // The rules over the glyphs, so a line-through reads as struck rather
         // than as a rule the text happens to sit near.
         if (const int deco = decoration_flags_of(b.style)) {
@@ -4177,12 +4283,13 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             for (const Vertex& v : text.vertices) run_w = std::max<double>(run_w, v.position.x - x);
             if (run_w <= 0) run_w = b.width;
             paint_text_decorations(deco, x, baseline, run_w, dascent, b.font_size, b.style, ctx,
-                                   text_color, paint, state.opacity, xf, state.clip.get(),
+                                   text_color, paint, state.opacity, xf,
+                                   state.scissor ? &*state.scissor : nullptr, state.clip.get(),
                                    state.filter.get());
         }
         // The handle from the single up-front upload, never a fresh one: see
         // prepare_glyphs.
-        draw_mesh(std::move(text), paint.backend, atlas_texture, state.opacity, xf, state.clip.get(), state.filter.get());
+        draw_glyphs(std::move(text), color_quads, paint, atlas_texture, state, xf, state.clip.get());
     }
 
     // A preserved tab has no glyph ink, but text decoration spans its advance.
@@ -4195,7 +4302,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             const double ascent = dm ? dm->ascent(b.font_size) : b.font_size * 0.8;
             paint_text_decorations(deco, x, baseline, b.width, ascent, b.font_size,
                 b.style, ctx, resolve_color(b.style, "color"), paint, state.opacity,
-                xf, state.clip.get(), state.filter.get());
+                xf, state.scissor ? &*state.scissor : nullptr, state.clip.get(), state.filter.get());
         }
     }
 
@@ -4232,9 +4339,9 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const double px1 = x + b.width - b.border_right, py1 = y + b.height - b.border_bottom;
         double cx0 = px0, cy0 = py0, cx1 = px1, cy1 = py1;
         if (xf) {
-            // The clip follows the transform as the bounding box of the
-            // transformed padding box: exact for translation and scale, a
-            // superset under rotation.
+            // The scissor follows the transform as the bounding box of the
+            // transformed padding box: exact for translation and scale. A
+            // box turned or skewed off the axes is cut geometrically below.
             const double xs[4] = {px0, px1, px1, px0}, ys[4] = {py0, py0, py1, py1};
             cx0 = cy0 = 1e300;
             cx1 = cy1 = -1e300;
@@ -4255,9 +4362,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         // A rounded scroller clips to its rounded padding box (§11.1.1 with
         // Backgrounds §5.3): the corners are cut geometrically, since the
         // scissor is only the bounding rectangle.
+        const bool slanted = xf && std::fabs(xf->a) + std::fabs(xf->d) > 1e-5 &&
+                             std::fabs(xf->b) + std::fabs(xf->c) > 1e-5;
         const BorderRadii inner =
             inset_radii(clamp_radii_to_rect(radii, b.width, b.height), b.border_top, b.border_right, b.border_bottom, b.border_left);
-        if (!inner.top_left.is_zero() || !inner.top_right.is_zero() ||
+        if (slanted || !inner.top_left.is_zero() || !inner.top_right.is_zero() ||
             !inner.bottom_right.is_zero() || !inner.bottom_left.is_zero()) {
             push_clip(&state, rounded_rect_outline(Rect(px0, py0, px1 - px0, py1 - py0), inner), id, b.element);
         }
@@ -4476,6 +4585,11 @@ bool resolve_transform(const ComputedStyle* style, const LayoutContext& ctx,
     return parse_transform(style, ctx, font_size, width, height, out);
 }
 
+bool resolve_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
+                       const Rect& box, std::vector<ClipPoint>* out) {
+    return parse_clip_path(style, ctx, font_size, box, out);
+}
+
 bool has_transform_property(const ComputedStyle* style) {
     if (!style) return false;
     TransformMemo& memo = transform_memo(style);
@@ -4529,7 +4643,7 @@ void paint_box_decorations(const BoxTree& tree, BoxId id, const LayoutContext& c
 void build_text_geometry(std::string_view text, double x, double baseline_y, double font_size,
                          const LinearColor& color, const PaintContext& paint, Mesh* out,
                          double letter_spacing, const FaceHandle* face_override,
-                         const Transform2D* transform) {
+                         const Transform2D* transform, std::vector<uint32_t>* color_quads) {
     ProfileScope prof(&g_paint_profile.text);
     if (!paint.font || !paint.atlas || text.empty()) return;
     const FaceHandle face = face_override ? *face_override : paint.face;
@@ -4588,6 +4702,7 @@ void build_text_geometry(std::string_view text, double x, double baseline_y, dou
                 // tint a colour font's glyphs).
                 const LinearColor glyph_color =
                     slot->is_color ? LinearColor(1.f, 1.f, 1.f, color.a) : color;
+                if (slot->is_color && color_quads) color_quads->push_back(base / 4);
                 const auto v = [&](double px, double py, float u, float w) {
                     Vertex vt;
                     vt.position = {static_cast<float>(px), static_cast<float>(py)};

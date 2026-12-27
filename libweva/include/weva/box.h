@@ -101,6 +101,13 @@ struct ParentLayoutInput {
     bool operator!=(const ParentLayoutInput& o) const { return !(*this == o); }
 };
 
+// One balanced run of a multi-column box: where it sits, and how many columns
+// its content filled.
+struct ColumnSet {
+    double top = 0, height = 0;
+    int columns = 0;
+};
+
 struct Box {
     BoxKind kind = BoxKind::Block;
 
@@ -175,9 +182,20 @@ struct Box {
     // at: nothing in it moves after layout (a transform, a sticky offset) or
     // is placed past a box that clips it. False until the pass has run.
     bool vis_bounds_hits = false;
-    // Whether the subtree, this box included, holds an absolute or fixed box
-    // placed against a containing block further up.
-    bool vis_open_absolute = false, vis_open_fixed = false;
+    // Filled by the same pass, so that scrolling and culling ask one box
+    // instead of walking everything under it. Unset until that pass has run.
+    bool subtree_known = false;
+    // An absolute or fixed box here or below whose containing block is
+    // outside this subtree: a clip in between does not apply to it.
+    bool absolute_leaves = false, fixed_leaves = false;
+    // One of those has left a clip inside this subtree, so the rectangle
+    // above does not cover it.
+    bool clip_escaped = false;
+    // A sticky box here or below, or one that still carries an offset.
+    bool has_sticky = false;
+    // The furthest right and bottom border edge under this box, as
+    // scrollable_overflow counts them. Minus infinity when there is none.
+    double reach_x = 0, reach_y = 0;
     // Written by the sticky resolver on top of the natural origin. x/y stay at
     // the in-flow position so other passes still reason about static placement.
     double sticky_offset_x = 0, sticky_offset_y = 0;
@@ -200,10 +218,10 @@ struct Box {
     // `column-rule-width` resolved (thin/medium/thick or a length), for
     // paint, which has no layout context of its own.
     double column_rule_width_used = 0;
-    // Where the sets sit, as (top, height) pairs in the box's own
-    // coordinates: a `column-span: all` block separates one set from the
-    // next, and a rule runs the height of each set, not through the spanner.
-    std::vector<std::pair<double, double>> column_sets;
+    // Where the sets sit, in the box's own coordinates: a `column-span: all`
+    // block separates one set from the next, and a rule runs the height of
+    // each set, not through the spanner.
+    std::vector<ColumnSet> column_sets;
     // CSS Writing Modes §7.3: a `writing-mode: vertical-*` box in a
     // horizontal flow. Laid out on rotated styles and transposed back
     // (writing_mode.h); it is an independent formatting context, so its

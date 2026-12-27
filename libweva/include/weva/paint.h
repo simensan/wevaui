@@ -46,6 +46,11 @@ bool resolve_transform(const ComputedStyle* style, const LayoutContext& ctx,
 // `scale` properties is set to something other than none.
 bool has_transform_property(const ComputedStyle* style);
 
+// The polygon `clip-path` leaves of a box whose border box is `box`. False when
+// it does not clip. Fewer than three points is an empty shape: all is cut away.
+bool resolve_clip_path(const ComputedStyle* style, const LayoutContext& ctx, double font_size,
+                       const Rect& box, std::vector<ClipPoint>* out);
+
 // Paints `root` and its subtree. Boxes are walked in tree order, which is
 // document order — stacking contexts and z-index ordering are a later slice, so
 // a positive z-index does not yet lift a box above a later sibling.
@@ -176,6 +181,9 @@ struct PaintReplayInputs {
     const Element* canvas_element = nullptr;
     const Element* absolute_cb_element = nullptr;
     const Element* fixed_cb_element = nullptr;
+    // The nearest box that clips its background to its text, and where it is.
+    const Element* text_clip_element = nullptr;
+    Rect text_clip_area{};
     bool operator==(const PaintReplayInputs& other) const;
 };
 
@@ -247,10 +255,12 @@ void paint_tree(const BoxTree& tree, BoxId root, const LayoutContext& ctx,
 // `letter_spacing` is added after every glyph, as layout added it when it
 // measured the run; without it each word draws narrower than the box that
 // was laid out for it and the gaps between words grow.
+// `color_quads` receives which quads show a colour glyph.
 void build_text_geometry(std::string_view text, double x, double baseline_y, double font_size,
                          const LinearColor& color, const PaintContext& paint, Mesh* out,
                          double letter_spacing = 0, const FaceHandle* face = nullptr,
-                         const Transform2D* transform = nullptr);
+                         const Transform2D* transform = nullptr,
+                         std::vector<uint32_t>* color_quads = nullptr);
 
 // Which character of a field's value sits under a point -- the inverse of
 // putting the cursor at an index, and what a click in a text box needs.
