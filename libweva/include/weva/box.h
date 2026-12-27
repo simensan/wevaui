@@ -171,6 +171,13 @@ struct Box {
     //
     // Filled by a single bottom-up pass after layout (compute_visual_overflow).
     double vis_x0 = 0, vis_y0 = 0, vis_x1 = 0, vis_y1 = 0;
+    // Whether that rectangle also bounds every point this subtree can be hit
+    // at: nothing in it moves after layout (a transform, a sticky offset) or
+    // is placed past a box that clips it. False until the pass has run.
+    bool vis_bounds_hits = false;
+    // Whether the subtree, this box included, holds an absolute or fixed box
+    // placed against a containing block further up.
+    bool vis_open_absolute = false, vis_open_fixed = false;
     // Written by the sticky resolver on top of the natural origin. x/y stay at
     // the in-flow position so other passes still reason about static placement.
     double sticky_offset_x = 0, sticky_offset_y = 0;

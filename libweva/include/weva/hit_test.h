@@ -32,6 +32,9 @@ const Element* element_at_point(const BoxTree& tree, BoxId root, double x, doubl
 struct HitTestOptions {
     bool ignore_pointer_events = false;
     bool include_hidden = false;
+    // Visits every box instead of skipping subtrees the point cannot reach.
+    // The answer is the same; tests hold the two against each other.
+    bool exhaustive = false;
 };
 const Element* element_at_point(const BoxTree& tree, BoxId root, double x, double y,
                                 const LayoutContext* context, HitTestOptions options);

@@ -202,8 +202,11 @@ public:
         return r.version && r.version == input_versions_[id];
     }
     void begin_paint(TextureHandle atlas) override {
-        same_atlas_ = atlas.id == atlas_id_ && !glyph_slots_moved_;
+        // A new glyph is uploaded as a new texture, and the slots already
+        // handed out stay where they are: the same draws, naming the new one.
+        same_atlas_ = (atlas.id == atlas_id_ || (atlas.id && atlas_id_)) && !glyph_slots_moved_;
         glyph_slots_moved_ = false;
+        replaced_atlas_id_ = atlas.id == atlas_id_ ? 0 : atlas_id_;
         atlas_id_ = atlas.id;
     }
     bool tracks_inputs(BoxId id) const override {
@@ -249,11 +252,16 @@ public:
         // Check before moving anything, so a miss has no observable output.
         for (size_t i = r.begin; i < r.end; ++i) {
             const uint64_t tex = previous_draws_[i].texture;
-            if (tex && textures.find(tex) == textures.end()) return false;
+            if (tex && tex != replaced_atlas_id_ && textures.find(tex) == textures.end()) return false;
         }
         const size_t start = draws.size();
         for (size_t i = r.begin; i < r.end; ++i) {
-            if (texture_cache_) texture_cache_->retain(TextureHandle{previous_draws_[i].texture});
+            Draw& kept = previous_draws_[i];
+            if (kept.texture && kept.texture == replaced_atlas_id_) {
+                kept.texture = atlas_id_;
+                kept.version = next_draw_version_++;
+            }
+            if (texture_cache_) texture_cache_->retain(TextureHandle{kept.texture});
             draws.push_back(std::move(previous_draws_[i]));
         }
         relocate_ranges(id, r.begin, start);
@@ -450,7 +458,7 @@ private:
     struct Range { size_t begin = 0, end = 0; uint64_t version = 0; };
     const BoxTree* tree_ = nullptr;
     TextureCache* texture_cache_ = nullptr;
-    uint64_t input_serial_ = 0, atlas_id_ = 0;
+    uint64_t input_serial_ = 0, atlas_id_ = 0, replaced_atlas_id_ = 0;
     uint64_t next_draw_version_ = 1;
     bool same_atlas_ = false;
     const GlyphAtlas* prepared_atlas_ = nullptr;
@@ -855,12 +863,31 @@ struct StyleMap : StyleProvider {
     Invalidation pending = Invalidation::Boxes;
     int visited = 0;
     std::vector<std::pair<const ComputedStyle*, Invalidation>> changes;
-    std::vector<std::pair<const ComputedStyle*, bool>> box_edge_change_proofs;
+    // Beside each change: whether every layout input it carried was a padding
+    // or border edge. Beyond a few entries the slots are found by hash, so a
+    // theme class that restyles thousands of elements stays linear.
+    enum class EdgeProof : uint8_t { None, OnlyEdges, More };
+    std::vector<EdgeProof> change_edges;
+    std::unordered_map<const ComputedStyle*, size_t> change_slots;
+    static constexpr size_t kLinearChanges = 16;
+    size_t change_slot(const ComputedStyle* style) const {
+        if (changes.size() > kLinearChanges) {
+            const auto at = change_slots.find(style);
+            return at == change_slots.end() ? changes.size() : at->second;
+        }
+        size_t i = 0;
+        while (i < changes.size() && changes[i].first != style) ++i;
+        return i;
+    }
+    void clear_changes() {
+        changes.clear();
+        change_edges.clear();
+        change_slots.clear();
+    }
     bool only_box_edges_changed(const ComputedStyle* style) const override {
         if (pending >= Invalidation::Boxes) return false;
-        for (const auto& proof : box_edge_change_proofs)
-            if (proof.first == style) return proof.second;
-        return false;
+        const size_t slot = change_slot(style);
+        return slot < changes.size() && change_edges[slot] == EdgeProof::OnlyEdges;
     }
     // Set while walk() merges an element under a `display: none` ancestor.
     // That element has no box before the change and none after it, so its
@@ -870,21 +897,21 @@ struct StyleMap : StyleProvider {
     void note_change(const ComputedStyle* style, Invalidation kind, bool box_edges_only = false) {
         if (inert_subtree) return;
         pending = worst(pending, kind);
-        if (kind >= Invalidation::Layout) {
-            bool found = false;
-            for (auto& proof : box_edge_change_proofs) if (proof.first == style) {
-                // A later attributed write cannot erase an earlier unknown
-                // layout input in the same pass.
-                proof.second = proof.second && box_edges_only && kind == Invalidation::Layout;
-                found = true;
-                break;
-            }
-            if (!found) box_edge_change_proofs.emplace_back(style, box_edges_only && kind == Invalidation::Layout);
+        const size_t slot = change_slot(style);
+        if (slot == changes.size()) {
+            changes.emplace_back(style, kind);
+            change_edges.push_back(EdgeProof::None);
+            if (changes.size() == kLinearChanges + 1)
+                for (size_t i = 0; i < slot; ++i) change_slots.emplace(changes[i].first, i);
+            if (changes.size() > kLinearChanges) change_slots.emplace(style, slot);
+        } else {
+            changes[slot].second = worst(changes[slot].second, kind);
         }
-        for (auto& change : changes) {
-            if (change.first == style) { change.second = worst(change.second, kind); return; }
-        }
-        changes.emplace_back(style, kind);
+        // A later attributed write cannot erase an earlier unknown layout
+        // input in the same pass.
+        if (kind >= Invalidation::Layout)
+            change_edges[slot] = box_edges_only && kind == Invalidation::Layout &&
+                    change_edges[slot] != EdgeProof::More ? EdgeProof::OnlyEdges : EdgeProof::More;
     }
 
     // Transitions in flight, by element. Cleared with the styles they belong
@@ -1326,8 +1353,7 @@ struct StyleMap : StyleProvider {
     void begin_pass() {
         pending = Invalidation::None;
         visited = 0;
-        changes.clear();
-        box_edge_change_proofs.clear();
+        clear_changes();
     }
 
     // The element set changed, so which boxes exist did too.
@@ -1384,8 +1410,7 @@ struct StyleMap : StyleProvider {
         animated.clear();
         animation_saved.clear();
         animation_shown.clear();
-        changes.clear();
-        box_edge_change_proofs.clear();
+        clear_changes();
         pending = Invalidation::Boxes;
     }
 
@@ -1401,9 +1426,9 @@ struct StyleMap : StyleProvider {
         // Reused only within this non-reentrant merge; no callback observes it.
         auto& changed = changed_property_ids;
         changed.clear();
-        bool unattributed = false;
+        bool unattributed = false, custom_changed = false;
         descendant_inputs_changed = false;
-        if (!live->differs_from(*fresh, &changed, &unattributed)) {
+        if (!live->differs_from(*fresh, &changed, &unattributed, &custom_changed)) {
             // Equal values can have different dependency sources, e.g. a
             // child changing from padding:0 to padding:inherit under zero.
             live->set_inherits_non_inherited(fresh->inherits_non_inherited());
@@ -1421,7 +1446,10 @@ struct StyleMap : StyleProvider {
             return;
         }
         const auto& registry = CssPropertyRegistry::instance();
-        descendant_inputs_changed = unattributed;
+        // Every var() was substituted during the cascade, so what a custom
+        // property did to this element is among the changed values. Its
+        // descendants may read it too and are restyled to find out.
+        descendant_inputs_changed = unattributed || custom_changed;
         bool only_box_edges = !unattributed;
         for (const int id : changed) {
             const auto name = registry.name_of(id);
@@ -2319,6 +2347,10 @@ struct weva_document {
     // box: the box tree is thrown away and rebuilt whenever anything moves, so
     // an offset kept on a box would be lost by every class change.
     std::unordered_map<const Element*, std::pair<double, double>> scroll;
+    // Set by whatever moves an offset, and the offsets of the last paint. The
+    // two together repaint what scrolled and leave the rest of the page alone.
+    bool scroll_dirty = false;
+    std::unordered_map<const Element*, std::pair<double, double>> painted_scroll;
     // CSS Scroll Snap. A wheel scroll moves freely and settles onto a snap
     // position once the wheel has been quiet for a moment (a browser's
     // scroll-end), and the settling is animated; a programmatic scroll snaps
@@ -2500,9 +2532,6 @@ struct weva_document {
     // The elements the last update restyled, with how far each change
     // reached, for weva_document_changed_elements.
     std::vector<weva_element_change> last_changes;
-    // How many `position: sticky` boxes the last sticky pass found; -1 until
-    // the first pass after a layout. A page without any skips the walk.
-    int sticky_count = -1;
     // Whether an attribute was set since the last update. Only the cascade can
     // tell what an attribute did, but nothing can have changed if none was
     // touched -- and then even running the cascade is waste.
@@ -2514,14 +2543,18 @@ struct weva_document {
     // puts the whole document back in play. Past `kTouchedLimit` the list
     // stops growing and the next cascade walks the whole document.
     std::vector<Element*> touched;
-    std::vector<std::pair<const Element*, bool>> local_class_inputs;
+    void touch(Element* e) {
+        if (touched.size() < kTouchedLimit && std::find(touched.begin(), touched.end(), e) == touched.end())
+            touched.push_back(e);
+    }
+    // Per element changed since the last update, whether all of its changes
+    // end at the element itself: an inline style, a class no selector reads
+    // past its own element, text no selector can see. Its descendants are
+    // restyled only if something they inherit moved.
+    std::vector<std::pair<const Element*, bool>> local_inputs;
     bool has_inputs_dirty = true;
-    bool sibling_inputs_dirty = true;
     // Whether a change since the last update can alter what a sibling
     // combinator matches, so a scoped cascade must sweep following siblings.
-    // Narrower than `sibling_inputs_dirty`, which also tells the walk that
-    // more than an inline style moved (`local_inline_style`): a text edit or
-    // a class no `+`/`~` selector reads sets that flag and not this one.
     bool sibling_scope_dirty = true;
     // True while weva_element_set_text replaces a label whose text stays
     // selector-equivalent (empty stays empty, text stays text): the text-node
@@ -2539,7 +2572,7 @@ struct weva_document {
     struct HitCache {
         double x = 0, y = 0;
         uint64_t generation = ~uint64_t{0};
-        const Element* hit = nullptr;
+        std::pair<const Element*, BoxId> hit{nullptr, kNoBox};
     };
     mutable HitCache hit_cache;
     bool selector_state_dirty = true;
@@ -2854,8 +2887,7 @@ void note_box_input(weva_document* doc, Element* e) {
     doc->dom_touched = true;
     if (doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element())
         e = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), e) == doc->touched.end())
-        doc->touched.push_back(e);
+    doc->touch(e);
 }
 
 // Bindings mutate the real DOM. Observe those input changes while refreshing
@@ -2876,8 +2908,7 @@ void note_binding_mutation(weva_document* doc, const DomMutation& mutation) {
             doc->dom_touched = true;
             if (doc->styles.engine.has_sibling_selectors() && parent->parent() && parent->parent()->is_element())
                 parent = static_cast<Element*>(parent->parent());
-            if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), parent) == doc->touched.end())
-                doc->touched.push_back(parent);
+            doc->touch(parent);
             return;
         }
         doc->binding_structure_changed = true;
@@ -2918,8 +2949,7 @@ void note_binding_mutation(weva_document* doc, const DomMutation& mutation) {
     if (!local_style && doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
         doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
         e = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), e) == doc->touched.end())
-        doc->touched.push_back(e);
+    doc->touch(e);
 }
 
 // Finds the run the cursor sits in, in document order, and how far into it.
@@ -3038,7 +3068,7 @@ void bring_box_into_view(weva_document* doc, BoxId target) {
             continue;
         }
         doc->scroll[c.element] = {sx, sy};
-        doc->pending = worst(doc->pending, Invalidation::Paint);
+        doc->scroll_dirty = true;
     }
 }
 
@@ -3358,22 +3388,31 @@ bool input_blocked(const weva_document* doc, const Element* target) {
 extern "C" bool weva_internal_focus_unavailable_now(weva_document* doc, const Element& target);
 extern "C" bool weva_internal_focus_disabled(const Element& e, const weva_document* doc);
 
-static const Element* input_element_at_uncached(const weva_document* doc, double x, double y) {
-    if (active_modal(doc) && (x < 0 || y < 0 || x >= doc->ctx.viewport_width_px || y >= doc->ctx.viewport_height_px)) return nullptr;
-    const Element* hit = element_at_point(doc->tree, doc->root, x, y, &doc->ctx);
-    // The modal backdrop targets its dialog, never a control underneath it.
+// The element the pointer acts on at a point, and the box it met there: a run
+// of text inside the element, or none when a modal's backdrop answered.
+static std::pair<const Element*, BoxId> pointer_target_uncached(const weva_document* doc, double x, double y) {
     const Element* modal = active_modal(doc);
-    if (modal && !is_within(hit, modal)) return form_is_inert(*modal) ? nullptr : modal;
+    if (modal && (x < 0 || y < 0 || x >= doc->ctx.viewport_width_px || y >= doc->ctx.viewport_height_px))
+        return {nullptr, kNoBox};
+    const BoxId box = box_at_point(doc->tree, doc->root, x, y, &doc->ctx);
+    BoxId owner = box;
+    while (owner != kNoBox && !doc->tree[owner].element) owner = doc->tree[owner].parent;
+    const Element* hit = owner == kNoBox ? nullptr : doc->tree[owner].element;
+    // The modal backdrop targets its dialog, never a control underneath it.
+    if (modal && !is_within(hit, modal)) return {form_is_inert(*modal) ? nullptr : modal, kNoBox};
+    return {hit, box};
+}
+static std::pair<const Element*, BoxId> pointer_target(const weva_document* doc, double x, double y) {
+    if (doc->hit_cache_off) return pointer_target_uncached(doc, x, y);
+    const auto& cached = doc->hit_cache;
+    if (cached.generation == doc->hit_generation && cached.x == x && cached.y == y) return cached.hit;
+    const auto hit = pointer_target_uncached(doc, x, y);
+    doc->hit_cache = {x, y, doc->hit_generation, hit};
     return hit;
 }
 
 const Element* input_element_at(const weva_document* doc, double x, double y) {
-    if (doc->hit_cache_off) return input_element_at_uncached(doc, x, y);
-    const auto& cached = doc->hit_cache;
-    if (cached.generation == doc->hit_generation && cached.x == x && cached.y == y) return cached.hit;
-    const Element* hit = input_element_at_uncached(doc, x, y);
-    doc->hit_cache = {x, y, doc->hit_generation, hit};
-    return hit;
+    return pointer_target(doc, x, y).first;
 }
 
 // The <details> a click should toggle: the one whose own <summary> was hit.
@@ -3430,7 +3469,7 @@ void note_value_change(weva_document* doc, Element& e, std::string_view value, b
     // descendant of the select just because it also emits a value event.
     if (e.tag_name() != "select") {
         doc->dom_touched = true;
-        if (doc->touched.size() < kTouchedLimit) doc->touched.push_back(&e);
+        doc->touch(&e);
     }
     weva_event ev{};
     ev.kind = input ? WEVA_EVENT_VALUE_CHANGED : WEVA_EVENT_CHANGE;
@@ -3711,7 +3750,7 @@ BoxId advance_list_autoscroll(weva_document* doc, double seconds) {
     offset = {x,to};
     doc->tree[box].scroll_y = to;
     ++doc->hit_generation;
-    doc->pending = worst(doc->pending,Invalidation::Paint);
+    doc->scroll_dirty = true;
     doc->queue_event(WEVA_EVENT_SCROLL,doc->list_drag,offset.first,to,0);
     // Selection follows real pointer moves over options, as in Chrome. A
     // timed scroll itself neither chooses a row nor commits input/change.
@@ -4282,19 +4321,6 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
     });
     doc->doc->add_observer([doc](const DomMutation& mutation) {
         ++doc->hit_generation;
-        const Node* owner = mutation.target;
-        if (owner && !owner->is_element()) owner = owner->parent();
-        if (owner && owner->is_element()) {
-            const auto* element = static_cast<const Element*>(owner);
-            const bool local_class = mutation.name == "class" &&
-                doc->styles.engine.class_change_is_local(mutation.old_value, mutation.new_value);
-            auto& inputs = doc->local_class_inputs;
-            const auto found = std::find_if(inputs.begin(), inputs.end(),
-                [&](const auto& input) { return input.first == element; });
-            if (found != inputs.end()) found->second = found->second && local_class;
-            else if (inputs.size() < 64) inputs.emplace_back(element, local_class);
-            else doc->selector_state_dirty = true;
-        }
         const bool local_style = mutation.name == "style" && !doc->styles.engine.has_style_attribute_selectors();
         // Text changing inside an element that stays non-empty is invisible to
         // selectors: combinators and :nth-* count elements, and :empty sees
@@ -4309,6 +4335,23 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
              text_keeps_selector_inputs(static_cast<const Element&>(*mutation.target->parent()),
                                         !mutation.old_value.empty(), !mutation.new_value.empty(),
                                         doc->styles.engine.uses_empty()));
+        const Node* owner = mutation.target;
+        if (owner && !owner->is_element()) owner = owner->parent();
+        if (owner && owner->is_element()) {
+            const auto* element = static_cast<const Element*>(owner);
+            const bool local_class = mutation.name == "class" &&
+                doc->styles.engine.class_change_is_local(mutation.old_value, mutation.new_value);
+            const bool local = local_class || local_style || selector_neutral_text;
+            auto& inputs = doc->local_inputs;
+            // Nothing reads the list once a state change reaches further.
+            if (!doc->selector_state_dirty) {
+                const auto found = std::find_if(inputs.begin(), inputs.end(),
+                    [&](const auto& input) { return input.first == element; });
+                if (found != inputs.end()) found->second = found->second && local;
+                else if (inputs.size() < kTouchedLimit) inputs.emplace_back(element, local);
+                else doc->selector_state_dirty = true;
+            }
+        }
         // A class change whose classes no selector uses left of a sibling
         // combinator (nor :has, nor [class]) cannot change a sibling's match;
         // its own subtree is restyled through `touched` as before. A HUD
@@ -4322,10 +4365,7 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
                                       mutation.kind == MutationKind::AttributeRemoved) &&
             mutation.name != "class" && mutation.name != "style" &&
             !doc->styles.engine.attribute_change_observable(mutation.name);
-        if (!local_style) {
-            doc->has_inputs_dirty = true;
-            doc->sibling_inputs_dirty = true;
-        }
+        if (!local_style && !selector_neutral_text && !unobserved_attr) doc->has_inputs_dirty = true;
         if (!local_style && !selector_neutral_text && !local_class_attr && !unobserved_attr) {
             doc->sibling_scope_dirty = true;
             static const bool sibling_log = std::getenv("WEVA_SIBLING_LOG") != nullptr;
@@ -4411,8 +4451,7 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
             (!doc->styles.engine.has_range_selectors() ||
              seen->second.styled_range == form_range_selector_state(*e))) return;
         doc->dom_touched = true;
-        if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), e) == doc->touched.end())
-            doc->touched.push_back(e);
+        doc->touch(e);
     });
 
     // Components (`<template id="card">` + `<card>` + `<slot>`) expand BEFORE
@@ -4451,7 +4490,7 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
     doc->pending = Invalidation::Boxes;
     // Those point at elements of the document just replaced.
     doc->touched.clear();
-    doc->local_class_inputs.clear();
+    doc->local_inputs.clear();
     doc->default_buttons.clear();
     doc->default_inputs_dirty = true;
     doc->dom_touched = false;
@@ -4483,6 +4522,7 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
     doc->typeahead_target = nullptr;
     clear_text_drag(doc);
     doc->scroll.clear();   // keyed on elements of the document just replaced
+    doc->painted_scroll.clear();
     doc->smooth_scrolls.clear();
     doc->set_open_select(nullptr);
     doc->highlighted_option = -1;
@@ -4848,7 +4888,7 @@ static void snap_apply(weva_document* doc, const Element* e, double x, double y)
         ++doc->hit_generation;
     }
     doc->queue_event(WEVA_EVENT_SCROLL, e, x, y, 0);
-    doc->pending = worst(doc->pending, Invalidation::Paint);
+    doc->scroll_dirty = true;
 }
 
 static void snap_advance(weva_document* doc, double dt) {
@@ -4991,8 +5031,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
             while (root->parent()) root = root->parent();
             if (root != doc->doc.get()) return;
             doc->dom_touched = true;
-            if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), element.get()) == doc->touched.end())
-                doc->touched.push_back(element.get());
+            doc->touch(element.get());
         };
         for (const auto& e : doc->default_buttons) if (std::find(next.begin(), next.end(), e) == next.end()) touch(e);
         for (const auto& e : next) if (std::find(doc->default_buttons.begin(), doc->default_buttons.end(), e) == doc->default_buttons.end()) touch(e);
@@ -5045,7 +5084,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         doc->styles.repaint(caret.element);
     }
     if ((!publish_paint || !doc->paint_pending) &&
-        doc->pending == Invalidation::None && !doc->dom_touched && doc->styles.pending_control_inputs.empty() &&
+        doc->pending == Invalidation::None && !doc->scroll_dirty && !doc->dom_touched &&
+        doc->styles.pending_control_inputs.empty() &&
         doc->styles.pending_visual_inputs.empty() &&
         doc->styles.pending_box_inputs.empty() &&
         doc->styles.pending_content_inputs.empty() &&
@@ -5155,6 +5195,9 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                 return false;
             };
             std::vector<Element*> roots;
+            std::unordered_set<const Node*> above_touched;
+            for (const Element* e : doc->touched)
+                for (const Node* n = e->parent(); n && above_touched.insert(n).second;) n = n->parent();
             for (Element* e : doc->touched) {
                 if (std::any_of(roots.begin(), roots.end(), [&](const Element* root) { return covers(root, e); })) continue;
                 roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const Element* root) { return covers(e, root); }), roots.end());
@@ -5184,20 +5227,11 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                     if (c.get() != from && !doc->styles.engine.sibling_subject_in_subtree(
                             static_cast<const Element&>(*c))) continue;
                     // A folded root may also contain explicitly changed nodes.
-                    // Its own local class/style cannot make those inputs clean.
-                    const bool descendant_touched = std::any_of(doc->touched.begin(), doc->touched.end(), [&](const Element* input) {
-                        if (input == c.get()) return false;
-                        for (const Node* at = input->parent(); at; at = at->parent())
-                            if (at == c.get()) return true;
-                        return false;
-                    });
-                    const bool local_inline_style = !descendant_touched && !doc->has_inputs_dirty && !doc->sibling_inputs_dirty &&
-                                                    !doc->selector_state_dirty &&
-                                                    doc->touched.size() == 1;
-                    const bool local_class = !descendant_touched && c.get() == from && !doc->selector_state_dirty &&
-                        std::any_of(doc->local_class_inputs.begin(), doc->local_class_inputs.end(),
-                            [&](const auto& input) { return input.first == c.get() && input.second; });
-                    doc->styles.walk(static_cast<const Element&>(*c), parent_style, local_inline_style || local_class);
+                    // Its own local changes cannot make those inputs clean.
+                    const bool local = c.get() == from && !doc->selector_state_dirty && !above_touched.count(from) &&
+                        std::any_of(doc->local_inputs.begin(), doc->local_inputs.end(),
+                            [&](const auto& input) { return input.first == from && input.second; });
+                    doc->styles.walk(static_cast<const Element&>(*c), parent_style, local);
                     // Without a sibling combinator in the sheets, nothing after the
                     // touched element can have changed.
                     if (!siblings_matter) break;
@@ -5217,9 +5251,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
             }
         }
         doc->touched.clear();
-        doc->local_class_inputs.clear();
+        doc->local_inputs.clear();
         doc->has_inputs_dirty = false;
-        doc->sibling_inputs_dirty = false;
         doc->sibling_scope_dirty = false;
         doc->selector_state_dirty = false;
         return scoped;
@@ -5259,7 +5292,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         doc->styles.advance(0);
         doc->styles.repaint(previous);
         doc->touched.clear();
-        doc->local_class_inputs.clear();
+        doc->local_inputs.clear();
         doc->dom_touched = false;
         caret = caret_for(doc->styles.state);
     }
@@ -5276,7 +5309,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // by the entry point that did it.
     pending = worst(pending, doc->pending);
     doc->pending = Invalidation::None;
-    if (publish_paint && doc->paint_pending) pending = worst(pending, Invalidation::Paint);
+    if (doc->scroll_dirty || (publish_paint && doc->paint_pending)) pending = worst(pending, Invalidation::Paint);
 
     if (pending == Invalidation::None) {
         // Nothing an element can see is different, so the draws already
@@ -5415,31 +5448,19 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // scrolls back up by itself rather than showing the empty space past its
     // end. An element scrolled to zero is forgotten, so the map stays the size
     // of what is actually scrolled rather than of what was ever touched.
-    if (!doc->scroll.empty()) {
-        for (int i = 0; i < doc->tree.size(); ++i) {
-            Box& b = doc->tree[i];
-            if (!b.element || box_of(doc, b.element) != i) continue;
-            const auto it = doc->scroll.find(b.element);
-            if (it == doc->scroll.end()) continue;
+    for (auto it = doc->scroll.begin(); it != doc->scroll.end();) {
+        const BoxId id = box_of(doc, it->first);
+        if (id != kNoBox) {
+            Box& b = doc->tree[id];
+            double mx = 0, my = 0;
             // Visible and clip overflow cannot scroll, even when a host
             // explicitly supplies an offset. Hidden still permits scripts.
-            if (!establishes_scroll_container(b)) {
-                b.scroll_x = b.scroll_y = 0;
-                it->second = {0, 0};
-                continue;
-            }
-            double mx = 0, my = 0;
-            max_scroll(doc->tree, i, &mx, &my);
+            if (establishes_scroll_container(b)) max_scroll(doc->tree, id, &mx, &my);
             b.scroll_x = std::clamp(it->second.first, 0.0, mx);
             b.scroll_y = std::clamp(it->second.second, 0.0, my);
             it->second = {b.scroll_x, b.scroll_y};
         }
-        for (auto it = doc->scroll.begin(); it != doc->scroll.end();) {
-            it = (it->second.first == 0 && it->second.second == 0) ? doc->scroll.erase(it)
-                                                                  : std::next(it);
-        }
-        // Scroll positions are settled: pin the sticky boxes against them.
-        doc->sticky_count = resolve_sticky_offsets(&doc->tree, doc->root, doc->ctx);
+        it = it->second.first == 0 && it->second.second == 0 ? doc->scroll.erase(it) : std::next(it);
     }
 
     if (defer_input_scroll) {
@@ -5451,11 +5472,29 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         pending = worst(pending,doc->pending);
         doc->pending = Invalidation::None;
     }
+    doc->scroll_dirty = false;
 
     std::vector<BoxId> paint_changes;
     // Scroll changes the viewport and every descendant's paint coordinates.
-    // Feed that input through the existing subtree version propagation.
+    // Feed that input through the existing subtree version propagation. What
+    // counts is how far the last paint had scrolled, whoever moved it since.
     if (input_scroll_change != kNoBox) paint_changes.push_back(input_scroll_change);
+    if (doc->scroll != doc->painted_scroll) {
+        const auto note = [&](const Element* e) {
+            const BoxId id = box_of(doc, e);
+            if (id != kNoBox) paint_changes.push_back(id);
+        };
+        for (const auto& at : doc->scroll) {
+            const auto painted = doc->painted_scroll.find(at.first);
+            if (painted == doc->painted_scroll.end() || painted->second != at.second) note(at.first);
+        }
+        for (const auto& painted : doc->painted_scroll)
+            if (!doc->scroll.count(painted.first)) note(painted.first);
+        doc->painted_scroll = doc->scroll;
+    }
+    // Layout and scroll positions are settled: pin the sticky boxes.
+    if (doc->incremental_layout.has_sticky())
+        resolve_sticky_offsets(&doc->tree, doc->root, doc->ctx, &paint_changes);
     for (const auto& change : doc->styles.changes) {
         const auto& boxes = doc->incremental_layout.style_boxes();
         const auto it = boxes.find(change.first);
@@ -5494,17 +5533,16 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         }
     }
     const bool reset_paint = (pending >= Invalidation::Layout && !subtree_layout) ||
-                            pending_at_entry != Invalidation::None ||
-                            (subtree_layout && !doc->scroll.empty());
+                            pending_at_entry != Invalidation::None;
     if (stage_log && reset_paint)
-        std::fprintf(stderr, "  paint reset: layout %d entry %d scroll %zu\n",
+        std::fprintf(stderr, "  paint reset: layout %d entry %d\n",
                      pending >= Invalidation::Layout && !subtree_layout ? 1 : 0,
-                     static_cast<int>(pending_at_entry), subtree_layout ? doc->scroll.size() : 0);
-    if (pending == Invalidation::Paint) {
+                     static_cast<int>(pending_at_entry));
+    if (pending == Invalidation::Paint || subtree_layout) {
         for (BoxId id : paint_changes) {
-            compute_visual_overflow(&doc->tree, id);
-            for (BoxId p = doc->tree[id].parent; p != kNoBox; p = doc->tree[p].parent)
-                update_visual_overflow(&doc->tree, p);
+            // A shadow, outline or filter moved. Every box that changed is in
+            // the list, and an unchanged rectangle ends the climb.
+            for (BoxId p = id; p != kNoBox && update_visual_overflow(&doc->tree, p);) p = doc->tree[p].parent;
         }
     }
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,
@@ -5539,9 +5577,6 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         paint.active_option = list_state->second.active;
     doc->caret_painted = caret;
     doc->textures.begin_pass();
-    // A scroll since the last frame moves every sticky box; a page with none
-    // pays nothing here.
-    if (doc->sticky_count != 0) doc->sticky_count = resolve_sticky_offsets(&doc->tree, doc->root, doc->ctx);
     if (doc->host_render) doc->host_render->unsupported_opacity_group = false;
     paint_tree(doc->tree, doc->root, doc->ctx, paint);
     if (stage_log) std::fprintf(stderr, "  paint reused: %zu subtrees\n", doc->backend.reused_boxes);
@@ -5784,8 +5819,7 @@ static void note_state_change(weva_document* doc, const std::vector<const Elemen
         for (const Element* e : chain) {
             if (in(other, e)) continue;
             if (!observable(e)) continue;
-            if (doc->touched.size() >= kTouchedLimit) return;
-            doc->touched.push_back(const_cast<Element*>(e));
+            doc->touch(const_cast<Element*>(e));
             any = true;
         }
     };
@@ -5800,15 +5834,12 @@ static void note_state_change(weva_document* doc, const std::vector<const Elemen
     const auto& engine = doc->styles.engine;
     if (reach == &engine.hover_reach()) {
         doc->has_inputs_dirty |= engine.has_hover_dependency();
-        doc->sibling_inputs_dirty |= engine.sibling_hover_dependency();
         doc->sibling_scope_dirty |= engine.sibling_hover_dependency();
     } else if (reach == &engine.active_reach()) {
         doc->has_inputs_dirty |= engine.has_active_dependency();
-        doc->sibling_inputs_dirty |= engine.sibling_active_dependency();
         doc->sibling_scope_dirty |= engine.sibling_active_dependency();
     } else {
         doc->has_inputs_dirty = true;
-        doc->sibling_inputs_dirty = true;
         doc->sibling_scope_dirty = true;
     }
     ++doc->styles.state.version_;
@@ -5827,7 +5858,7 @@ namespace {
 // it C linkage and a C++ return type at once.
 extern "C++" {
 static std::string cursor_keyword_at(weva_document* doc, double x, double y) {
-    const Element* e = input_element_at(doc, x, y);
+    const auto [e, box] = pointer_target(doc, x, y);
     if (!e || form_is_inert(*e)) return "default";
     const ComputedStyle* style = doc->styles.style_of(*e);
     std::string raw(style ? style->get("cursor") : std::string_view());
@@ -5850,8 +5881,7 @@ static std::string cursor_keyword_at(weva_document* doc, double x, double y) {
         const Element& a = static_cast<const Element&>(*n);
         if (a.tag_name() == "a" && a.has_attribute("href")) return "pointer";
     }
-    const BoxId b = box_at_point(doc->tree, doc->root, x, y, &doc->ctx);
-    if (b != kNoBox && doc->tree[b].kind == BoxKind::Text) return "text";
+    if (box != kNoBox && doc->tree[box].kind == BoxKind::Text) return "text";
     return "default";
 }
 }  // extern "C++"
@@ -6438,7 +6468,7 @@ void weva_document_set_pointer_modifiers(weva_document_t doc, double x, double y
             const double to = std::max(0.0, doc->scroll_drag.from + moved);
             if (doc->scroll_drag.vertical) at.second = to;
             else at.first = to;
-            doc->pending = worst(doc->pending, Invalidation::Paint);
+            doc->scroll_dirty = true;
             return;
         }
     }
@@ -6471,7 +6501,7 @@ void weva_document_set_pointer_modifiers(weva_document_t doc, double x, double y
                 auto& offset = doc->scroll[b.element];
                 offset = {vertical ? b.scroll_x : to, vertical ? to : b.scroll_y};
             }
-            doc->pending = worst(doc->pending, Invalidation::Paint);
+            doc->scroll_dirty = true;
             return;
         }
     }
@@ -7420,7 +7450,7 @@ static int send_key(weva_document_t doc, int key, uint32_t modifiers, int down) 
             cancel_smooth_scroll(doc, b.element);
             auto& at = doc->scroll[b.element];
             at = {vertical ? b.scroll_x : to, vertical ? to : b.scroll_y};
-            doc->pending = worst(doc->pending, Invalidation::Paint);
+            doc->scroll_dirty = true;
             return 1;
         }
     }
@@ -8505,10 +8535,9 @@ weva_status weva_document_set_focus(weva_document_t doc, weva_element_t element)
         doc->dom_touched = true;
         doc->selector_state_dirty = true;
         doc->has_inputs_dirty = true;
-        doc->sibling_inputs_dirty = true;
         doc->sibling_scope_dirty = true;
         for (const Element* e : {previous, target}) {
-            if (e && doc->touched.size() < kTouchedLimit) doc->touched.push_back(const_cast<Element*>(e));
+            if (e) doc->touch(const_cast<Element*>(e));
             if (e && e->tag_name() == "select" && select_is_listbox(*e)) invalidate_list_row(doc, e);
         }
     }
@@ -8571,7 +8600,7 @@ int weva_document_scroll(weva_document_t doc, double x, double y, double dx, dou
         cancel_smooth_scroll(doc, b.element);
         doc->scroll[b.element] = {nx, ny};
         doc->queue_event(WEVA_EVENT_SCROLL, b.element, nx, ny, 0);
-        doc->pending = worst(doc->pending, Invalidation::Paint);
+        doc->scroll_dirty = true;
         return 1;
     }
     return 0;
@@ -8606,7 +8635,7 @@ weva_status weva_element_set_scroll(weva_document_t doc, weva_element_t element,
     // is to go -- and it may not have laid this element out yet.
     doc->scroll[e] = {sx, sy};
     doc->queue_event(WEVA_EVENT_SCROLL, e, sx, sy, 0);
-    doc->pending = worst(doc->pending, Invalidation::Paint);
+    doc->scroll_dirty = true;
     return WEVA_OK;
 }
 
@@ -8680,6 +8709,7 @@ static void forget_element(weva_document* doc, const Element* e) {
     if (doc->list_follow == e) doc->list_follow = nullptr;
     doc->styles.forget(e);
     doc->scroll.erase(e);
+    doc->painted_scroll.erase(e);
     cancel_smooth_scroll(doc, e);
     // A settling or animating snap names its container, and snap_advance
     // raises a scroll event on it -- which walks a freed element's parents.
@@ -8835,7 +8865,7 @@ static weva_element_t adopt(weva_document* doc, const std::vector<Ref<Node>>& ad
     // from an element that already has one.
     doc->pending = worst(doc->pending, Invalidation::Boxes);
     doc->touched.clear();
-    doc->local_class_inputs.clear();
+    doc->local_inputs.clear();
     doc->dom_touched = false;
     return first;
 }
@@ -9062,7 +9092,7 @@ weva_status weva_document_reload_html(weva_document_t doc, const char* html, siz
     doc->styles.engine.invalidate_cache();
     doc->pending = worst(doc->pending, Invalidation::Boxes);
     doc->touched.clear();
-    doc->local_class_inputs.clear();
+    doc->local_inputs.clear();
     doc->dom_touched = false;
     return WEVA_OK;
 }
@@ -9113,7 +9143,7 @@ weva_status weva_element_remove(weva_document_t doc, weva_element_t element) {
     parent->remove_child(e);
     doc->pending = worst(doc->pending, Invalidation::Boxes);
     doc->touched.clear();
-    doc->local_class_inputs.clear();
+    doc->local_inputs.clear();
     doc->dom_touched = false;
     return WEVA_OK;
 }
@@ -9175,7 +9205,7 @@ weva_status weva_element_set_attribute(weva_document_t doc, weva_element_t eleme
     if (image_source_changed && doc->styles.engine.has_sibling_selectors() &&
         e->parent() && e->parent()->is_element() && doc->styles.engine.sibling_subject_in_subtree(
             static_cast<const Element&>(*e->parent()))) scope = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit) doc->touched.push_back(scope);
+    doc->touch(scope);
     return WEVA_OK;
 }
 
@@ -9218,8 +9248,7 @@ weva_status weva_element_set_text(weva_document_t doc, weva_element_t element,
     if (doc->styles.engine.has_sibling_selectors() && e->parent() && e->parent()->is_element() &&
         doc->styles.engine.sibling_subject_in_subtree(static_cast<const Element&>(*e->parent())))
         scope = static_cast<Element*>(e->parent());
-    if (doc->touched.size() < kTouchedLimit && std::find(doc->touched.begin(), doc->touched.end(), scope) == doc->touched.end())
-        doc->touched.push_back(scope);
+    doc->touch(scope);
     return WEVA_OK;
 }
 
@@ -9707,7 +9736,7 @@ weva_status weva_element_set_style(weva_document_t doc, weva_element_t element,
     // and the selector match cache is keyed on element shape so the change
     // lands on a different entry without being invalidated here.
     doc->dom_touched = true;
-    if (doc->touched.size() < kTouchedLimit) doc->touched.push_back(e);
+    doc->touch(e);
     return WEVA_OK;
 }
 

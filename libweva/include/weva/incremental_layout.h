@@ -26,6 +26,7 @@ public:
     size_t retained_grids() const { return retained_grids_; }
     const std::vector<BoxId>& retained() const { return retained_; }
     const std::vector<BoxId>& paint_candidates() const { return paint_roots_; }
+    bool has_sticky() const { return has_sticky_; }
     const std::unordered_map<const ComputedStyle*, BoxId>& style_boxes() const { return by_style_; }
     BoxId box_of(const Element* element) const {
         const auto it = by_element_.find(element);
@@ -61,6 +62,7 @@ private:
     size_t retained_grids_ = 0;
     const std::vector<BoxId>* preserve_ = nullptr;
     bool global_dependencies_ = false;
+    bool has_sticky_ = false;
     void invalidate_subtree(const BoxTree& tree, BoxId root);
     void refresh_grid(const BoxTree& tree, BoxId id, const LayoutContext& ctx);
     int index_subtree(const BoxTree& tree, BoxId root, const LayoutContext& ctx);

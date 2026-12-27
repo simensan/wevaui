@@ -745,16 +745,30 @@ queries specialize away the unused result. The calculation reads current
 geometry every time; it adds no cache, retained key or pool-reset fields, and
 does not weaken the comparisons required before an incremental splice.
 
-`BoxTree` itself is move-only: its text views can reference its own deque and
-imported-string map. A shallow tree copy would duplicate that storage without
-rebinding the views. This matters when a vector of prepared replacements
+`BoxTree` itself is move-only: its text views reference its own text chunks. A
+shallow tree copy would duplicate that storage without rebinding the views. This matters when a vector of prepared replacements
 grows; its reallocation must move the trees and retain their text owners.
 
 Unchanged positioned ancestors and siblings do not prevent a static subtree
-from being replaced. Positioned descendants still do; floats, sticky boxes
-and named anchors retain a document-wide fallback because their dependencies
-can cross subtree boundaries. `WEVA_LAYOUT_LOG=1` identifies rejected probes
-and accepted roots.
+from being replaced, and neither does a positioned descendant whose containing
+block is inside it. Floats and named anchors retain a document-wide fallback
+because their dependencies can cross subtree boundaries. A sticky box is laid
+out in flow; its offset is resolved after layout and scrolling, and only a box
+whose offset moved is painted again. The changes of one update are bounded by
+the boxes they make it lay out, not by their number. `WEVA_LAYOUT_LOG=1`
+identifies rejected probes and accepted roots.
+
+Retained paint survives everything that leaves box ids alone. A scroll repaints
+the scrolled box, compared with the offsets of the last paint. A new glyph is a
+new atlas texture with the old slots in place, so replayed draws only change
+their texture id and version. A custom property has no effect of its own:
+`var()` is substituted in the cascade, so its effect is the changed values of
+the elements that read it.
+
+`Box::vis_*` bounds what a subtree paints. `vis_bounds_hits` says that it also
+bounds where the subtree can be hit, which transforms, sticky offsets and boxes
+placed past a clip rule out; the pointer search skips such subtrees and the
+tests compare it with the walk that skips nothing.
 
 A clean grid can remain in the retained tree while a probe reflows its
 surrounding flex allocation. Grid roots carry the input version of their last

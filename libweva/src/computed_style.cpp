@@ -324,18 +324,23 @@ void ComputedStyle::clear() {
 }
 
 bool ComputedStyle::differs_from(const ComputedStyle& other, std::vector<int>* changed_ids,
-                                 bool* unattributed) const {
+                                 bool* unattributed, bool* custom) const {
     static const int kFontSize = CssPropertyRegistry::instance().id_of("font-size");
     static const int kLineHeight = CssPropertyRegistry::instance().id_of("line-height");
     bool any = false;
-    // Neither of these names a property, so a caller cannot narrow what the
-    // difference affects. A custom property reaches whatever var() read it,
-    // and those reads were substituted during the cascade -- so a change that
-    // mattered also shows up as a changed value below, and one that did not
-    // still has to be reported, because nothing here can prove it did not.
-    if (parent_ != other.parent_ || custom_ != other.custom_) {
+    // Neither of these names a property. A new parent can affect anything. A
+    // custom property reaches whatever var() read it, and those reads were
+    // substituted during the cascade, so its effect on this element shows up
+    // as changed values below; a caller that asks for `custom` still owes its
+    // descendants a restyle.
+    if (parent_ != other.parent_) {
         any = true;
         if (unattributed) *unattributed = true;
+    }
+    if (custom_ != other.custom_) {
+        any = true;
+        if (custom) *custom = true;
+        else if (unattributed) *unattributed = true;
     }
     // Only owned declarations can differ. Walk their union, preserving the
     // ascending ID order without scanning every registered CSS property.

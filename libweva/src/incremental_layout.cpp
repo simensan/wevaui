@@ -95,6 +95,15 @@ bool fixed_inline_boundary(const BoxTree& tree, const Box& box, const LayoutCont
         !intrinsic_limit(box.style->get(kId_min_width)) && !intrinsic_limit(box.style->get(kId_max_width)) &&
         resolve_length(box.style, kId_width, ctx, box.font_size, std::nullopt).kind == LengthKind::Length;
 }
+// A block in ordinary flow whose used width comes from its container and its
+// own style, never from its content (layout_block's shrink-to-fit cases).
+bool width_from_outside(const Box& b) {
+    const auto intrinsic = [&](int property) {
+        return b.style->get(property).find("-content") != std::string_view::npos;
+    };
+    return b.position != PositionType::Absolute && b.position != PositionType::Fixed &&
+        !intrinsic(kId_width) && !intrinsic(kId_min_width) && !intrinsic(kId_max_width);
+}
 // An absolutely positioned or fixed box whose used width does not depend on
 // its content: an authored length or percentage (of a containing block a
 // replacement does not change), or both horizontal insets set. A shrink-to-fit
@@ -420,8 +429,8 @@ int IncrementalLayout::index_subtree(const BoxTree& tree, BoxId id, const Layout
         auto entry = by_element_.try_emplace(b.element, id);
         if (entry.first->second == kNoBox) entry.first->second = id;
     }
-    if (b.is_float() || b.position == PositionType::Sticky || names_anchor(b.style))
-        global_dependencies_ = true;
+    if (b.is_float() || names_anchor(b.style)) global_dependencies_ = true;
+    if (b.position == PositionType::Sticky) has_sticky_ = true;
     // A relatively positioned box moves only itself, after flow, and an
     // absolute one is placed against its containing block: update() runs that
     // placement inside a replacement, so both are local to any subtree that
@@ -442,8 +451,7 @@ int IncrementalLayout::index_subtree(const BoxTree& tree, BoxId id, const Layout
     }
     bool local = !b.pseudo_host && b.display != DisplayKind::ListItem && !b.is_multicol &&
                  !is_table_display(b.display) && !b.is_float() &&
-                 (b.position != PositionType::Fixed || viewport_fixed) &&
-                 b.position != PositionType::Sticky;
+                 (b.position != PositionType::Fixed || viewport_fixed);
     // The outermost containing block an absolute box in this subtree is placed
     // against, while that block is still above this box.
     BoxId escapes = kNoBox;
@@ -509,7 +517,7 @@ void IncrementalLayout::index(const BoxTree& tree, BoxId root, const LayoutConte
     paint_roots_.clear();
     paint_root_flags_.assign(tree.size(), false);
     preserve_ = nullptr;
-    global_dependencies_ = false;
+    global_dependencies_ = has_sticky_ = false;
     if (tree.valid(root)) {
         const IntrinsicContributionScope memo(tree, &ctx);
         index_subtree(tree, root, ctx);
@@ -649,16 +657,19 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
     };
     // An unchanged positioned ancestor/sibling is safe when this subtree's
     // exports stay equal. Positioned descendants are excluded by local_.
-    // Floats, sticky constraints and named anchors can cross that boundary.
-    if (global_dependencies_) return reject("float/sticky/anchor dependency");
-    // Only changes that reach layout count against the cap. Paint-level
-    // changes are skipped below anyway, and a game HUD moving forty labels by
-    // transform in the same frame as one text edit was refused here, which
-    // relaid and repainted its whole document for the one edit.
+    // Floats and named anchors can cross that boundary. Sticky boxes cannot:
+    // layout leaves them in flow, and their offsets are resolved after it.
+    if (global_dependencies_) return reject("float/anchor dependency");
+    // Only changes that reach layout count. Paint-level changes are skipped
+    // below anyway, and a game HUD moving forty labels by transform in the same
+    // frame as one text edit was refused here, which relaid and repainted its
+    // whole document for the one edit. This number only keeps the pairwise
+    // checks below cheap; `probed` is what bounds the work, so twenty small
+    // labels ticking together are twenty small layouts and not a whole page.
     size_t layout_changes = 0;
     for (const auto& change : changes)
         if (change.second >= Invalidation::Layout) ++layout_changes;
-    if (changes.empty() || layout_changes > 16 || !tree->valid(root))
+    if (changes.empty() || layout_changes > 256 || !tree->valid(root))
         return reject("change count/root");
     ++input_serial_;
     for (const auto& change : changes) {
@@ -722,18 +733,22 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
     const auto intrinsic_boundary = [&](BoxId id) -> BoxId {
         for (BoxId p = (*tree)[id].parent; p != kNoBox; p = (*tree)[p].parent) {
             const Box& b = (*tree)[p];
-            if (!ordinary(b) || !b.style || !local_[p] || b.orthogonal_root || b.vertical_text) return kNoBox;
+            if (!ordinary(b) || b.orthogonal_root || b.vertical_text) return kNoBox;
+            // Every block up to the page itself takes its width from outside:
+            // nobody reads the export.
+            if (p == root) return root;
+            if (!b.style) return kNoBox;
             for (const auto& change : changes)
                 if (change.first == b.style && change.second >= Invalidation::Layout) return kNoBox;
-            if (fixed_inline_boundary(*tree, b, ctx) || b.parent_row_intrinsics_independent)
+            if (local_[p] && (fixed_inline_boundary(*tree, b, ctx) || b.parent_row_intrinsics_independent))
                 return p;
             // An absolutely positioned or fixed box with an authored width:
             // nothing inside it can change that width, and being out of flow
             // it exports nothing to its own parent. A HUD panel pinned to a
             // corner is this, and a timer ticking inside it relaid the page.
-            if ((b.position == PositionType::Absolute || b.position == PositionType::Fixed) &&
-                out_of_flow_width_fixed(b))
-                return p;
+            if (b.position == PositionType::Absolute || b.position == PositionType::Fixed)
+                return local_[p] && out_of_flow_width_fixed(b) ? p : kNoBox;
+            if (!width_from_outside(b)) return kNoBox;
         }
         return kNoBox;
     };
@@ -749,6 +764,7 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
         GridItemExportProbe grid_exports;
     };
     std::vector<Replacement> ready;
+    int64_t probed = 0;
     struct ReturnReadyArenas {
         std::vector<Replacement>& ready;
         std::vector<BoxTree>& pool;
@@ -814,6 +830,8 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
             for (const auto& item : eligible)
                 work_size -= sizes_[item.second];
             if (work_size > sizes_[root] / 2) return reject("large subtree", id);
+            probed += work_size;
+            if (probed > int64_t{2} * sizes_[root]) return reject("too much to probe", id);
             Replacement r;
             if (!scratch_pool_.empty()) {
                 r.tree = std::move(scratch_pool_.back());
@@ -1052,7 +1070,9 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
         }
         // Exports above the proven boundary are unchanged. Do not rescan the
         // rest of the page merely to rediscover that fixed outer contribution.
-        if (r.export_boundary != kNoBox)
+        // When nobody reads them up to the page itself, stale ones only make
+        // the next probe ask the same question again.
+        if (r.export_boundary != kNoBox && r.export_boundary != root)
             for (BoxId p = (*tree)[r.into].parent; p != kNoBox; p = (*tree)[p].parent) {
                 if (std::find(ancestors.begin(), ancestors.end(), p) == ancestors.end()) ancestors.push_back(p);
                 if (p == r.export_boundary) break;

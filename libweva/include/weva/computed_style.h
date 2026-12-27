@@ -210,13 +210,15 @@ public:
     // it changed, and then rebuilds the box tree and lays the document out
     // again on the assumption that it did. This is how a pass finds out: the
     // ids whose value differs are appended to `changed_ids`, and *unattributed
-    // is set when something differs that no id names -- a custom property, or
-    // the inheritance parent -- which a caller must treat as the broadest kind
-    // of change it knows, since it cannot tell what the difference reaches.
+    // is set when something differs that no id names -- the inheritance parent,
+    // or a custom property when `custom` is null -- which a caller must treat as
+    // the broadest kind of change it knows, since it cannot tell what the
+    // difference reaches. *custom is set when a custom property differs: what it
+    // did to this element is among `changed_ids`, but descendants may read it.
     //
     // Returns true when anything at all differs.
     bool differs_from(const ComputedStyle& other, std::vector<int>* changed_ids,
-                      bool* unattributed) const;
+                      bool* unattributed, bool* custom = nullptr) const;
 
 private:
     void ensure_capacity(int id);

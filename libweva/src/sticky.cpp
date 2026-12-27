@@ -52,14 +52,13 @@ struct Scroller {
     double ax, ay;   // absolute origin of its border box, natural coordinates
 };
 
-int walk(BoxTree* tree, BoxId id, double ax, double ay, const Scroller& scroller,
-         const LayoutContext& ctx) {
+void walk(BoxTree* tree, BoxId id, double ax, double ay, const Scroller& scroller,
+          const LayoutContext& ctx, std::vector<BoxId>* moved) {
     Box& b = (*tree)[id];
-    int count = 0;
+    const double before_x = b.sticky_offset_x, before_y = b.sticky_offset_y;
     b.sticky_offset_x = 0;
     b.sticky_offset_y = 0;
     if (b.position == PositionType::Sticky && b.style && b.parent != kNoBox) {
-        ++count;
         const Box& a = (*tree)[scroller.id];
         // The scrollport: the scroll container's padding box, or the
         // viewport when the container is the document itself.
@@ -128,6 +127,7 @@ int walk(BoxTree* tree, BoxId id, double ax, double ay, const Scroller& scroller
         b.sticky_offset_x = dx;
         b.sticky_offset_y = dy;
     }
+    if (moved && (b.sticky_offset_x != before_x || b.sticky_offset_y != before_y)) moved->push_back(id);
     // A descendant of a sticky box moves with it: its scroll container is
     // still the same one, and its natural position is what the offsets
     // above are measured from, so nothing changes for it here.
@@ -135,17 +135,17 @@ int walk(BoxTree* tree, BoxId id, double ax, double ay, const Scroller& scroller
     if (id != scroller.id && establishes_scroll_container(b)) next = Scroller{id, ax, ay};
     for (BoxId c = b.first_child; c != kNoBox; c = (*tree)[c].next_sibling) {
         const Box& cb = (*tree)[c];
-        count += walk(tree, c, ax + cb.x, ay + cb.y, next, ctx);
+        walk(tree, c, ax + cb.x, ay + cb.y, next, ctx, moved);
     }
-    return count;
 }
 
 } // namespace
 
-int resolve_sticky_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
-    if (!tree || !tree->valid(root)) return 0;
+void resolve_sticky_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx,
+                            std::vector<BoxId>* moved) {
+    if (!tree || !tree->valid(root)) return;
     const Box& r = (*tree)[root];
-    return walk(tree, root, r.x, r.y, Scroller{root, r.x, r.y}, ctx);
+    walk(tree, root, r.x, r.y, Scroller{root, r.x, r.y}, ctx, moved);
 }
 
 } // namespace weva

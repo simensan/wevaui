@@ -228,6 +228,7 @@
     X(test_table_nested_stacking_order) \
     X(test_table_opacity_stacking) \
     X(test_positioned_overflow_containing_blocks) \
+    X(test_hit_test_skips_only_what_cannot_be_hit) \
     X(test_table_unequal_border_intersections) \
     X(test_table_collapsed_content_box_width) \
     X(test_table_border_spacing_and_auto_layout) \
@@ -466,6 +467,14 @@
     X(test_abi_tab_navigation) \
     X(test_abi_embedded_focus_and_text) \
     X(test_abi_key_repeat) \
+    X(test_abi_sticky_box_appears_later) \
+    X(test_abi_scrolling_repaints_only_what_scrolled) \
+    X(test_abi_sticky_box_keeps_updates_small) \
+    X(test_abi_custom_property_changes_only_what_reads_it) \
+    X(test_abi_fixed_box_follows_its_label) \
+    X(test_abi_many_labels_change_at_once) \
+    X(test_abi_new_letter_keeps_the_rest) \
+    X(test_abi_several_writes_restyle_only_their_elements) \
     X(test_abi_key_repeat_edits_a_textarea) \
     X(test_abi_key_repeat_keeps_other_changes) \
     X(test_abi_key_repeat_stops_when_focus_moves) \

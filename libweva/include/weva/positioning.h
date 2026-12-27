@@ -206,7 +206,8 @@ private:
 // what keeps a long scrolled list cheap: the work is the number of boxes you
 // can SEE rather than the number that exist.
 void compute_visual_overflow(BoxTree* tree, BoxId root);
-// Re-union one ancestor after a subtree changed, using its children's caches.
-void update_visual_overflow(BoxTree* tree, BoxId root);
+// Re-union one box after its style or children changed, using the children's
+// caches. Returns whether anything a parent reads came out different.
+bool update_visual_overflow(BoxTree* tree, BoxId root);
 
 } // namespace weva

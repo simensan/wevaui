@@ -685,10 +685,10 @@ void compute_visual_overflow(BoxTree* tree, BoxId root) {
     update_visual_overflow(tree, root);
 }
 
-void update_visual_overflow(BoxTree* tree, BoxId root) {
-    if (!tree || !tree->valid(root)) return;
+bool update_visual_overflow(BoxTree* tree, BoxId root) {
+    if (!tree || !tree->valid(root)) return false;
     Box& b = (*tree)[root];
-    if (b.retained_from != kNoBox) return; // includes the deferred children
+    if (b.retained_from != kNoBox) return false; // includes the deferred children
     // Its own border box, always: a box paints its background and border there
     // whatever its children do.
     double x0 = 0, y0 = 0, x1 = b.width, y1 = b.height;
@@ -696,8 +696,12 @@ void update_visual_overflow(BoxTree* tree, BoxId root) {
     // with none of them needs no slack at all.
     const double slack = decoration_reach(b.style);
     const bool clips = clips_overflow(b);
+    bool open_absolute = false, open_fixed = false, children_bounded = true;
     for (BoxId c : tree->children(root)) {
         const Box& cb = (*tree)[c];
+        open_absolute |= cb.vis_open_absolute;
+        open_fixed |= cb.vis_open_fixed;
+        children_bounded &= cb.vis_bounds_hits;
         // A clipping box's children are drawn shifted by its scroll offset,
         // and the offset moves -- so the union is taken UNSHIFTED and the clip
         // below bounds it to what the box can show. Otherwise every scroll
@@ -708,10 +712,26 @@ void update_visual_overflow(BoxTree* tree, BoxId root) {
         x1 = std::max(x1, cb.x + cb.vis_x1);
         y1 = std::max(y1, cb.y + cb.vis_y1);
     }
-    b.vis_x0 = x0 - slack;
-    b.vis_y0 = y0 - slack;
-    b.vis_x1 = x1 + slack;
-    b.vis_y1 = y1 + slack;
+    if (open_absolute || open_fixed) {
+        const auto contains = containing_block_kinds(b);
+        open_absolute &= !contains.absolute;
+        open_fixed &= !contains.fixed;
+    }
+    const bool bounded = b.position != PositionType::Sticky && !has_transform_property(b.style) &&
+        (clips ? !open_absolute && !open_fixed : children_bounded);
+    open_absolute |= b.position == PositionType::Absolute;
+    open_fixed |= b.position == PositionType::Fixed;
+    x0 -= slack; y0 -= slack; x1 += slack; y1 += slack;
+    const bool changed = x0 != b.vis_x0 || y0 != b.vis_y0 || x1 != b.vis_x1 || y1 != b.vis_y1 ||
+        bounded != b.vis_bounds_hits || open_absolute != b.vis_open_absolute || open_fixed != b.vis_open_fixed;
+    b.vis_x0 = x0;
+    b.vis_y0 = y0;
+    b.vis_x1 = x1;
+    b.vis_y1 = y1;
+    b.vis_bounds_hits = bounded;
+    b.vis_open_absolute = open_absolute;
+    b.vis_open_fixed = open_fixed;
+    return changed;
 }
 
 ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(tree) {

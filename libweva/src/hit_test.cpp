@@ -128,6 +128,17 @@ struct Search {
                 std::shared_ptr<const Overflow> overflow = {}, bool own_only = false,
                 std::vector<Positioned>* table_negative = nullptr) const {
         const Box& b = tree[id];
+        // Outside everything the subtree covers. A scrolled or clipping
+        // ancestor can place a positioned descendant elsewhere, so such a
+        // branch is walked.
+        if (b.vis_bounds_hits && !options.exhaustive &&
+            !(overflow && (b.vis_open_absolute || b.vis_open_fixed))) {
+            // Layout sums the same offsets in another order.
+            constexpr double kRounding = 1.0 / 64;
+            const double px = x - ox - b.x, py = y - oy - b.y;
+            if (px < b.vis_x0 - kRounding || px > b.vis_x1 + kRounding ||
+                py < b.vis_y0 - kRounding || py > b.vis_y1 + kRounding) return kNoBox;
+        }
         if (overflow && (b.position == PositionType::Absolute || b.position == PositionType::Fixed)) {
             const BoxId cb = (b.position == PositionType::Absolute
                 ? resolve_absolute_containing_block(tree, id, ctx) : resolve_fixed_containing_block(tree, id, ctx)).box;

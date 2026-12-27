@@ -4,11 +4,16 @@
 #include "weva/cascade.h"
 #include "weva/dom.h"
 #include "weva/font_metrics.h"
+#include "weva/hit_test.h"
 #include "weva/html.h"
 #include "weva/positioning.h"
 #include "weva/user_agent_stylesheet.h"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -335,4 +340,90 @@ void test_deferred_out_of_flow_layout_matches_full() {
     for (BoxId c : deferred.tree.children(deferred.find("wraps")))
         if (deferred.tree[c].kind == BoxKind::Line) ++lines;
     CHECK(lines > 1);
+}
+
+// The pointer search skips every subtree its point lies outside of. The answer
+// has to be the one the full walk gives, whatever moves or clips the boxes.
+namespace {
+void check_hits(Fixture& f, const char* name, double width, double height, double step) {
+    compute_visual_overflow(&f.tree, f.root);
+    // Scroll what can scroll, as far as half its content.
+    for (BoxId id = 0; id < f.tree.size(); ++id) {
+        Box& b = f.tree[id];
+        if (!f.tree.valid(id) || !clips_overflow(b)) continue;
+        double bottom = 0, right = 0;
+        for (BoxId c : f.tree.children(id)) {
+            bottom = std::max(bottom, f.tree[c].y + f.tree[c].height);
+            right = std::max(right, f.tree[c].x + f.tree[c].width);
+        }
+        b.scroll_y = std::max(0.0, bottom - b.height) / 2;
+        b.scroll_x = std::max(0.0, right - b.width) / 2;
+    }
+    size_t wrong = 0, hits = 0;
+    for (const bool everything : {false, true}) {
+        HitTestOptions quick;
+        quick.ignore_pointer_events = quick.include_hidden = everything;
+        HitTestOptions full = quick;
+        full.exhaustive = true;
+        for (double y = -3; y < height; y += step) {
+            for (double x = -3; x < width; x += step) {
+                const BoxId a = box_at_point(f.tree, f.root, x, y, &f.ctx, quick);
+                const BoxId b = box_at_point(f.tree, f.root, x, y, &f.ctx, full);
+                hits += b != kNoBox;
+                if (a != b && ++wrong == 1)
+                    std::printf("%s: (%g, %g) hits box %d, the full walk %d\n", name, x, y,
+                                static_cast<int>(a), static_cast<int>(b));
+            }
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(hits > 0);
+}
+}   // namespace
+
+void test_hit_test_skips_only_what_cannot_be_hit() {
+    struct Case { const char* name; const char* css; const char* html; };
+    const Case cases[] = {
+        {"moved out of its parent", "#p{width:20px;height:20px}#c{width:30px;height:30px;transform:translate(90px,70px) rotate(20deg)}"
+         "#d{width:9px;height:9px;margin-left:60px}", "<div id=p><div id=c><div id=d></div></div></div>"},
+        {"sticky", "#p{width:80px;height:60px;overflow:auto}#c{position:sticky;top:0;height:10px}#d{height:300px}",
+         "<div id=p><div id=c></div><div id=d></div></div>"},
+        {"absolute out of a scroller", "#o{position:relative;height:200px}#p{width:80px;height:60px;overflow:auto}"
+         "#f{height:300px}#c{position:absolute;left:100px;top:150px;width:40px;height:40px}",
+         "<div id=o><div id=p><div id=f><b><i id=c></i></b></div></div></div>"},
+        {"absolute inside a scroller", "#p{position:relative;width:80px;height:60px;overflow:auto}#f{height:300px}"
+         "#c{position:absolute;left:10px;top:90px;width:40px;height:40px}",
+         "<div id=p><div id=f></div><div id=c></div></div>"},
+        {"fixed under a transform", "#t{transform:translateX(30px);width:50px;height:50px;overflow:hidden}"
+         "#c{position:fixed;left:10px;top:10px;width:90px;height:90px}#g{position:fixed;right:5px;bottom:5px;width:20px;height:20px}",
+         "<div id=t><div id=c></div></div><p><span><i id=g>x</i></span></p>"},
+        {"negative margins and overflow", "#p{width:50px;height:20px;margin:20px}#c{width:120px;height:90px;margin:-10px 0 0 -15px}"
+         "#d{position:relative;left:70px;top:-15px;width:30px;height:30px;z-index:3}",
+         "<div id=p><div id=c><div id=d></div></div></div><div id=q style='height:60px'>text under it</div>"},
+        {"positioned cells", "td{padding:4px}#c{position:relative;left:80px;top:30px}#d{position:absolute;left:-20px;top:10px;width:60px;height:20px}",
+         "<table><tr><td>a<td id=c>b<div id=d></div></table>"},
+    };
+    for (const Case& c : cases) {
+        Fixture f;
+        CHECK(f.css(std::string("body{margin:0}") + c.css));
+        CHECK(f.layout(c.html, 200, 200));
+        check_hits(f, c.name, 210, 210, 1.5);
+    }
+    // The sample pages, when the gate names their folder.
+    const char* corpus = std::getenv("WEVA_INCREMENTAL_CORPUS");
+    std::error_code missing;
+    if (!corpus || !std::filesystem::is_directory(corpus, missing)) return;
+    const auto read = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    for (const auto& entry : std::filesystem::directory_iterator(corpus)) {
+        if (entry.path().extension() != ".html") continue;
+        auto sheet = entry.path();
+        sheet.replace_extension(".css");
+        Fixture f;
+        f.css(read(sheet));
+        CHECK(f.layout(read(entry.path()), 1280, 720));
+        check_hits(f, entry.path().filename().string().c_str(), 1280, 720, 13);
+    }
 }
