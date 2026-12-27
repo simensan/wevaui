@@ -316,6 +316,15 @@ func _ready() -> void:
 	viewport.push_input(sideways, true)
 	wheeled.update_document(0)
 	check(is_equal_approx(wheeled.get_element_scroll("#list").y, 160.0), "a sideways drag on a list that only scrolls vertically changes nothing")
+
+	# The mouse that Godot emulates from a touch moves a slider.
+	wheeled.html = '<input id="level" type="range" min="0" max="100" value="0">'
+	wheeled.update_document(0)
+	var track: Rect2 = wheeled.query_bounds("#level")
+	left_button(track.position + Vector2(10, track.size.y / 2), true)
+	motion(track.get_center())
+	check(absf(float(wheeled.get_element_value("#level")) - 50) <= 3, "a slider follows the drag: %s" % wheeled.get_element_value("#level"))
+	left_button(track.get_center(), false)
 	wheeled.free()
 
 	viewport.free()

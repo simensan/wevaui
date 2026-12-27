@@ -70,7 +70,7 @@ namespace Weva.Native
         private uint _foreignButtons = ~0u;
         private Vector2 _pointer = new Vector2(float.NaN, float.NaN);
         private bool _pointerCleared = true;
-        private bool _touchDown, _touchPanning, _touchCovered;
+        private bool _touchDown, _touchPanning, _touchSliding, _touchCovered;
         private bool _repeating;
         private Vector2 _touchStart, _touchLast;
         // Gamepad: a held direction repeats after the delay, then at the interval,
@@ -636,11 +636,21 @@ namespace Weva.Native
             return false;
         }
 
+        // Chrome gives a slider the drags along its track and pans with the rest.
+        private bool SlidesAlong(Vector2 start, Vector2 drag)
+        {
+            uint element = _doc.ElementAt(start.x, start.y);
+            if (element == WevaNative.WEVA_ELEMENT_NONE || _doc.TagName(element) != "input" ||
+                !string.Equals(_doc.ElementAttribute(element, "type"), "range", StringComparison.OrdinalIgnoreCase) ||
+                !_doc.TryGetBounds(element, out NativeBounds box)) return false;
+            return box.Height > box.Width == Mathf.Abs(drag.y) > Mathf.Abs(drag.x);
+        }
+
         // A finger is a pointer until it moves: a tap presses and releases where
         // it landed, a drag pans the content under it -- negated, because the
-        // content follows the finger -- and never becomes a press. Returns true
-        // while the finger owns the pointer. Mirrors the Godot host's
-        // InputEventScreenDrag path.
+        // content follows the finger -- and never becomes a press, except on a
+        // slider. Returns true while the finger owns the pointer. Mirrors the
+        // Godot host's InputEventScreenDrag path.
         private bool FeedTouch(Touchscreen touch, int viewportWidth, int viewportHeight, uint modifiers)
         {
             TouchControl primary = touch.primaryTouch;
@@ -651,7 +661,7 @@ namespace Weva.Native
             if ((down || pressed) && !_touchDown)
             {
                 _touchDown = true;
-                _touchPanning = false;
+                _touchPanning = _touchSliding = false;
                 _touchStart = _touchLast = p;
                 // A finger that landed on a document painted over this one is
                 // that document's for as long as it is down.
@@ -670,9 +680,18 @@ namespace Weva.Native
                 if (_touchCovered) return true;
                 Vector2 delta = p - _touchLast;
                 _touchLast = p;
-                if (!_touchPanning && (p - _touchStart).sqrMagnitude >= TouchPanThreshold * TouchPanThreshold)
-                    _touchPanning = true;
-                if (_touchPanning)
+                if (!_touchPanning && !_touchSliding && (p - _touchStart).sqrMagnitude >= TouchPanThreshold * TouchPanThreshold)
+                {
+                    _touchSliding = SlidesAlong(_touchStart, p - _touchStart);
+                    _touchPanning = !_touchSliding;
+                    if (_touchSliding) _doc.SetPointer(_touchStart.x, _touchStart.y, (uint)weva_pointer_button.WEVA_BUTTON_PRIMARY, modifiers);
+                }
+                if (_touchSliding)
+                {
+                    _doc.SetPointer(p.x, p.y, (uint)weva_pointer_button.WEVA_BUTTON_PRIMARY, modifiers);
+                    Consumed = true;
+                }
+                else if (_touchPanning)
                 {
                     // Scrolled at the point the finger landed, not where it is
                     // now: a pan is captured by the element under touchstart, so
@@ -690,7 +709,8 @@ namespace Weva.Native
                     _touchCovered = false;
                     return true;
                 }
-                if (!_touchPanning)
+                if (_touchSliding) _doc.SetPointer(p.x, p.y, 0, modifiers);
+                else if (!_touchPanning)
                 {
                     // A tap: press and release where the finger landed, this frame.
                     bool press = _doc.AcceptsPointer(_touchStart.x, _touchStart.y);

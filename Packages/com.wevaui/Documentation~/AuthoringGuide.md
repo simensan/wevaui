@@ -252,7 +252,7 @@ every playing frame:
   documents, the one last focused or pressed has the keyboard, and the others
   lose their focus.
 * **Touch** — a tap is a click; a drag past 8 px pans the nearest scroll
-  container.
+  container, or moves the slider it runs along.
 * **Gamepad** — the d-pad and left stick move focus by geometry (Left/Right
   on a slider or a caret, Up/Down on a select or a number field are that
   control's keys first), South accepts, East cancels (Escape), the shoulders

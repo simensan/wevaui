@@ -701,6 +701,42 @@ namespace Weva.Tests.EditorTests.Native
             }
         }
 
+        // Chrome (touch emulation): a finger along a slider moves it, across it pans.
+        [Test]
+        public void AFingerMovesASliderAlongItsTrackAndPansAcrossIt()
+        {
+            Load("<div id=list><input id=level type=range min=0 max=100 value=0><div id=tall></div></div>",
+                 "#list{height:100px;overflow:auto;width:300px} #level{display:block;margin:0;width:200px;height:20px} #tall{height:1000px}");
+            Assert.That(_doc.TryGetBounds(_doc.Query("#level"), out NativeBounds b), Is.True);
+            Vector2 start = Screen(b.X + 10, b.Y + 10);
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start + new Vector2(90, 5)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(50).Within(3), "the thumb follows the finger");
+            MoveTouch(1, start + new Vector2(140, 40)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(77).Within(3), "and keeps following off the track");
+            EndTouch(1, start + new Vector2(140, 40)); Tick();
+            Assert.That(ScrollTop("#list"), Is.EqualTo(0), "the list stayed");
+            Assert.That(_doc.Query("#level:active"), Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "released with the finger");
+
+            string before = Value("#level");
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start + new Vector2(5, 60)); Tick();
+            EndTouch(1, start + new Vector2(5, 60)); Tick();
+            Assert.That(Value("#level"), Is.EqualTo(before), "across the track the slider stays");
+            Assert.That(ScrollTop("#list"), Is.EqualTo(60).Within(0.01), "and the list pans");
+
+            Assert.That(_doc.SetElementAttribute(_doc.Query("#level"), "style", "writing-mode:vertical-lr;width:20px;height:90px"), Is.True);
+            _doc.Scroll(50, 50, 0, -60);
+            _doc.Update(0);
+            Assert.That(_doc.TryGetBounds(_doc.Query("#level"), out b), Is.True);
+            start = Screen(b.X + 10, b.Y + 10);
+            BeginTouch(1, start); Tick();
+            MoveTouch(1, start - new Vector2(0, 35)); Tick();
+            EndTouch(1, start - new Vector2(0, 35)); Tick();
+            Assert.That(double.Parse(Value("#level")), Is.EqualTo(50).Within(3), "a vertical slider takes the drag down");
+            Assert.That(ScrollTop("#list"), Is.EqualTo(0), "and the list stays");
+        }
+
         private const string Column =
             "<button id=a>A</button><button id=b>B</button><button id=c>C</button>";
         private const string ColumnCss = "button{display:block;width:100px;height:40px;margin:0}";
