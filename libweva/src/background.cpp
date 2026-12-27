@@ -3,6 +3,7 @@
 #include "weva/box.h"
 #include "weva/style_resolver.h"
 
+#include "weva/css_calc.h"
 #include "weva/css_value.h"
 
 #include <algorithm>
@@ -90,8 +91,28 @@ bool parse_number(std::string_view s, double* out) {
     return true;
 }
 
-bool parse_angle_deg(std::string_view s, double* out) {
+// `turn_percentages`: percentages count too, of a turn, as in the stops of a
+// conic-gradient().
+bool parse_angle_deg(std::string_view s, double* out, bool turn_percentages = false) {
     s = trim(s);
+    if (!s.empty() && s.back() == ')') {
+        CssParseError err;
+        const CssValuePtr v = parse_css_value(s, &err);
+        if (!v || v->kind() != CssValueKind::Calc) return false;
+        const auto& calc = static_cast<const CssCalc&>(*v);
+        if (!calc.expression) return false;
+        const CalcType type = calc_classify(*calc.expression);
+        if (type != CalcType::Angle && !(turn_percentages && type == CalcType::Percentage)) return false;
+        LengthContext ctx;
+        ctx.has_basis = turn_percentages;
+        ctx.basis_pixels = 360;
+        return calc.evaluate(ctx, out, nullptr);
+    }
+    if (turn_percentages && !s.empty() && s.back() == '%') {
+        if (!parse_number(s.substr(0, s.size() - 1), out)) return false;
+        *out *= 3.6;
+        return true;
+    }
     static const struct { const char* unit; double to_deg; } units[] = {
         {"deg", 1.0}, {"grad", 0.9}, {"rad", 180.0 / kPi}, {"turn", 360.0}};
     for (const auto& u : units) {
@@ -125,26 +146,11 @@ bool looks_like_color(std::string_view s, const LinearColor& current) {
     return parse_color_token(s, current, &c);
 }
 
-// A stop position: `%`, `px` (kept as px), a bare number (fraction), or a
-// calc() of either — `calc(var(--pct) * 1%)` after substitution is how a
-// conic progress ring states its angle. A calc mentioning `%` resolves as a
-// percentage (against 100, so the pixels ARE the percent), otherwise as px.
-bool parse_stop_position(std::string_view s, GradientStop* stop) {
+// A stop position: `%`, `px` (kept as px), a bare number (fraction), or any
+// other length, which goes into `lengths` until the box is known.
+bool parse_stop_position(std::string_view s, GradientStop* stop, std::vector<std::string>* lengths) {
     s = trim(s);
     double n = 0;
-    if (s.size() > 5 && iequals(s.substr(0, 5), "calc(")) {
-        const bool pct = s.find('%') != std::string_view::npos;
-        LayoutContext ctx;
-        const ResolvedLength r =
-            resolve_length(s, ctx, 16, pct ? std::optional<double>(100.0) : std::nullopt);
-        if (r.kind == LengthKind::Length) {
-            stop->position = pct ? r.pixels * 0.01 : r.pixels;
-            stop->has_position = true;
-            stop->is_px = !pct;
-            return true;
-        }
-        return false;
-    }
     if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
@@ -164,30 +170,39 @@ bool parse_stop_position(std::string_view s, GradientStop* stop) {
         stop->is_px = false;
         return true;
     }
-    return false;
+    CssParseError err;
+    const CssValuePtr v = parse_css_value(s, &err);
+    if (!v || (v->kind() != CssValueKind::Length && v->kind() != CssValueKind::Calc)) return false;
+    if (v->kind() == CssValueKind::Calc) {
+        const auto& calc = static_cast<const CssCalc&>(*v);
+        const CalcType type = calc.expression ? calc_classify(*calc.expression) : CalcType::Unknown;
+        if (type == CalcType::Percentage) {
+            LengthContext fraction;
+            fraction.has_basis = true;
+            fraction.basis_pixels = 1;
+            stop->has_position = calc.evaluate(fraction, &stop->position, nullptr);
+            return stop->has_position;
+        }
+        if (type != CalcType::Length) return false;
+    }
+    stop->has_position = true;
+    stop->is_px = true;
+    stop->length = static_cast<int>(lengths->size());
+    lengths->emplace_back(s);
+    return true;
 }
 
 // A conic stop position is an angle or a percentage, as a fraction of a turn.
 bool parse_conic_position(std::string_view s, GradientStop* stop) {
     s = trim(s);
     double n = 0;
-    // calc() of a percentage — `calc(var(--pct) * 1%)` is the progress-ring
-    // idiom; a calc of angles is not resolved here.
-    if (s.size() > 5 && iequals(s.substr(0, 5), "calc(") && s.find('%') != std::string_view::npos) {
-        LayoutContext ctx;
-        const ResolvedLength r = resolve_length(s, ctx, 16, 100.0);
-        if (r.kind != LengthKind::Length) return false;
-        stop->position = r.pixels * 0.01;
-        stop->has_position = true;
-        return true;
-    }
     if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
         return true;
     }
     double deg = 0;
-    if (parse_angle_deg(s, &deg)) {
+    if (parse_angle_deg(s, &deg, true)) {
         stop->position = deg / 360.0;
         stop->has_position = true;
         return true;
@@ -201,8 +216,12 @@ bool parse_conic_position(std::string_view s, GradientStop* stop) {
 }
 
 // `<color> [<pos> [<pos>]]?` or a bare `<pos>` hint (§3.4.3, L4 §3.4.2).
-void append_stops(std::string_view arg, const LinearColor& current, bool conic,
-                  std::vector<GradientStop>* stops) {
+void append_stops(std::string_view arg, const LinearColor& current, Gradient* g) {
+    std::vector<GradientStop>* stops = &g->stops;
+    const auto parse_position = [&](std::string_view s, GradientStop* stop) {
+        return g->kind == Gradient::Kind::Conic ? parse_conic_position(s, stop)
+                                                : parse_stop_position(s, stop, &g->lengths);
+    };
     const std::vector<std::string_view> parts = split_top_level(arg, ' ');
     if (parts.empty()) return;
     LinearColor color;
@@ -214,8 +233,7 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
     // token thanks to split_top_level, but `rgb(0 0 0 / 50%)` still parses.
     if (color_idx < 0) {
         GradientStop hint;
-        const bool ok = conic ? parse_conic_position(parts[0], &hint) : parse_stop_position(parts[0], &hint);
-        if (ok && parts.size() == 1 && !stops->empty()) {
+        if (parts.size() == 1 && !stops->empty() && parse_position(parts[0], &hint)) {
             hint.is_hint = true;
             stops->push_back(hint);
         }
@@ -225,8 +243,7 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
     for (size_t i = 0; i < parts.size(); ++i) {
         if (static_cast<int>(i) == color_idx) continue;
         GradientStop p;
-        const bool ok = conic ? parse_conic_position(parts[i], &p) : parse_stop_position(parts[i], &p);
-        if (ok) positions.push_back(p);
+        if (parse_position(parts[i], &p)) positions.push_back(p);
     }
     if (positions.empty()) {
         GradientStop s;
@@ -241,11 +258,15 @@ void append_stops(std::string_view arg, const LinearColor& current, bool conic,
 }
 
 // Which stops are hints is decided when parsing; here the positions are
-// made concrete: px against the line length, missing ones spread evenly,
+// made concrete: lengths against the line length, missing ones spread evenly,
 // and each no earlier than the one before (§3.4.3).
-void normalize_stops(std::vector<GradientStop>* stops, double line_length) {
+void normalize_stops(std::vector<GradientStop>* stops, const std::vector<std::string>& lengths,
+                     double line_length, const LayoutContext& ctx, double font_size) {
     if (stops->empty()) return;
     for (GradientStop& s : *stops) {
+        if (s.length >= 0) {
+            s.position = resolve_length(lengths[static_cast<size_t>(s.length)], ctx, font_size, line_length).pixels;
+        }
         if (s.has_position && s.is_px) {
             s.position = line_length > 0 ? s.position / line_length : 0;
             s.is_px = false;
@@ -643,7 +664,7 @@ PreparedGradient prepare(const Gradient& g, double w, double h, const LayoutCont
         p.cy = resolve_center(g.pos_y_raw, h, false, ctx, font_size);
         length = 1;
     }
-    normalize_stops(&p.stops, length);
+    normalize_stops(&p.stops, g.lengths, length, ctx, font_size);
     for (const GradientStop& s : p.stops) p.colors.push_back(to_srgb(s.color));
 
     // A conic gradient always closes on itself, so its first and last stops
@@ -824,7 +845,7 @@ bool parse_gradient(std::string_view raw, const LinearColor& current_color, Grad
         }
     }
     for (size_t i = first_stop; i < args.size(); ++i) {
-        append_stops(args[i], current_color, g.kind == Gradient::Kind::Conic, &g.stops);
+        append_stops(args[i], current_color, &g);
     }
     size_t colored = 0;
     for (const GradientStop& s : g.stops) if (!s.is_hint) ++colored;

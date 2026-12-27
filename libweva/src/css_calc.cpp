@@ -30,6 +30,12 @@ char op_char(CalcOp op) {
 
 bool eval(const CalcNode& n, const LengthContext& ctx, double* out, std::string* why);
 
+// A length or angle combined with a percentage keeps its own type, so a later
+// consumer still treats the result as one.
+CalcType mixed_type(CalcType a, CalcType b) {
+    return a == CalcType::Percentage && (b == CalcType::Length || b == CalcType::Angle) ? b : a;
+}
+
 bool require_compatible_args(const CalcMathNode& m, const char* fn, std::string* why) {
     if (m.args.size() < 2) return true;
     CalcType base = calc_classify(*m.args[0]);
@@ -176,11 +182,7 @@ CalcType calc_classify(const CalcNode& n) {
             switch (b.op) {
                 case CalcOp::Add:
                 case CalcOp::Sub:
-                    // length +- percentage keeps the length type, so a later
-                    // consumer still treats the result as a length.
-                    if (lt == CalcType::Length && rt == CalcType::Percentage) return CalcType::Length;
-                    if (lt == CalcType::Percentage && rt == CalcType::Length) return CalcType::Length;
-                    return lt;
+                    return mixed_type(lt, rt);
                 case CalcOp::Mul:
                     return lt == CalcType::Number ? rt : lt;
                 case CalcOp::Div:
@@ -190,8 +192,10 @@ CalcType calc_classify(const CalcNode& n) {
         }
         case CalcNode::Tag::Math: {
             const auto& m = static_cast<const CalcMathNode&>(n);
-            if (!m.args.empty()) return calc_classify(*m.args[0]);
-            return CalcType::Unknown;
+            if (m.args.empty()) return CalcType::Unknown;
+            CalcType type = calc_classify(*m.args[0]);
+            for (std::size_t i = 1; i < m.args.size(); ++i) type = mixed_type(type, calc_classify(*m.args[i]));
+            return type;
         }
     }
     return CalcType::Unknown;
@@ -200,8 +204,10 @@ CalcType calc_classify(const CalcNode& n) {
 bool calc_types_compatible(CalcType a, CalcType b) {
     if (a == CalcType::Unknown || b == CalcType::Unknown) return true;
     if (a == b) return true;
-    return (a == CalcType::Length && b == CalcType::Percentage) ||
-           (a == CalcType::Percentage && b == CalcType::Length);
+    // A percentage takes the type of what it is a percentage of; an angle's is
+    // of a turn, in a conic-gradient() stop.
+    return (a == CalcType::Percentage && (b == CalcType::Length || b == CalcType::Angle)) ||
+           (b == CalcType::Percentage && (a == CalcType::Length || a == CalcType::Angle));
 }
 
 bool CssCalc::evaluate(const LengthContext& ctx, double* out, std::string* why) const {

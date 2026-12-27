@@ -201,6 +201,42 @@ void test_color_filters_on_color_glyphs() {
     for (int x : {10, 30, 50}) CHECK(p.near(x, 50, 150, 150, 150));
 }
 
+// Stop positions in any length unit, calc() of a length and a percentage, and
+// calc() of angles.
+void test_gradient_stop_units() {
+    const Page p("<style>div{height:20px;width:400px;position:absolute;left:0}</style>"
+                 "<div style='top:0;background:linear-gradient(to right,#f00,#00f 40px,#0f0 calc(100% - 40px),#000)'></div>"
+                 "<div style='top:20px;background:linear-gradient(90deg,#f00 2rem,#00f 2rem)'></div>"
+                 "<div style='top:40px;font-size:20px;background:linear-gradient(90deg,#f00 3em,#00f 3em)'></div>"
+                 "<div style='top:60px;background:linear-gradient(90deg,#f00 25vw,#00f 0)'></div>"
+                 "<div style='top:80px;width:100px;height:100px;"
+                 "background:conic-gradient(#f00 calc(.35 * 360deg),#00f calc(.35 * 360deg))'></div>"
+                 "<div style='top:80px;left:120px;width:100px;height:100px;"
+                 "background:conic-gradient(#f00 calc(25% + 36deg),#00f 0)'></div>"
+                 "<div style='top:80px;left:240px;width:100px;height:100px;"
+                 "background:radial-gradient(circle 50px,#f00 calc(50% + 5px),#00f 0)'></div>"
+                 "<div style='top:190px;background:linear-gradient(90deg,#f00 calc(50% + 2em),#00f 0)'></div>"
+                 "<div style='top:210px;background:linear-gradient(calc(45deg + 45deg),#f00 50%,#00f 0)'></div>"
+                 "<div style='top:230px;background:repeating-linear-gradient(90deg,#f00 0,#f00 1rem,#00f 1rem,#00f 2rem)'></div>"
+                 "<div style='top:250px;background:linear-gradient(90deg,#f00,calc(100% - 40px),#00f)'></div>"
+                 "<div style='top:270px;background:linear-gradient(90deg,#f00 min(50%,100px),#00f 0)'></div>");
+    CHECK(p.near(41, 5, 0, 1, 254));
+    CHECK(p.near(200, 5, 0, 128, 127));
+    CHECK(p.near(358, 5, 0, 254, 1));
+    CHECK(p.near(31, 25, 255, 0, 0) && p.near(33, 25, 0, 0, 255));
+    CHECK(p.near(59, 45, 255, 0, 0) && p.near(61, 45, 0, 0, 255));
+    CHECK(p.near(99, 65, 255, 0, 0) && p.near(101, 65, 0, 0, 255));
+    CHECK(p.near(99, 160, 255, 0, 0) && p.near(50, 170, 0, 0, 255));
+    CHECK(p.near(200, 100, 255, 0, 0) && p.near(150, 178, 0, 0, 255));
+    CHECK(p.near(318, 130, 255, 0, 0) && p.near(322, 130, 0, 0, 255));
+    CHECK(p.near(231, 195, 255, 0, 0) && p.near(233, 195, 0, 0, 255));
+    CHECK(p.near(199, 215, 255, 0, 0) && p.near(201, 215, 0, 0, 255));
+    CHECK(p.near(15, 235, 255, 0, 0) && p.near(17, 235, 0, 0, 255) && p.near(33, 235, 255, 0, 0));
+    CHECK(p.near(200, 255, 252, 0, 3));
+    CHECK(p.near(359, 255, 129, 0, 127));
+    CHECK(p.near(99, 275, 255, 0, 0) && p.near(101, 275, 0, 0, 255));
+}
+
 // A blurred text shadow has the colour it was given: its texels are sRGB.
 void test_blurred_text_shadow_color() {
     const Page p("<style>div{position:absolute;left:0;font:80px/100px Arial;color:transparent;width:300px}</style>"

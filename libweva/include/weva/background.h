@@ -20,8 +20,9 @@
 //            (magic corners); radial-gradient with circle/ellipse, the four
 //            size keywords, explicit radii and `at <position>`; conic-gradient
 //            with `from <angle>` and `at <position>`; the repeating- forms;
-//            colour stops in %, px or bare numbers, double-position stops and
-//            colour hints, interpolated in premultiplied sRGB (Images L4 §3.4.1);
+//            colour stops at any length, percentage or angle, calc() included,
+//            or bare numbers, double-position stops and colour hints,
+//            interpolated in premultiplied sRGB (Images L4 §3.4.1);
 //            `background-position`, `-size` (lengths, %, cover/contain, auto)
 //            and `-repeat` per layer.
 //
@@ -54,6 +55,9 @@ struct GradientStop {
     bool has_position = false;
     bool is_px = false;
     bool is_hint = false;     // a bare position between two stops (§3.4.3)
+    // The Gradient::lengths entry that holds the position, when it takes the
+    // box to resolve: `3em`, `calc(100% - 40px)`. is_px is set as well.
+    int length = -1;
 };
 
 struct Gradient {
@@ -78,6 +82,7 @@ struct Gradient {
     double from_deg = 0;
 
     std::vector<GradientStop> stops;
+    std::vector<std::string> lengths;
 };
 
 // Parses one `<gradient>()` image. `current_color` resolves `currentcolor`

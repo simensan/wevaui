@@ -1142,7 +1142,13 @@ void test_gradient_calc_stop_position() {
     CHECK(g.stops[0].has_position && !g.stops[0].is_px && std::fabs(g.stops[0].position - 0.72) < 1e-9);
     Gradient h;
     CHECK(parse_gradient("linear-gradient(red calc(10px + 5px), blue)", LinearColor::white(), &h));
-    CHECK(h.stops[0].has_position && h.stops[0].is_px && std::fabs(h.stops[0].position - 15) < 1e-9);
+    // A length resolves with the box: red up to 15px, then a ramp.
+    CHECK(h.stops[0].has_position && h.stops[0].is_px);
+    float at[4];
+    sample_gradient(h, 0, 14.9, 10, 115, LayoutContext{}, 16, at);
+    CHECK(at[0] == 1 && at[2] == 0);
+    sample_gradient(h, 0, 65, 10, 115, LayoutContext{}, 16, at);
+    CHECK(near(at[0], .5, 1e-3) && near(at[2], .5, 1e-3));
 }
 
 // Compare prepared interpolation against the original scalar arithmetic,
