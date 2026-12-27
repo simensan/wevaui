@@ -580,16 +580,24 @@ bool WevaDocument::register_font_family(const String& family, const Ref<Font>& f
         family_fonts_.erase(it);
     }
     if (font.is_valid()) family_fonts_[key] = font;
-    if (family_font_changed_.is_null())
-        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
-    for (const auto& entry : family_fonts_)
-        if (!entry.second->is_connected("changed", family_font_changed_))
-            entry.second->connect("changed", family_font_changed_);
+    connect_family_fonts();
     font_resource_changed();
     return true;
 }
 
 void WevaDocument::family_font_resource_changed() { font_resource_changed(); }
+
+void WevaDocument::connect_family_fonts() {
+    if (family_font_changed_.is_null())
+        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
+    for (const auto& entry : family_fonts_)
+        if (!entry.second->is_connected("changed", family_font_changed_))
+            entry.second->connect("changed", family_font_changed_);
+    for (const auto& family : family_variants_)
+        for (const auto& variant : family.second)
+            if (!variant.second->is_connected("changed", family_font_changed_))
+                variant.second->connect("changed", family_font_changed_);
+}
 
 void WevaDocument::disconnect_family_fonts() {
     for (const auto& entry : family_fonts_)
@@ -621,15 +629,7 @@ bool WevaDocument::register_font_face(const String& family, const Ref<Font>& fon
     }
     if (font.is_valid()) variants[slot] = font;
     if (variants.empty()) family_variants_.erase(key);
-    if (family_font_changed_.is_null())
-        family_font_changed_ = callable_mp(this, &WevaDocument::family_font_resource_changed);
-    for (const auto& entry : family_fonts_)
-        if (!entry.second->is_connected("changed", family_font_changed_))
-            entry.second->connect("changed", family_font_changed_);
-    for (const auto& entry : family_variants_)
-        for (const auto& variant : entry.second)
-            if (!variant.second->is_connected("changed", family_font_changed_))
-                variant.second->connect("changed", family_font_changed_);
+    connect_family_fonts();
     font_resource_changed();
     return true;
 }
