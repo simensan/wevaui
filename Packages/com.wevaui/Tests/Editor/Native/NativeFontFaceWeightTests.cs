@@ -19,7 +19,7 @@ namespace Weva.Tests.EditorTests.Native
         private const string Base = "body{margin:0;font-size:32px}#t{font-family:Probe}";
 
         // The width of #t when the Probe family is served by `rule`.
-        private static double WidthOf(string rule)
+        private static double WidthOf(string rule, int families = 1)
         {
             Font font = Resources.Load<Font>("Fonts/Weva-Default");
             Assume.That(font, Is.Not.Null);
@@ -30,7 +30,7 @@ namespace Weva.Tests.EditorTests.Native
                 doc.SetBasePath(Path.GetFullPath(FontDir));
                 doc.LoadHtml(Html);
                 doc.SetCss(rule + Base);
-                Assert.That(fonts.SyncCssFontFaces(doc), Is.EqualTo(1),
+                Assert.That(fonts.SyncCssFontFaces(doc), Is.EqualTo(families),
                     "the family is served at all (" + fonts.LastError + ")");
                 doc.Update(0.0);
                 Assert.That(doc.TryGetBounds(doc.Query("#t"), out NativeBounds b));
@@ -127,6 +127,50 @@ namespace Weva.Tests.EditorTests.Native
                 Assert.That(released.Width, Is.Not.EqualTo(served.Width).Within(0.01),
                     "the family is released, so #t falls back to the installed default");
             }
+        }
+
+        private const string RegularRule = "@font-face{font-family:Probe;src:url(Weva-Default.ttf)}";
+        private const string BoldRule = "@font-face{font-family:Probe;font-weight:700;src:url(Weva-Default-Bold.ttf)}";
+        private const string BoldText = "#t{font-weight:700}";
+
+        [Test]
+        public void ReplacingTheStylesheetReleasesABoldFaceItNoLongerDeclares()
+        {
+            double synthesized = WidthOf(RegularRule + BoldText);
+            Assert.That(WidthOf(RegularRule + BoldRule + BoldText), Is.EqualTo(Bold).Within(0.01));
+            Assume.That(synthesized, Is.Not.EqualTo(Bold).Within(0.01), "a synthesized bold is tellable from the file");
+
+            Font font = Resources.Load<Font>("Fonts/Weva-Default");
+            using (var doc = new NativeDocument(800, 200))
+            using (var fonts = new UnityFontBackend())
+            {
+                fonts.Install(doc, fonts.Adopt(font));
+                doc.SetBasePath(Path.GetFullPath(FontDir));
+                doc.LoadHtml(Html);
+                double Width(string css)
+                {
+                    doc.SetCss(css + Base + BoldText);
+                    Assert.That(fonts.SyncCssFontFaces(doc), Is.EqualTo(1), fonts.LastError);
+                    doc.Update(0.0);
+                    Assert.That(doc.TryGetBounds(doc.Query("#t"), out NativeBounds b));
+                    return b.Width;
+                }
+                Assert.That(Width(RegularRule + BoldRule), Is.EqualTo(Bold).Within(0.01), "the bold file");
+                Assert.That(Width(RegularRule), Is.EqualTo(synthesized).Within(0.01), "without its rule, a synthesized bold");
+                Assert.That(Width(RegularRule + BoldRule), Is.EqualTo(Bold).Within(0.01), "and the file again");
+            }
+        }
+
+        [Test]
+        public void FamiliesThatShareARegularFileKeepTheirOwnBold()
+        {
+            const string other = "@font-face{font-family:Other;src:url(Weva-Default.ttf)}" +
+                "@font-face{font-family:Other;font-weight:700;src:url(Weva-Default-Italic.ttf)}";
+            double alone = WidthOf(other.Replace("Other", "Probe") + BoldText);
+            Assume.That(alone, Is.Not.EqualTo(Bold).Within(0.01));
+            Assert.That(WidthOf(RegularRule + BoldRule + other + BoldText, 2), Is.EqualTo(Bold).Within(0.01), "declared before the other family");
+            Assert.That(WidthOf(other + RegularRule + BoldRule + BoldText, 2), Is.EqualTo(Bold).Within(0.01), "and after it");
+            Assert.That(WidthOf(other + RegularRule + BoldRule + BoldText + "#t{font-family:Other!important}", 2), Is.EqualTo(alone).Within(0.01), "the other keeps its own");
         }
 
         // Godot: "the game's own registration wins over @font-face".

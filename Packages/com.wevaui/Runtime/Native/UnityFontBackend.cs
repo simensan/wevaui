@@ -190,7 +190,8 @@ namespace Weva.Native
             }
         }
 
-        public int FaceCount => _faces.Count;
+        /// <summary>How many fonts are adopted. A CSS family's entry over one of them is not another.</summary>
+        public int FaceCount => _faces.Count - _familyFaces.Count;
 
         /// <summary>Which face slot a glyph id came from (0 = primary).</summary>
         public static int SlotOf(uint glyph) => (int)(glyph >> SlotShift);
@@ -333,8 +334,8 @@ namespace Weva.Native
                     foreach (string v in kv.Value.Variants.Values) { normalSource = v; break; }
                 }
                 string inner = LastError;
-                ulong face = AdoptCssSource(doc, normalSource);
-                if (face == 0)
+                ulong file = AdoptCssSource(doc, normalSource);
+                if (file == 0)
                 {
                     if (_cssFamilies.TryGetValue(kv.Key, out var previous))
                     {
@@ -345,20 +346,41 @@ namespace Weva.Native
                         (LastError != null && LastError != inner ? " (" + LastError + ")" : "");
                     continue;
                 }
+                var variants = new Dictionary<int, ulong>();
+                foreach (KeyValuePair<int, string> variant in kv.Value.Variants)
+                {
+                    ulong variantFace = AdoptCssSource(doc, variant.Value);
+                    if (variantFace != 0 && variantFace != file) variants[variant.Key] = variantFace;
+                }
+                ulong face = FamilyFace(kv.Key, file, variants);
                 if (!_cssFamilies.TryGetValue(kv.Key, out var current) || current.Face != face)
                 {
                     doc.RegisterFontFamily(kv.Value.Family, face);
                 }
                 _cssFamilies[kv.Key] = (kv.Value.Family, face);
-                foreach (KeyValuePair<int, string> variant in kv.Value.Variants)
-                {
-                    ulong variantFace = AdoptCssSource(doc, variant.Value);
-                    if (variantFace == 0 || variantFace == face) continue;
-                    SetRealVariant(face, (variant.Key & 2) != 0 ? 700 : 400, (variant.Key & 1) != 0, variantFace);
-                }
                 served++;
             }
             return served;
+        }
+
+        private readonly Dictionary<string, ulong> _familyFaces = new Dictionary<string, ulong>();
+
+        // A family's own entry over the file that serves it, because another
+        // family can have the same file and a different bold one. Other bold or
+        // italic files make another face: the core keeps what it asked of one.
+        private ulong FamilyFace(string family, ulong file, Dictionary<int, ulong> variants)
+        {
+            var name = new StringBuilder(family).Append('|').Append(file);
+            foreach (KeyValuePair<int, ulong> variant in variants) name.Append('|').Append(variant.Key).Append('=').Append(variant.Value);
+            string key = name.ToString();
+            if (_familyFaces.TryGetValue(key, out ulong face)) return face;
+            var entry = new Face();
+            entry.Sources.AddRange(_faces[file].Sources);
+            foreach (KeyValuePair<int, ulong> variant in variants) entry.Variants[variant.Key] = variant.Value;
+            face = _nextFace++;
+            _faces[face] = entry;
+            _familyFaces[key] = face;
+            return face;
         }
 
         // ---- installed families a page names --------------------------------
@@ -660,6 +682,7 @@ namespace Weva.Native
                 _bitmapCapacity = 0;
             }
             _faces.Clear();
+            _familyFaces.Clear();
             _cssByteFaces.Clear();
             Invalidate();
         }
