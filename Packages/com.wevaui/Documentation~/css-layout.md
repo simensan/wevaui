@@ -88,14 +88,9 @@ Scroll anchoring is not implemented.
 (inherited; `currentColor` and full color syntax) and `scrollbar-width:
 auto | thin | none` (12px / 8px overlay-style / hidden-but-scrollable).
 
-**WebKit scrollbar pseudo-elements**: `::-webkit-scrollbar { width/height }`,
-`::-webkit-scrollbar-thumb { background-color, border-radius }` with `:hover`
-and `:active` variants (active persists through a drag, like Chrome),
-`::-webkit-scrollbar-track { background-color }`, and
-`::-webkit-scrollbar-corner { background-color }` (painted when both axes
-show scrollbars). When any webkit scrollbar rule matches an element, the
-L1 `scrollbar-color`/`scrollbar-width` properties are ignored for it —
-Chrome's precedence. `-button` / `-resizer` parse but don't paint.
+**WebKit scrollbar pseudo-elements** (`::-webkit-scrollbar` and its parts)
+parse, so they do not invalidate the rule they stand in, but they style
+nothing. Use `scrollbar-color` and `scrollbar-width`.
 
 **Inertial scrolling**: dragging inside a scroll container scrolls it live and
 a flick release glides with iOS-style exponential decay, landing on a snap
