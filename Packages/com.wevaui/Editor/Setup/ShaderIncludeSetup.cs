@@ -4,14 +4,13 @@ using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Weva.EditorTools.Setup {
-    // One-shot helper that adds the Weva shader to Project Settings →
+    // One-shot helper that adds the Weva shaders to Project Settings →
     // Graphics → Always Included Shaders.
     //
-    // Without this, the shaders aren't referenced by any committed Material
-    // or Resources/ asset, so Unity STRIPS them from the player build. The
-    // symptom in builds is a document that draws nothing. Editor Play mode
-    // hides the problem because
-    // Unity loads every shader it knows about, regardless of inclusion.
+    // A player build has them without this: they live in the package's
+    // Runtime/Native/Resources folder, which every build includes. The list
+    // helps only a project whose build steps strip Resources. It edits a
+    // project file, so it runs when asked and never on editor load.
     //
     // Idempotent — re-running with all shaders already included is a no-op.
     // Adds to whatever is currently in the list; never removes the user's
@@ -19,7 +18,7 @@ namespace Weva.EditorTools.Setup {
     public static class ShaderIncludeSetup {
         const string MenuPath = "Window/Weva/Setup/Add Shaders to Always Included";
 
-        // The shaders the runtime loads by Shader.Find: the one that draws the
+        // The shaders the runtime loads: the one that draws the
         // core's draw list and the one behind backdrop-filter
         // (Runtime/Native/Resources/Weva-Native*.shader). The name is the
         // `Shader "..."` declaration, not the file name.
@@ -27,26 +26,6 @@ namespace Weva.EditorTools.Setup {
             "Hidden/Weva/NativeMesh",
             "Hidden/Weva/NativeBackdrop",
         };
-
-        // Auto-configure on editor load so consumers don't have to discover the
-        // menu item — the #1 "blank UI in a player build" support trap. Deferred
-        // to delayCall so the AssetDatabase has imported the shaders before
-        // Shader.Find runs, and skipped in batch mode so CI / headless test runs
-        // never dirty ProjectSettings/GraphicsSettings.asset. AddAllToAlwaysIncluded
-        // is idempotent, so this is a no-op once the shaders are present; if they
-        // aren't found yet (mid-import) the next domain reload retries.
-        [InitializeOnLoadMethod]
-        static void EnsureIncludedOnLoad() {
-            if (Application.isBatchMode) return;
-            EditorApplication.delayCall += () => {
-                int added = AddAllToAlwaysIncluded(out _);
-                if (added > 0) {
-                    Debug.Log($"[Weva] Added {added} shader(s) to Always Included Shaders so they " +
-                              "survive player-build stripping (Project Settings ▸ Graphics). " +
-                              "Run Window ▸ Weva ▸ Setup to re-apply manually.");
-                }
-            };
-        }
 
         [MenuItem(MenuPath)]
         public static void RunFromMenu() {

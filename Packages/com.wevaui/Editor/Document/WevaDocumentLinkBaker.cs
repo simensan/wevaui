@@ -43,10 +43,30 @@ namespace Weva.EditorTools.Documents {
         /// Prefabs whose bake is already current are not touched, so a build
         /// does not dirty the project.
         /// </summary>
-        public static int BakePrefabs() {
+        public static int BakePrefabs() => BakePrefabs(DocumentPrefabs());
+
+        /// <summary>
+        /// The prefabs that hold a WevaDocument, nested ones too. Asks the
+        /// asset database what each depends on, because loading every prefab
+        /// of a large project for this makes each build slow.
+        /// </summary>
+        public static List<string> DocumentPrefabs() {
+            string script = DocumentScriptPath();
             var paths = new List<string>();
-            foreach (string guid in AssetDatabase.FindAssets("t:Prefab")) paths.Add(AssetDatabase.GUIDToAssetPath(guid));
-            return BakePrefabs(paths);
+            foreach (string guid in AssetDatabase.FindAssets("t:Prefab")) {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (script == null || System.Array.IndexOf(AssetDatabase.GetDependencies(path, true), script) >= 0) paths.Add(path);
+            }
+            return paths;
+        }
+
+        static string DocumentScriptPath() {
+            foreach (string guid in AssetDatabase.FindAssets(nameof(WevaDocument) + " t:MonoScript")) {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                var script = AssetDatabase.LoadAssetAtPath<MonoScript>(path);
+                if (script != null && script.GetClass() == typeof(WevaDocument)) return path;
+            }
+            return null;
         }
 
         /// <summary>Bakes only the supplied prefab paths, for targeted tooling and isolated tests.</summary>

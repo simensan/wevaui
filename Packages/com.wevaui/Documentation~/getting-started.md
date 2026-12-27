@@ -146,7 +146,8 @@ effects run at `AfterRenderingPostProcessing` with an intermediate color target
 so the pass can sample the background.
 
 Three equivalent ways to set it up — all idempotent, and all also add the
-Weva shaders to **Always Included Shaders** (required for player builds):
+Weva shaders to **Always Included Shaders** (a player build has them anyway,
+from the package's `Resources` folder; loading the editor changes no setting):
 
 - **Menu:** `Window > Weva > Setup > Add URP Renderer Feature`.
 - **Inspector:** if the feature is missing, the `WevaDocument` inspector shows

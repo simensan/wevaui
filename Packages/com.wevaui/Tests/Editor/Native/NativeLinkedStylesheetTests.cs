@@ -420,6 +420,31 @@ namespace Weva.Tests.EditorTests.Native
         }
 
         [Test]
+        public void PrefabSearch_FindsOnlyThoseWithADocument()
+        {
+            const string with = FixtureDir + "/tmp-document.prefab", without = FixtureDir + "/tmp-plain.prefab", nested = FixtureDir + "/tmp-nested.prefab";
+            var plain = new GameObject("plain");
+            var parent = new GameObject("parent");
+            try
+            {
+                var prefab = PrefabUtility.SaveAsPrefabAsset(_go, with);
+                PrefabUtility.SaveAsPrefabAsset(plain, without);
+                ((GameObject)PrefabUtility.InstantiatePrefab(prefab)).transform.SetParent(parent.transform);
+                PrefabUtility.SaveAsPrefabAsset(parent, nested);
+                var found = Weva.EditorTools.Documents.WevaDocumentLinkBaker.DocumentPrefabs();
+                Assert.That(found, Does.Contain(with));
+                Assert.That(found, Does.Contain(nested), "a document in a prefab in a prefab");
+                Assert.That(found, Does.Not.Contain(without));
+            }
+            finally
+            {
+                Object.DestroyImmediate(plain);
+                Object.DestroyImmediate(parent);
+                foreach (string path in new[] { nested, with, without }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
         public void InspectorSheets_ComeAfterThePagesOwn_SoTheyWin()
         {
             var html = AssetDatabase.LoadAssetAtPath<TextAsset>(FixtureDir + "/linked.html");
