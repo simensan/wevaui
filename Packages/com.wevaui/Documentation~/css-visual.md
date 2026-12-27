@@ -13,6 +13,9 @@ and masks.
   `image-set()` and `cross-fade()` are not painted by the current core.
 - `background-size`, `background-position`, `background-repeat`, and
   `background-clip: text` for gradient text (see [Text & Fonts](text-and-fonts.md)).
+  The gradient spans the element's box, as in Chrome: on a wide heading a short
+  text shows its first part only, so give the heading `width: fit-content` or
+  `display: inline-block` to run it through the text.
   Other background origin/clip boxes are not implemented beyond the default
   border-box behavior.
 - `background-blend-mode`: `normal`, `multiply`, `screen`, `overlay`,

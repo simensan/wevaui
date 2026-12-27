@@ -399,3 +399,27 @@ void test_clips_agree_between_paint_and_hits() {
         CHECK(id == "back" ? p.near(point.x, point.y, 0, 255, 0) : p.near(point.x, point.y, blue ? 0 : 255, 0, blue ? 255 : 0));
     }
 }
+
+// `background-clip: text` shows the element's whole background, each part of
+// it where it lies in the element's box, through all the text in it.
+void test_background_clip_text_reaches_nested_text() {
+    const weva_font_backend font = block_font();
+    const Page p("<style>h1,h1 *{margin:0;font:20px/20px x}h1{width:400px;height:20px;position:absolute;left:0}"
+                 ".g{background:linear-gradient(90deg,#f00,#00f);background-clip:text;color:transparent}</style>"
+                 "<h1 class=g style='top:0'>aa<b>aa</b><i style='color:#0f0'>a</i></h1>"
+                 "<h1 style='top:20px'><span class=g>aaaa<b>aa</b></span></h1>"
+                 "<h1 class=g style='top:40px;color:#0f0'>a</h1>"
+                 "<h1 class=g style='top:60px;color:rgba(0,255,0,.5)'>aa</h1>"
+                 "<h1 class=g style='top:80px;background-image:none;background-color:#f80'>a</h1>"
+                 "<h1 class=g style='top:100px;height:40px;background-image:linear-gradient(#f00,#00f)'>a<p>a</p></h1>"
+                 "<h1 class=g style='top:140px;padding-left:40px;width:360px'>a</h1>",
+                 400, 200, &font);
+    CHECK(p.near(5, 10, 251, 0, 3) && p.near(30, 10, 235, 0, 19) && p.near(60, 10, 216, 0, 38));
+    CHECK(p.near(70, 10, 210, 0, 45) && p.near(90, 10, 0, 255, 0));
+    CHECK(p.near(9, 30, 234, 0, 21, 5) && p.near(55, 30, 137, 0, 117, 5) && p.near(109, 30, 22, 0, 232, 5));
+    CHECK(p.near(5, 50, 0, 255, 0));
+    CHECK(p.near(5, 70, 125, 128, 1, 3) && p.near(30, 70, 117, 128, 9, 3));
+    CHECK(p.near(5, 90, 255, 136, 0));
+    CHECK(p.near(5, 105, 220, 0, 35, 9) && p.near(5, 135, 29, 0, 227, 9));
+    CHECK(p.near(42, 150, 228, 0, 27) && p.near(30, 150, 255, 255, 255));
+}

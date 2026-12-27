@@ -181,6 +181,9 @@ struct PaintReplayInputs {
     const Element* canvas_element = nullptr;
     const Element* absolute_cb_element = nullptr;
     const Element* fixed_cb_element = nullptr;
+    // The nearest box that clips its background to its text, and where it is.
+    const Element* text_clip_element = nullptr;
+    Rect text_clip_area{};
     bool operator==(const PaintReplayInputs& other) const;
 };
 

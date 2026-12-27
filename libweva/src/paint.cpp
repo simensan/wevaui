@@ -314,7 +314,9 @@ bool PaintReplayInputs::operator==(const PaintReplayInputs& o) const {
         scissor.has_value() != o.scissor.has_value() ||
         !same_owner(absolute_cb, absolute_cb_element, o.absolute_cb, o.absolute_cb_element) ||
         !same_owner(fixed_cb, fixed_cb_element, o.fixed_cb, o.fixed_cb_element) ||
-        blend != o.blend) return false;
+        text_clip_element != o.text_clip_element || text_clip_area.x != o.text_clip_area.x ||
+        text_clip_area.y != o.text_clip_area.y || text_clip_area.width != o.text_clip_area.width ||
+        text_clip_area.height != o.text_clip_area.height || blend != o.blend) return false;
     if (scissor && (scissor->x != o.scissor->x || scissor->y != o.scissor->y ||
                     scissor->width != o.scissor->width || scissor->height != o.scissor->height)) return false;
     const ClipNode* a = clip.get();
@@ -1159,9 +1161,12 @@ float srgb_to_linear_f(float v) {
 
 bool clips_background_to_text(const ComputedStyle* style) {
     // The prefixed name is not a registered property, so it is found among
-    // the custom ones by name; only the standard one can be read by id.
+    // the custom ones by name; only the standard one can be read by id. Those
+    // are inherited, and this one must not be.
     static const int standard = CssPropertyRegistry::instance().id_of("background-clip");
-    return (style && style->get(standard) == "text") || get(style, WEVA_PROP("-webkit-background-clip")) == "text";
+    constexpr std::string_view prefixed = "-webkit-background-clip";
+    return style && (style->get(standard) == "text" ||
+                     (style->contains_own(prefixed) && style->get(prefixed) == "text"));
 }
 
 // `filter: blur(<length>)` — the one filter painted; the rest pass through.
@@ -1693,6 +1698,10 @@ struct PaintState {
     // extent per-draw blending can express it (exact where the subtree's
     // draws do not overlap each other).
     BlendMode blend = BlendMode::Normal;
+    // The nearest block with `background-clip: text`, and its border box: the
+    // text below shows that background.
+    BoxId text_clip = kNoBox;
+    Rect text_clip_area;
 };
 
 bool ci_equal(std::string_view a, std::string_view b);
@@ -3149,6 +3158,40 @@ std::vector<BackgroundLayer> layers_of(const Box& b, const PaintContext& paint) 
     return layers;
 }
 
+// Gives glyphs the background of `owner`, whose border box is `area`, under
+// their own colour. Each vertex takes the colour where it lies, so a gradient
+// runs through the text as it would through the box. Of the image layers only
+// the first gradient is used.
+void color_text_from_background(const BoxTree& tree, BoxId owner, const Rect& area, const LinearColor& text_color,
+                                const LayoutContext& ctx, const PaintContext& paint, Mesh* text) {
+    struct Rgba { float r, g, b, a; };
+    const auto over = [](const Rgba& top, const Rgba& under) {
+        const float rest = under.a * (1 - top.a), a = top.a + rest;
+        if (a <= 0) return Rgba{0, 0, 0, 0};
+        return Rgba{(top.r * top.a + under.r * rest) / a, (top.g * top.a + under.g * rest) / a,
+                    (top.b * top.a + under.b * rest) / a, a};
+    };
+    const auto srgb = [](const LinearColor& c) {
+        return Rgba{linear_to_srgb_f(c.r), linear_to_srgb_f(c.g), linear_to_srgb_f(c.b), c.a};
+    };
+    const Box& b = tree[owner];
+    const Rgba own = srgb(text_color), base = srgb(resolve_color(b.style, "background-color"));
+    const std::vector<BackgroundLayer> layers = layers_of(b, paint);
+    const auto gradient = std::find_if(layers.begin(), layers.end(), [](const auto& l) { return l.is_gradient; });
+    const double font_size = font_size_px(b.style, b.parent == kNoBox ? nullptr : tree[b.parent].style, ctx);
+    for (Vertex& v : text->vertices) {
+        Rgba c = base;
+        if (gradient != layers.end()) {
+            float at[4];
+            sample_gradient(gradient->gradient, v.position.x - area.x, v.position.y - area.y,
+                            std::max(1.0, area.width), std::max(1.0, area.height), ctx, font_size, at);
+            c = over({at[0], at[1], at[2], at[3]}, c);
+        }
+        c = over(own, c);
+        v.color = LinearColor(srgb_to_linear_f(c.r), srgb_to_linear_f(c.g), srgb_to_linear_f(c.b), c.a);
+    }
+}
+
 // A blurred text-shadow, done by blurring the run rather than stacking copies
 // of it.
 //
@@ -3672,6 +3715,8 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
             inputs.canvas_element = tree.valid(canvas_owner) ? tree[canvas_owner].element : nullptr;
             inputs.absolute_cb_element = tree.valid(state.absolute_cb) ? tree[state.absolute_cb].element : nullptr;
             inputs.fixed_cb_element = tree.valid(state.fixed_cb) ? tree[state.fixed_cb].element : nullptr;
+            inputs.text_clip_element = tree.valid(state.text_clip) ? tree[state.text_clip].element : nullptr;
+            inputs.text_clip_area = state.text_clip_area;
             if (paint.reuse->replay(id, inputs)) return;
         } else if (paint.reuse->replay(id)) return;
     }
@@ -3948,6 +3993,10 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
     // its border through the mesh; one that clips its background to its text
     // paints it through the glyphs instead (see the text branch).
     const bool clip_text = decorated && b.style && clips_background_to_text(b.style);
+    if (clip_text) {
+        state.text_clip = id;
+        state.text_clip_area = border_box;
+    }
     bool background_done = id == canvas_owner || !decorated || hidden || blurred || clip_text;
     if (!background_done && b.style && b.width > 0 && b.height > 0) {
         std::vector<BackgroundLayer> layers = layers_of(b, paint);
@@ -4207,24 +4256,24 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         std::vector<uint32_t> color_quads;
         build_text_geometry(b.text, x, baseline, b.font_size, text_color, paint, &text, spacing,
                             &run_face, xf, &color_quads);
-        // `background-clip: text`: the run's element paints its gradient
-        // through the glyphs. Each glyph vertex takes the gradient's colour
-        // at its position over the run — right for a run-wide gradient,
-        // approximate for a multi-line one.
-        if (clips_background_to_text(b.style)) {
-            const std::vector<BackgroundLayer> layers = layers_of(b, paint);
-            const BackgroundLayer* grad = nullptr;
-            for (const BackgroundLayer& l : layers) if (l.is_gradient) { grad = &l; break; }
-            if (grad) {
-                for (Vertex& v : text.vertices) {
-                    float c[4];
-                    sample_gradient(grad->gradient, v.position.x - x, v.position.y - y,
-                                    std::max(1.0, b.width), std::max(1.0, b.height), ctx, b.font_size, c);
-                    v.color = LinearColor(srgb_to_linear_f(c[0]), srgb_to_linear_f(c[1]),
-                                          srgb_to_linear_f(c[2]), c[3]);
-                }
+        // `background-clip: text`: the glyphs show the background of the
+        // element that asks for it, which may be any ancestor. An inline one
+        // is a fragment beside the run on its line, not a box around it.
+        BoxId clip_owner = state.text_clip;
+        Rect clip_area = state.text_clip_area;
+        const bool on_line = line != kNoBox && tree[line].kind == BoxKind::Line;
+        for (const ComputedStyle* s = on_line ? b.style : nullptr; s && s != tree[line].style; s = s->inherit_parent()) {
+            if (!clips_background_to_text(s)) continue;
+            for (const BoxId c : tree.children(line)) {
+                const Box& fragment = tree[c];
+                if (fragment.kind != BoxKind::Inline || fragment.style != s) continue;
+                clip_owner = c;
+                clip_area = Rect(origin_x + fragment.x, origin_y + fragment.y, fragment.width, fragment.height);
             }
+            break;
         }
+        if (clip_owner != kNoBox && text_color.a < 1)
+            color_text_from_background(tree, clip_owner, clip_area, text_color, ctx, paint, &text);
         // The rules over the glyphs, so a line-through reads as struck rather
         // than as a rule the text happens to sit near.
         if (const int deco = decoration_flags_of(b.style)) {
