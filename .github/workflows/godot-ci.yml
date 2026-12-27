@@ -103,7 +103,7 @@ jobs:
       - name: Build
         run: cmake --build build-core --parallel 4
       - name: Core, sample mutations, allocation guards and sanitizer controls
-        run: ctest --test-dir build-core --output-on-failure --no-tests=error
+        run: ctest --test-dir build-core --output-on-failure --no-tests=error --parallel 4
       - name: Chrome oracle (core vs tracked Chrome captures)
         if: runner.os == 'Linux'
         run: |

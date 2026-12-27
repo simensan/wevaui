@@ -47,6 +47,7 @@ GODOT_BUILD=${WEVA_BUILD_GODOT:-$HOME/weva/build-godot}
 UNITY_BUILD=${WEVA_BUILD_UNITY:-$HOME/weva/build-unity}
 GODOT=${GODOT_BIN:-$HOME/godot/godot}
 SAMPLES="$ROOT/Tools/oracle/corpus/samples"
+JOBS=$(nproc 2>/dev/null || echo 4)
 # This run's logs and scratch output. Fixed /tmp names let concurrent runs
 # overwrite each other's evidence and were predictable paths on a shared
 # host; the directory is kept, since failed evidence is preserved.
@@ -130,7 +131,7 @@ fi
 # Check process exits, not a trailing success string from a crashed process.
 step "core tests and incremental corpus"
 if WEVA_INCREMENTAL_CORPUS="$SAMPLES" ctest --test-dir "$GCC" \
-        --output-on-failure --no-tests=error > $LOGS/core.log 2>&1; then
+        --output-on-failure --no-tests=error --parallel "$JOBS" > $LOGS/core.log 2>&1; then
     cat $LOGS/core.log
 else
     fail "core tests and incremental corpus"
@@ -151,7 +152,7 @@ if [ -f "$CLANG/CMakeCache.txt" ]; then
         # Include retained/full sample mutations, allocation guards and CLI
         # checks, and require the expected ASan/UBSan positive-control reports.
         if WEVA_INCREMENTAL_CORPUS="$SAMPLES" ctest --test-dir "$CLANG" \
-                --output-on-failure --no-tests=error > $LOGS/sanitizers.log 2>&1; then
+                --output-on-failure --no-tests=error --parallel "$JOBS" > $LOGS/sanitizers.log 2>&1; then
             cat $LOGS/sanitizers.log
         else
             fail "sanitizers"

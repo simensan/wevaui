@@ -79,7 +79,13 @@ target_link_libraries(weva_tests PRIVATE weva)
 # test_hostile_input runs one document on a thread with a small stack.
 find_package(Threads REQUIRED)
 target_link_libraries(weva_tests PRIVATE Threads::Threads)
-add_test(NAME weva_tests COMMAND weva_tests)
+# Several processes, so `ctest -j` is not held up by one of them. The program
+# without arguments still runs everything.
+set(WEVA_TEST_SHARDS 16)
+math(EXPR weva_last_shard "${WEVA_TEST_SHARDS} - 1")
+foreach(shard RANGE ${weva_last_shard})
+    add_test(NAME weva_tests_${shard} COMMAND weva_tests --shard=${shard}/${WEVA_TEST_SHARDS})
+endforeach()
 
 add_executable(weva_style_lookup_allocations test_style_lookup_allocations.cpp)
 target_link_libraries(weva_style_lookup_allocations PRIVATE weva)

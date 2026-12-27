@@ -1,1053 +1,589 @@
-void test_parallel_raster_is_byte_identical();
-void test_queued_rasters_match_inline();
-void test_reduced_blur_matches_full();
-void test_shared_raster_cache();
-void test_html_formatting_reconstruction_matches_chrome();
-void test_hostile_depth_fits_small_stack();
-void test_abi_box_text_survives_text_replacement();
-void test_abi_set_style_is_one_declaration();
-void test_abi_text_direction_chunks();
-void test_hostile_nested_intrinsic_layout();
-void test_hostile_html_depth();
-void test_hostile_formatting_elements();
-void test_hostile_selector_nesting();
-void test_hostile_value_nesting();
-void test_hostile_var_expansion();
-void test_hostile_nth_coefficients();
-void test_hostile_inflate_limit();
-void test_hostile_import_fanout();
-void test_hostile_null_character_reference();
-void test_abi_asset_reader_impossible_size();
-void test_abi_failed_load_keeps_document();
-void test_abi_load_then_pointer_before_update();
-void test_abi_removed_element_is_not_hit();
-void test_abi_snap_state_forgets_removed_container();
-void test_abi_textures_survive_viewport_change();
-void test_abi_select_word_in_disabled_field();
-void test_abi_getters_clear_buffer_on_miss();
-void test_abi_incremental_block_margins();
-void test_abi_hidden_subtree_restyle();
-void test_abi_incremental_positioned_subtree();
-void test_abi_incremental_selector_dependencies();
-void test_abi_incremental_multicol_sizing();
-void test_abi_incremental_collapsed_table_borders();
-void test_abi_incremental_has_range_scopes();
-void test_validity_selectors_chrome();
-void test_range_selectors_chrome();
 #include "check.h"
-void test_arena();
-void test_opaque_gradient_raster_equivalence();
-void test_grapheme_conformance();
-void test_abi_text_editing_boundaries();
-void test_abi_maxlength_insertions();
-void test_abi_maxlength_newlines();
-void test_abi_maxlength_composition();
-void test_abi_text_advances_and_password();
-void test_intern();
-void test_word_motion_over_ascii();
-void test_word_motion_over_punctuation();
-void test_word_motion_over_cjk();
-void test_word_selection_picks_one_unit();
-void test_utf8_walking_never_splits_a_character();
-void test_cjk_classification();
-void test_accented_latin_is_a_word_character();
-void test_geometry();
-void test_dom();
-void test_form_live_defaults();
-void test_select_keyboard_ranges();
-void test_select_pointer_ranges();
-void test_select_display_size();
-void test_select_disabled_dropdown();
-void test_select_retained_paint();
-void test_unicode_typeahead();
-void test_select_typeahead_actions();
-void test_select_labels();
-void test_select_autoscroll();
-void test_text_autoscroll();
-void test_text_autoscroll_lifecycle();
-void test_abi_incremental_text_autoscroll();
-void test_abi_incremental_direct_text();
-void test_abi_incremental_bindings();
-void test_abi_incremental_caret_reuse();
-void test_abi_incremental_keyed_reorder();
-void test_abi_incremental_container_queries();
-void test_abi_incremental_modal_layout();
-void test_abi_inline_fragment_bounds();
-void test_select_autoscroll_lifecycle();
-void test_abi_incremental_select_autoscroll();
-void test_abi_incremental_select_color_scopes();
-void test_abi_incremental_hud_shapes();
-void test_abi_incremental_animated_transforms();
-void test_abi_animated_scale_text_settles();
-void test_abi_form_reset();
-void test_abi_incremental_form_state();
-void test_abi_incremental_backdrop_lifecycle();
-void test_abi_reset_edit_session();
-void test_html();
-void test_html_parser();
-void test_css_tokenizer();
-void test_css_parser();
-void test_css_value();
-void test_css_color();
-void test_css_calc();
-void test_selector();
-void test_selector_has();
-void test_selector_match();
-void test_property_registry();
-void test_computed_style();
-void test_cascade_order();
-void test_cascade_rule_index_equivalence();
-void test_cascade_light_dark();
-void test_cascade_scope();
-void test_cascade_nesting();
-void test_cascade_compute();
-void test_component_expansion();
-void test_component_scoped_styles();
-void test_block_in_inline_empty_fragments();
-void test_letter_spacing_restarts_at_a_line_break();
-void test_variables();
-void test_media_queries();
-void test_container_size_queries();
-void test_container_conditional_cascade();
-void test_supports();
-void test_pseudo_elements();
-void test_match_cache();
-void test_env();
-void test_attr();
-void test_env_attr_in_cascade();
-void test_logical_axes();
-void test_logical_vs_physical_order();
-void test_logical_before_substitution();
-void test_css_property_index();
-void test_easing_curves();
-void test_keyframes_parsing();
-void test_keyframe_sampling();
-void test_keyframes_run();
-void test_time_parsing();
-void test_value_interpolation();
-void test_at_property_descriptor();
-void test_at_property_validate();
-void test_at_property_in_cascade();
-void test_css_wide_keywords();
-void test_revert();
-void test_revert_layer_rollback();
-void test_custom_property_keywords();
-void test_box_tree();
-void test_box_tree_removal();
-void test_box_tree_replace();
-void test_box_tree_move_owns_text();
-void test_box_tree_replacement_recycles_storage();
-void test_box_builder_display();
-void test_box_builder_blockification();
-void test_anonymous_block_wrapping();
-void test_resolve_length();
-void test_resolve_border_width();
-void test_font_size_resolution();
-void test_font_size_inheritance_chain();
-void test_line_height_inheritance();
-void test_box_sides();
-void test_aspect_ratio_and_direction();
-void test_box_model_edges();
-void test_box_model_width();
-void test_intrinsic_width_keywords();
-void test_bidi_reordering();
-void test_box_model_height_and_position();
-void test_auto_margin_centering();
-void test_shorthand_expansion_gap();
-void test_shorthand_tokenizer();
-void test_shorthand_edges();
-void test_anchor_sides();
-void test_anchor_far_edge_properties();
-void test_anchor_size();
-void test_anchor_naming();
-void test_anchor_invalid_falls_back();
-void test_anchor_percentage();
-void test_anchor_registry();
-void test_shorthand_columns();
-void test_shorthand_flex_flow();
-void test_shorthand_text_decoration();
-void test_shorthand_border();
-void test_shorthand_radius_and_axes();
-void test_substitution_defers_expansion();
-void test_block_auto_margins();
-void test_margin_collapse_rules();
-void test_barriers_do_not_collapse();
-void test_auto_height_clamps();
-void test_float_keywords();
-void test_float_context_queries();
-void test_float_placement();
-void test_clear();
-void test_float_bfc_scoping();
-void test_font_metrics();
-void test_whitespace_collapsing();
-void test_line_metrics_and_align();
-void test_shrink_to_fit();
-void test_text_align_justify();
-void test_soft_hyphens();
-void test_inline_layout_reuse();
-void test_form_control_baselines();
-void test_break_all();
-void test_flex_main_axis();
-void test_flex_direction_and_order();
-void test_grid_items();
-void test_grid_areas();
-void test_size_containment();
-void test_multicol();
-void test_writing_mode();
-void test_inline_fragment_edges();
-void test_flex_min_height_is_not_a_definite_height();
-void test_flex_intrinsic_keywords();
-void test_flex_min_max_carry_the_frame();
-void test_flex_auto_margins_on_main_axis();
-void test_flex_column_item_height_is_definite_for_its_content();
-void test_flex_container_min_height_makes_the_main_size_definite();
-void test_grid_named_lines_repeat_and_implicit_tracks();
-void test_grid_line_placement();
-void test_grid_stretch_respects_bounds_and_margins();
-void test_grid_alignment();
-void test_grid_auto_track_contributions();
-void test_absolute_auto_width_shrinks_to_fit();
-void test_absolute_descendant_keeps_its_size_after_the_ancestor();
-void test_shorthand_font();
-void test_flex_fractional_factors_and_padding();
-void test_flex_stretch_is_clamped_by_the_items_min_max();
-void test_flex_row_min_height_is_the_line_cross_size();
-void test_font_family_registry();
-void test_flex_center_is_unsafe();
-void test_grid_item_relaid_in_a_second_pass_drops_the_imposed_height();
-void test_flex_percent_height_against_an_auto_parent_is_indefinite();
-void test_grid_aspect_ratio_border_feedback_preserves_auto_height();
-void test_grid_aspect_ratio_item_stretches_one_axis();
-void test_flex_wrap();
-void test_flex_column_items_do_not_shrink_below_their_content();
-void test_flex_row_items_do_not_shrink_below_their_min_content();
-void test_var_shorthand_expands_at_its_cascade_position();
-void test_max_content_joins_wrapped_lines();
-void test_parent_intrinsic_measurements();
-void test_flex_abspos_child_static_position_follows_alignment();
-void test_grid_track_sizing_functions();
-void test_grid_aspect_ratio_item_takes_the_larger_transfer();
-void test_grid_subgrid();
-void test_grid_inline_atom_percentage_contribution();
-void test_grid_auto_flow_column();
-void test_grid_auto_flow_dense();
-void test_block_in_inline_splitting();
-void test_preserved_newlines_force_line_breaks();
-void test_button_vertical_centering_is_flow_only();
-void test_intrinsic_width_ignores_auto_margins();
-void test_flex_wrap_reverse_flips_item_alignment();
-void test_flex_baseline_items_size_the_line();
-void test_flex_grid_item_formatting_context();
-void test_border_box_floors_at_its_own_frame();
-void test_aspect_ratio_height_respects_box_sizing();
-void test_table_fixed_layout_columns();
-void test_table_border_conflicts();
-void test_table_border_grid();
-void test_table_collapsed_border_paint();
-void test_table_positioned_content_order();
-void test_table_nested_stacking_order();
-void test_table_opacity_stacking();
-void test_positioned_overflow_containing_blocks();
-void test_table_unequal_border_intersections();
-void test_table_collapsed_content_box_width();
-void test_table_border_spacing_and_auto_layout();
-void test_table_colspan_and_rowspan();
-void test_table_cells_stretch_and_vertical_align();
-void test_table_row_groups_and_captions();
-void test_table_visibility_collapse_and_column_hints();
-void test_grid_stretched_rows_feed_back_into_columns();
-void test_image_decode();
-void test_async_images();
-void test_focus_move();
-void test_background_image();
-void test_image_axis_raster_equivalence();
-void test_replaced_image_cache();
-void test_image_background_shared_raster();
-void test_background_size_independence();
-void test_background_no_repeat_tile_edge_supersampled();
-void test_background_blend_and_mask();
-void test_list_style_image();
-void test_background_attachment();
-void test_blur_flat_matches_full();
-void test_blur_matches_scalar();
-void test_replaced_img();
-void test_border_image();
-void test_background_shorthand();
-void test_backdrop_filter_colour();
-void test_backdrop_filter_opacity();
-void test_backdrop_filter_extent();
-void test_backdrop_filter_blur();
-void test_backdrop_filter_reaches_the_backend();
-void test_gradient_parsing();
-void test_gradient_prepared_color_spans();
-void test_paint_gradient_backgrounds_and_canvas();
-void test_text_transform_at_build();
-void test_pseudo_element_boxes();
-void test_pseudo_counters_and_quotes();
-void test_pseudo_content_from_inline_custom_property();
-void test_color_mix();
-void test_modern_colours();
-void test_gradient_calc_stop_position();
-void test_paint_form_control_marks();
-void test_clip_triangles_polygon();
-void test_software_interior_clip_is_invisible();
-void test_paint_clip_path_and_rounded_overflow();
-void test_paint_clip_follows_descendant_transform();
-void test_color_glyphs();
-void test_paint_color_filters();
-void test_box_shadow_blur_falloff();
-void test_blur_and_padded_rasterize();
-void test_paint_transform_3d_projects_to_the_plane();
-void test_paint_individual_transform_properties();
-void test_font_weight_resolution();
-void test_cjk_lines_break_between_characters();
-void test_cjk_kinsoku_prohibitions();
-void test_cjk_does_not_break_latin_runs();
-void test_text_overflow_conditions();
-void test_list_markers();
-void test_list_marker_ordinals();
-void test_marker_pseudo_styles_the_marker();
-void test_flex_flow_reaches_layout();
-void test_text_indent();
-void test_tab_size();
-void test_break_word_keeps_words_whole_when_they_fit();
-void test_overflow_wrap_break_word();
-void test_relative_positioning();
-void test_out_of_flow_relayout();
-void test_deferred_out_of_flow_layout_matches_full();
-void test_tessellate_rect();
-void test_radii_clamping();
-void test_tessellate_border();
-void test_tessellate_border_uneven_widths();
-void test_paint_decorations();
-void test_border_side_colors_and_bevels();
-void test_paint_color_resolution();
-void test_paint_registered_font_families();
-void test_paint_makes_room_in_a_full_glyph_atlas();
-void test_paint_scaled_overflow_culling();
-void test_software_raster_coverage();
-void test_software_blending_and_scissor();
-void test_software_texture_and_robustness();
-void test_stub_font();
-void test_glyph_atlas();
-void test_text_geometry();
-void test_blurred_text_shadow_is_one_blurred_run();
-void test_abi_version_and_lifecycle();
-void test_abi_stylesheet_replacement();
-void test_abi_field_selection_memory();
-void test_abi_selection_default_lifecycle();
-void test_abi_load_and_update();
-void test_abi_markup_reuses_host_sheets();
-void test_abi_incremental_matches_fresh();
-void test_abi_incremental_subtree_sequences();
-void test_abi_incremental_retained_grid_paint();
-void test_abi_transparent_subtrees_defer_paint();
-void test_abi_focus_change_scopes_selector_reach();
-void test_abi_display_change_preserves_descendant_inputs();
-void test_abi_draw_versions();
-void test_abi_decoration_updates();
-void test_abi_incremental_glyph_preparation();
-void test_abi_batched_glyph_preparation();
-void test_abi_incremental_flex_intrinsics();
-void test_abi_incremental_item_box_edges();
-void test_abi_incremental_grid_animation();
-void test_abi_incremental_corpus();
-void test_abi_incremental_selector_reach();
-void test_abi_events();
-void test_abi_caret();
-void test_abi_binding_text();
-void test_abi_binding_reload();
-void test_abi_binding_attributes();
-void test_c_abi_binding_boolean_attributes();
-void test_c_abi_opacity_group_backend_contract();
-void test_abi_binding_classes();
-void test_abi_binding_without_a_source();
-void test_abi_template_content_is_inert();
-void test_abi_binding_value_changes_during_read();
-void test_abi_binding_repeat();
-void test_abi_binding_repeat_scope();
-void test_abi_event_handlers();
-void test_abi_submit_event();
-void test_abi_append_html();
-void test_abi_set_html();
-void test_abi_remove_element();
-void test_abi_query_all();
-void test_abi_scrollbar_appears();
-void test_abi_scrollbar_drag();
-void test_abi_scrollbar_track_click();
-void test_abi_scrollbar_drag_does_not_click();
-void test_abi_scrollbar_drag_snaps_on_release();
-void test_abi_hidden_is_not_a_scroller();
-void test_abi_scroll_keys();
-void test_abi_scroll_keys_yield();
-void test_abi_caret_is_drawn();
-void test_abi_caret_color();
-void test_abi_color_scheme();
-void test_abi_placeholder_and_selection_pseudos();
-void test_abi_position_sticky();
-void test_abi_at_import();
-void test_abi_at_import_paths();
-void test_abi_stylesheet_asset_origins();
-void test_abi_scroll_snap();
-void test_abi_cursor();
-void test_abi_range_click_at_edge();
-void test_abi_stats_and_devtools_hit();
-void test_abi_box_tree();
-void test_abi_reload_html();
-void test_abi_mix_blend_mode();
-void test_abi_html_diagnostics();
-void test_abi_changed_elements();
-void test_abi_bidi_nested_spans();
-void test_abi_safe_area_insets();
-void test_abi_scroll_behavior_smooth();
-void test_abi_individual_transform_hit_test();
-void test_abi_scopes();
-void test_abi_nesting();
-void test_abi_style_elements_and_component_styles();
-void test_abi_textarea_newlines();
-void test_abi_textarea_line_keys();
-void test_abi_textarea_caret();
-void test_abi_selection_keys();
-void test_abi_word_motion_keys();
-void test_abi_word_delete_keys();
-void test_abi_document_extent_keys();
-void test_abi_word_selection_over_cjk();
-void test_abi_undo_groups_typing();
-void test_abi_undo_restores_cursor_and_forgets_scripted_writes();
-void test_abi_undo_is_per_field();
-void test_abi_details_toggles();
-void test_abi_dialog_backdrop();
-void test_abi_dialog_close_notification();
-void test_abi_dialog_cancel_request();
-void test_abi_dialog_cancel_survives_notifications();
-void test_abi_dialog_escape_policy();
-void test_abi_dialog_attribute_open_order();
-void test_abi_dialog_return_values();
-void test_abi_dialog_form_submission();
-void test_abi_dialog_form_submission_overrides();
-void test_abi_dialog_submission_lifecycle();
-void test_form_required_validation();
-void test_form_number_validation();
-void test_abi_email_validation();
-void test_form_length_validation();
-void test_abi_length_validation();
-void test_form_length_edit_origin();
-void test_form_temporal_values();
-void test_form_number_edit_buffer();
-void test_abi_number_edit_history();
-void test_form_number_filter();
-void test_abi_temporal_constraints();
-void test_abi_url_validation();
-void test_form_custom_validity();
-void test_abi_custom_validity();
-void test_abi_validity_snapshot();
-void test_abi_explicit_validity();
-void test_abi_interaction_version();
-void test_abi_range_directions();
-void test_number_keyboard_steps();
-void test_abi_invalid_reporting_lifecycle();
-void test_abi_number_submission();
-void test_abi_required_submission();
-void test_abi_dialog_submission_handler_mutations();
-void test_abi_bound_dialog_open_order();
-void test_abi_label_activates_its_control();
-void test_abi_label_forwarding_edge_cases();
-void test_abi_popover_trigger();
-void test_abi_popover_target_action();
-void test_abi_popover_light_dismiss();
-void test_abi_popover_light_dismiss_after_trigger();
-void test_abi_popover_escape_walks_the_stack();
-void test_abi_title_shows_a_tooltip();
-void test_abi_tooltip_dismissal();
-void test_abi_paint_cull_keeps_reaching_shadows();
-void test_abi_secondary_button_does_not_activate();
-void test_abi_context_menu_event();
-void test_abi_hover_within_an_ancestor_keeps_its_rules();
-void test_abi_hover_reach_inside_has();
-void test_abi_text_decoration_variants();
-void test_abi_text_decoration_styles();
-void test_abi_text_decoration_shorthand_paints();
-void test_abi_row_identity();
-void test_binding_prepared_rows();
-void test_abi_selection_replaces();
-void test_abi_selection_is_drawn();
-void test_abi_double_click_selects_word();
-void test_abi_select_opens_and_chooses();
-void test_abi_select_cancels();
-void test_abi_select_keys();
-void test_abi_select_reflects_choice();
-void test_abi_select_long_list_scrolls();
-void test_abi_checkbox_draws_a_tick();
-void test_abi_list_box_multiple();
-void test_abi_form_pseudo_classes();
-void test_abi_radio_group();
-void test_abi_text_field_editing();
-void test_abi_set_value_round_trips();
-void test_abi_tab_navigation();
-void test_abi_embedded_focus_and_text();
-void test_abi_key_repeat();
-void test_abi_double_click();
-void test_abi_text_properties();
-void test_abi_font_family_names();
-void test_abi_keyboard_activation();
-void test_abi_ime_composition();
-void test_abi_ime_external_mutation();
-void test_abi_event_text_payload();
-void test_abi_ime_lifecycle();
-void test_abi_ime_candidate();
-void test_abi_deferred_paint_geometry();
-void test_abi_ime_caret_geometry();
-void test_abi_implicit_submission();
-void test_abi_radio_keyboard_navigation();
-void test_abi_range_keyboard();
-void test_abi_tabindex_order();
-void test_abi_keyboard_events();
-void test_abi_text_input();
-void test_abi_element_contains();
-void test_abi_set_text();
-void test_abi_hit_testing();
-void test_abi_hit_testing_opt_out();
-void test_abi_hover_active_focus();
-void test_abi_transition_runs();
-void test_transition_shorthand_lists();
-void test_abi_query_and_bounds();
-void test_abi_attributes_and_text();
-void test_abi_viewport_and_restyle();
-void test_abi_content_size();
-void test_abi_host_render_backend();
-void test_abi_partial_backend_degrades();
-void test_abi_registered_font_families();
-void test_abi_layout_dump_and_leading();
-void test_abi_tooling_surface();
-void test_abi_font_and_renderer_replacement();
-void test_abi_positioned_font_shaping();
-void test_abi_shape_cache_retains_hot_labels();
-void test_abi_shape_cache_bounds_long_labels();
-int main() {
-    test_arena();
-    test_grapheme_conformance();
-    test_abi_text_editing_boundaries();
-    test_abi_maxlength_insertions();
-    test_abi_maxlength_newlines();
-    test_abi_maxlength_composition();
-    test_abi_text_advances_and_password();
-    test_intern();
-    test_word_motion_over_ascii();
-    test_word_motion_over_punctuation();
-    test_word_motion_over_cjk();
-    test_word_selection_picks_one_unit();
-    test_utf8_walking_never_splits_a_character();
-    test_cjk_classification();
-    test_accented_latin_is_a_word_character();
-    test_geometry();
-    test_dom();
-    test_validity_selectors_chrome();
-    test_range_selectors_chrome();
-    test_form_live_defaults();
-    test_select_keyboard_ranges();
-    test_select_pointer_ranges();
-    test_select_display_size();
-    test_select_disabled_dropdown();
-    test_select_retained_paint();
-    test_unicode_typeahead();
-    test_select_typeahead_actions();
-    test_select_labels();
-    test_select_autoscroll();
-    test_text_autoscroll();
-    test_text_autoscroll_lifecycle();
-    test_abi_incremental_text_autoscroll();
-    test_abi_incremental_direct_text();
-    test_abi_incremental_bindings();
-    test_abi_incremental_caret_reuse();
-    test_abi_incremental_keyed_reorder();
-    test_abi_incremental_container_queries();
-    test_abi_incremental_modal_layout();
-    test_abi_inline_fragment_bounds();
-    test_select_autoscroll_lifecycle();
-    test_abi_incremental_select_autoscroll();
-    test_abi_incremental_block_margins();
-    test_abi_hidden_subtree_restyle();
-    test_abi_incremental_positioned_subtree();
-    test_abi_incremental_selector_dependencies();
-    test_abi_incremental_multicol_sizing();
-    test_abi_incremental_collapsed_table_borders();
-    test_abi_incremental_has_range_scopes();
-    test_abi_incremental_select_color_scopes();
-    test_abi_incremental_hud_shapes();
-    test_abi_incremental_animated_transforms();
-    test_abi_animated_scale_text_settles();
-    test_abi_form_reset();
-    test_abi_incremental_form_state();
-    test_abi_incremental_backdrop_lifecycle();
-    test_abi_reset_edit_session();
-    test_html();
-    test_html_parser();
-    test_css_tokenizer();
-    test_css_parser();
-    test_css_value();
-    test_css_color();
-    test_css_calc();
-    test_selector();
-    test_selector_has();
-    test_selector_match();
-    test_property_registry();
-    test_computed_style();
-    test_cascade_order();
-    test_cascade_rule_index_equivalence();
-    test_cascade_light_dark();
-    test_cascade_scope();
-    test_cascade_nesting();
-    test_cascade_compute();
-    test_component_expansion();
-    test_component_scoped_styles();
-    test_block_in_inline_empty_fragments();
-    test_letter_spacing_restarts_at_a_line_break();
-    test_variables();
-    test_media_queries();
-    test_container_size_queries();
-    test_container_conditional_cascade();
-    test_supports();
-    test_pseudo_elements();
-    test_match_cache();
-    test_env();
-    test_attr();
-    test_env_attr_in_cascade();
-    test_logical_axes();
-    test_logical_vs_physical_order();
-    test_logical_before_substitution();
-    test_css_property_index();
-    test_easing_curves();
-    test_keyframes_parsing();
-    test_keyframe_sampling();
-    test_keyframes_run();
-    test_time_parsing();
-    test_value_interpolation();
-    test_at_property_descriptor();
-    test_at_property_validate();
-    test_at_property_in_cascade();
-    test_css_wide_keywords();
-    test_revert();
-    test_revert_layer_rollback();
-    test_custom_property_keywords();
-    test_box_tree();
-    test_box_tree_removal();
-    test_box_tree_replace();
-    test_box_tree_move_owns_text();
-    test_box_tree_replacement_recycles_storage();
-    test_box_builder_display();
-    test_box_builder_blockification();
-    test_anonymous_block_wrapping();
-    test_resolve_length();
-    test_resolve_border_width();
-    test_font_size_resolution();
-    test_font_size_inheritance_chain();
-    test_line_height_inheritance();
-    test_box_sides();
-    test_aspect_ratio_and_direction();
-    test_box_model_edges();
-    test_box_model_width();
-    test_intrinsic_width_keywords();
-    test_bidi_reordering();
-    test_box_model_height_and_position();
-    test_auto_margin_centering();
-    test_shorthand_expansion_gap();
-    test_shorthand_tokenizer();
-    test_shorthand_edges();
-    test_anchor_sides();
-    test_anchor_far_edge_properties();
-    test_anchor_size();
-    test_anchor_naming();
-    test_anchor_invalid_falls_back();
-    test_anchor_percentage();
-    test_anchor_registry();
-    test_shorthand_columns();
-    test_shorthand_flex_flow();
-    test_shorthand_text_decoration();
-    test_shorthand_border();
-    test_shorthand_radius_and_axes();
-    test_substitution_defers_expansion();
-    test_block_auto_margins();
-    test_margin_collapse_rules();
-    test_barriers_do_not_collapse();
-    test_auto_height_clamps();
-    test_float_keywords();
-    test_float_context_queries();
-    test_float_placement();
-    test_clear();
-    test_float_bfc_scoping();
-    test_font_metrics();
-    test_whitespace_collapsing();
-    test_line_metrics_and_align();
-    test_shrink_to_fit();
-    test_text_align_justify();
-    test_soft_hyphens();
-    test_inline_layout_reuse();
-    test_form_control_baselines();
-    test_break_all();
-    test_flex_main_axis();
-    test_flex_direction_and_order();
-    test_grid_items();
-    test_grid_areas();
-    test_size_containment();
-    test_multicol();
-    test_writing_mode();
-    test_inline_fragment_edges();
-    test_flex_min_height_is_not_a_definite_height();
-    test_flex_intrinsic_keywords();
-    test_flex_min_max_carry_the_frame();
-    test_flex_auto_margins_on_main_axis();
-    test_flex_column_item_height_is_definite_for_its_content();
-    test_flex_container_min_height_makes_the_main_size_definite();
-    test_grid_named_lines_repeat_and_implicit_tracks();
-    test_grid_line_placement();
-    test_grid_stretch_respects_bounds_and_margins();
-    test_grid_alignment();
-    test_grid_auto_track_contributions();
-    test_absolute_auto_width_shrinks_to_fit();
-    test_absolute_descendant_keeps_its_size_after_the_ancestor();
-    test_shorthand_font();
-    test_flex_fractional_factors_and_padding();
-    test_flex_stretch_is_clamped_by_the_items_min_max();
-    test_flex_row_min_height_is_the_line_cross_size();
-    test_font_family_registry();
-    test_flex_center_is_unsafe();
-    test_grid_item_relaid_in_a_second_pass_drops_the_imposed_height();
-    test_flex_percent_height_against_an_auto_parent_is_indefinite();
-    test_grid_aspect_ratio_border_feedback_preserves_auto_height();
-    test_grid_aspect_ratio_item_stretches_one_axis();
-    test_flex_wrap();
-    test_flex_column_items_do_not_shrink_below_their_content();
-    test_flex_row_items_do_not_shrink_below_their_min_content();
-    test_var_shorthand_expands_at_its_cascade_position();
-    test_max_content_joins_wrapped_lines();
-    test_parent_intrinsic_measurements();
-    test_flex_abspos_child_static_position_follows_alignment();
-    test_grid_track_sizing_functions();
-    test_grid_aspect_ratio_item_takes_the_larger_transfer();
-    test_grid_subgrid();
-    test_grid_inline_atom_percentage_contribution();
-    test_grid_auto_flow_column();
-    test_grid_auto_flow_dense();
-    test_block_in_inline_splitting();
-    test_preserved_newlines_force_line_breaks();
-    test_button_vertical_centering_is_flow_only();
-    test_intrinsic_width_ignores_auto_margins();
-    test_flex_wrap_reverse_flips_item_alignment();
-    test_flex_baseline_items_size_the_line();
-    test_flex_grid_item_formatting_context();
-    test_border_box_floors_at_its_own_frame();
-    test_aspect_ratio_height_respects_box_sizing();
-    test_table_fixed_layout_columns();
-    test_table_border_conflicts();
-    test_table_border_grid();
-    test_table_collapsed_border_paint();
-    test_table_positioned_content_order();
-    test_table_nested_stacking_order();
-    test_table_opacity_stacking();
-    test_positioned_overflow_containing_blocks();
-    test_table_unequal_border_intersections();
-    test_table_collapsed_content_box_width();
-    test_table_border_spacing_and_auto_layout();
-    test_table_colspan_and_rowspan();
-    test_table_cells_stretch_and_vertical_align();
-    test_table_row_groups_and_captions();
-    test_table_visibility_collapse_and_column_hints();
-    test_grid_stretched_rows_feed_back_into_columns();
-    test_image_decode();
-    test_async_images();
-    test_focus_move();
-    test_background_image();
-    test_image_axis_raster_equivalence();
-    test_replaced_image_cache();
-    test_image_background_shared_raster();
-    test_background_size_independence();
-    test_background_no_repeat_tile_edge_supersampled();
-    test_background_blend_and_mask();
-    test_list_style_image();
-    test_background_attachment();
-    test_blur_flat_matches_full();
-    test_blur_matches_scalar();
-    test_replaced_img();
-    test_border_image();
-    test_background_shorthand();
-    test_backdrop_filter_colour();
-    test_backdrop_filter_opacity();
-    test_backdrop_filter_extent();
-    test_backdrop_filter_blur();
-    test_backdrop_filter_reaches_the_backend();
-    test_gradient_parsing();
-    test_gradient_prepared_color_spans();
-    test_paint_gradient_backgrounds_and_canvas();
-    test_text_transform_at_build();
-    test_pseudo_element_boxes();
-    test_pseudo_counters_and_quotes();
-    test_pseudo_content_from_inline_custom_property();
-    test_color_mix();
-    test_modern_colours();
-    test_gradient_calc_stop_position();
-    test_paint_form_control_marks();
-    test_clip_triangles_polygon();
-    test_software_interior_clip_is_invisible();
-    test_paint_clip_path_and_rounded_overflow();
-    test_paint_clip_follows_descendant_transform();
-    test_color_glyphs();
-    test_paint_color_filters();
-    test_box_shadow_blur_falloff();
-    test_blur_and_padded_rasterize();
-    test_paint_transform_3d_projects_to_the_plane();
-    test_paint_individual_transform_properties();
-    test_font_weight_resolution();
-    test_cjk_lines_break_between_characters();
-    test_cjk_kinsoku_prohibitions();
-    test_cjk_does_not_break_latin_runs();
-    test_text_overflow_conditions();
-    test_list_markers();
-    test_list_marker_ordinals();
-    test_marker_pseudo_styles_the_marker();
-    test_flex_flow_reaches_layout();
-    test_text_indent();
-    test_tab_size();
-    test_break_word_keeps_words_whole_when_they_fit();
-    test_overflow_wrap_break_word();
-    test_relative_positioning();
-    test_out_of_flow_relayout();
-    test_deferred_out_of_flow_layout_matches_full();
-    test_tessellate_rect();
-    test_radii_clamping();
-    test_tessellate_border();
-    test_tessellate_border_uneven_widths();
-    test_paint_decorations();
-    test_border_side_colors_and_bevels();
-    test_paint_color_resolution();
-    test_paint_registered_font_families();
-    test_paint_makes_room_in_a_full_glyph_atlas();
-    test_paint_scaled_overflow_culling();
-    test_software_raster_coverage();
-    test_software_blending_and_scissor();
-    test_software_texture_and_robustness();
-    test_stub_font();
-    test_glyph_atlas();
-    test_text_geometry();
-    test_blurred_text_shadow_is_one_blurred_run();
-    test_abi_version_and_lifecycle();
-    test_abi_stylesheet_replacement();
-    test_abi_field_selection_memory();
-    test_abi_selection_default_lifecycle();
-    test_abi_load_and_update();
-    test_abi_markup_reuses_host_sheets();
-    test_abi_incremental_matches_fresh();
-    test_abi_incremental_subtree_sequences();
-    test_abi_incremental_retained_grid_paint();
-    test_abi_transparent_subtrees_defer_paint();
-    test_abi_focus_change_scopes_selector_reach();
-    test_abi_display_change_preserves_descendant_inputs();
-    test_abi_draw_versions();
-    test_abi_decoration_updates();
-    test_abi_incremental_glyph_preparation();
-    test_abi_batched_glyph_preparation();
-    test_abi_incremental_flex_intrinsics();
-    test_abi_incremental_item_box_edges();
-    test_abi_incremental_grid_animation();
-    test_abi_incremental_corpus();
-    test_abi_incremental_selector_reach();
-    test_abi_events();
-    test_abi_caret();
-    test_abi_binding_text();
-    test_abi_binding_reload();
-    test_abi_binding_attributes();
-    test_c_abi_binding_boolean_attributes();
-    test_c_abi_opacity_group_backend_contract();
-    test_abi_binding_classes();
-    test_abi_binding_without_a_source();
-    test_abi_template_content_is_inert();
-    test_abi_binding_value_changes_during_read();
-    test_abi_binding_repeat();
-    test_abi_binding_repeat_scope();
-    test_abi_event_handlers();
-    test_abi_submit_event();
-    test_abi_append_html();
-    test_abi_set_html();
-    test_abi_remove_element();
-    test_abi_query_all();
-    test_abi_scrollbar_appears();
-    test_abi_scrollbar_drag();
-    test_abi_scrollbar_track_click();
-    test_abi_scrollbar_drag_does_not_click();
-    test_abi_scrollbar_drag_snaps_on_release();
-    test_abi_hidden_is_not_a_scroller();
-    test_abi_scroll_keys();
-    test_abi_scroll_keys_yield();
-    test_abi_caret_is_drawn();
-    test_abi_caret_color();
-    test_abi_color_scheme();
-    test_abi_placeholder_and_selection_pseudos();
-    test_abi_position_sticky();
-    test_abi_at_import();
-    test_abi_at_import_paths();
-    test_abi_stylesheet_asset_origins();
-    test_abi_scroll_snap();
-    test_abi_cursor();
-    test_abi_range_click_at_edge();
-    test_abi_stats_and_devtools_hit();
-    test_abi_box_tree();
-    test_abi_reload_html();
-    test_abi_mix_blend_mode();
-    test_abi_html_diagnostics();
-    test_abi_changed_elements();
-    test_abi_bidi_nested_spans();
-    test_abi_safe_area_insets();
-    test_abi_scroll_behavior_smooth();
-    test_abi_individual_transform_hit_test();
-    test_abi_scopes();
-    test_abi_nesting();
-    test_abi_style_elements_and_component_styles();
-    test_abi_textarea_newlines();
-    test_abi_textarea_line_keys();
-    test_abi_textarea_caret();
-    test_abi_selection_keys();
-    test_abi_word_motion_keys();
-    test_abi_word_delete_keys();
-    test_abi_document_extent_keys();
-    test_abi_word_selection_over_cjk();
-    test_abi_undo_groups_typing();
-    test_abi_undo_restores_cursor_and_forgets_scripted_writes();
-    test_abi_undo_is_per_field();
-    test_abi_details_toggles();
-    test_abi_dialog_backdrop();
-    test_abi_dialog_close_notification();
-    test_abi_dialog_cancel_request();
-    test_abi_dialog_cancel_survives_notifications();
-    test_abi_dialog_escape_policy();
-    test_abi_dialog_attribute_open_order();
-    test_abi_dialog_return_values();
-    test_abi_dialog_form_submission();
-    test_abi_dialog_form_submission_overrides();
-    test_abi_dialog_submission_lifecycle();
-    test_form_required_validation();
-    test_form_number_validation();
-    test_abi_email_validation();
-    test_form_length_validation();
-    test_abi_length_validation();
-    test_form_length_edit_origin();
-    test_form_temporal_values();
-    test_form_number_edit_buffer();
-    test_abi_number_edit_history();
-    test_form_number_filter();
-    test_abi_temporal_constraints();
-    test_abi_url_validation();
-    test_form_custom_validity();
-    test_abi_custom_validity();
-    test_abi_validity_snapshot();
-    test_abi_explicit_validity();
-    test_abi_interaction_version();
-    test_abi_range_directions();
-    test_number_keyboard_steps();
-    test_abi_invalid_reporting_lifecycle();
-    test_abi_number_submission();
-    test_abi_required_submission();
-    test_abi_dialog_submission_handler_mutations();
-    test_abi_bound_dialog_open_order();
-    test_abi_label_activates_its_control();
-    test_abi_label_forwarding_edge_cases();
-    test_abi_popover_trigger();
-    test_abi_popover_target_action();
-    test_abi_popover_light_dismiss();
-    test_abi_popover_light_dismiss_after_trigger();
-    test_abi_popover_escape_walks_the_stack();
-    test_abi_title_shows_a_tooltip();
-    test_abi_tooltip_dismissal();
-    test_abi_paint_cull_keeps_reaching_shadows();
-    test_abi_secondary_button_does_not_activate();
-    test_abi_context_menu_event();
-    test_abi_hover_within_an_ancestor_keeps_its_rules();
-    test_abi_hover_reach_inside_has();
-    test_abi_text_decoration_variants();
-    test_abi_text_decoration_styles();
-    test_abi_text_decoration_shorthand_paints();
-    test_abi_row_identity();
-    test_binding_prepared_rows();
-    test_abi_selection_replaces();
-    test_abi_selection_is_drawn();
-    test_abi_double_click_selects_word();
-    test_abi_select_opens_and_chooses();
-    test_abi_select_cancels();
-    test_abi_select_keys();
-    test_abi_select_reflects_choice();
-    test_abi_select_long_list_scrolls();
-    test_abi_checkbox_draws_a_tick();
-    test_abi_list_box_multiple();
-    test_abi_form_pseudo_classes();
-    test_abi_radio_group();
-    test_abi_text_field_editing();
-    test_abi_set_value_round_trips();
-    test_abi_tab_navigation();
-    test_abi_embedded_focus_and_text();
-    test_abi_key_repeat();
-    test_abi_double_click();
-    test_abi_text_properties();
-    test_abi_font_family_names();
-    test_abi_keyboard_activation();
-    test_abi_ime_composition();
-    test_abi_ime_external_mutation();
-    test_abi_event_text_payload();
-    test_abi_ime_lifecycle();
-    test_abi_ime_candidate();
-    test_abi_deferred_paint_geometry();
-    test_abi_ime_caret_geometry();
-    test_abi_implicit_submission();
-    test_abi_radio_keyboard_navigation();
-    test_abi_range_keyboard();
-    test_abi_tabindex_order();
-    test_abi_keyboard_events();
-    test_abi_text_input();
-    test_abi_element_contains();
-    test_abi_set_text();
-    test_abi_hit_testing();
-    test_abi_hit_testing_opt_out();
-    test_abi_hover_active_focus();
-    test_abi_transition_runs();
-    test_transition_shorthand_lists();
-    test_abi_query_and_bounds();
-    test_abi_attributes_and_text();
-    test_abi_viewport_and_restyle();
-    test_abi_content_size();
-    test_abi_host_render_backend();
-    test_abi_partial_backend_degrades();
-    test_abi_registered_font_families();
-    test_abi_layout_dump_and_leading();
-    test_abi_tooling_surface();
-    test_abi_font_and_renderer_replacement();
-    test_abi_positioned_font_shaping();
-    test_abi_shape_cache_retains_hot_labels();
-    test_abi_shape_cache_bounds_long_labels();
-    test_abi_failed_load_keeps_document();
-    test_abi_load_then_pointer_before_update();
-    test_abi_removed_element_is_not_hit();
-    test_abi_snap_state_forgets_removed_container();
-    test_abi_textures_survive_viewport_change();
-    test_abi_select_word_in_disabled_field();
-    test_abi_getters_clear_buffer_on_miss();
-    test_abi_asset_reader_impossible_size();
-    test_hostile_html_depth();
-    test_hostile_formatting_elements();
-    test_hostile_selector_nesting();
-    test_hostile_value_nesting();
-    test_hostile_var_expansion();
-    test_hostile_nth_coefficients();
-    test_hostile_inflate_limit();
-    test_hostile_import_fanout();
-    test_hostile_null_character_reference();
-    test_abi_box_text_survives_text_replacement();
-    test_abi_set_style_is_one_declaration();
-    test_abi_text_direction_chunks();
-    test_hostile_nested_intrinsic_layout();
-    test_hostile_depth_fits_small_stack();
-    test_html_formatting_reconstruction_matches_chrome();
-    test_opaque_gradient_raster_equivalence();
-    test_parallel_raster_is_byte_identical();
-    test_queued_rasters_match_inline();
-    test_reduced_blur_matches_full();
-    test_shared_raster_cache();
-    std::printf("%d checks, %d failures\n", wevatest::checks, wevatest::failures);
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+
+// Every test of the suite, once: the list declares them and runs them.
+#define WEVA_TESTS(X) \
+    X(test_arena) \
+    X(test_grapheme_conformance) \
+    X(test_abi_text_editing_boundaries) \
+    X(test_abi_maxlength_insertions) \
+    X(test_abi_maxlength_newlines) \
+    X(test_abi_maxlength_composition) \
+    X(test_abi_text_advances_and_password) \
+    X(test_intern) \
+    X(test_word_motion_over_ascii) \
+    X(test_word_motion_over_punctuation) \
+    X(test_word_motion_over_cjk) \
+    X(test_word_selection_picks_one_unit) \
+    X(test_utf8_walking_never_splits_a_character) \
+    X(test_cjk_classification) \
+    X(test_accented_latin_is_a_word_character) \
+    X(test_geometry) \
+    X(test_dom) \
+    X(test_validity_selectors_chrome) \
+    X(test_range_selectors_chrome) \
+    X(test_form_live_defaults) \
+    X(test_select_keyboard_ranges) \
+    X(test_select_pointer_ranges) \
+    X(test_select_display_size) \
+    X(test_select_disabled_dropdown) \
+    X(test_select_retained_paint) \
+    X(test_unicode_typeahead) \
+    X(test_select_typeahead_actions) \
+    X(test_select_labels) \
+    X(test_select_autoscroll) \
+    X(test_text_autoscroll) \
+    X(test_text_autoscroll_lifecycle) \
+    X(test_abi_incremental_text_autoscroll) \
+    X(test_abi_incremental_direct_text) \
+    X(test_abi_incremental_bindings) \
+    X(test_abi_incremental_caret_reuse) \
+    X(test_abi_incremental_keyed_reorder) \
+    X(test_abi_incremental_container_queries) \
+    X(test_abi_incremental_modal_layout) \
+    X(test_abi_inline_fragment_bounds) \
+    X(test_select_autoscroll_lifecycle) \
+    X(test_abi_incremental_select_autoscroll) \
+    X(test_abi_incremental_block_margins) \
+    X(test_abi_hidden_subtree_restyle) \
+    X(test_abi_incremental_positioned_subtree) \
+    X(test_abi_incremental_selector_dependencies) \
+    X(test_abi_incremental_multicol_sizing) \
+    X(test_abi_incremental_collapsed_table_borders) \
+    X(test_abi_incremental_has_range_scopes) \
+    X(test_abi_incremental_select_color_scopes) \
+    X(test_abi_incremental_hud_shapes) \
+    X(test_abi_incremental_animated_transforms) \
+    X(test_abi_animated_scale_text_settles) \
+    X(test_abi_form_reset) \
+    X(test_abi_incremental_form_state) \
+    X(test_abi_incremental_backdrop_lifecycle) \
+    X(test_abi_reset_edit_session) \
+    X(test_html) \
+    X(test_html_parser) \
+    X(test_css_tokenizer) \
+    X(test_css_parser) \
+    X(test_css_value) \
+    X(test_css_color) \
+    X(test_css_calc) \
+    X(test_selector) \
+    X(test_selector_has) \
+    X(test_selector_match) \
+    X(test_property_registry) \
+    X(test_computed_style) \
+    X(test_cascade_order) \
+    X(test_cascade_rule_index_equivalence) \
+    X(test_cascade_light_dark) \
+    X(test_cascade_scope) \
+    X(test_cascade_nesting) \
+    X(test_cascade_compute) \
+    X(test_component_expansion) \
+    X(test_component_scoped_styles) \
+    X(test_block_in_inline_empty_fragments) \
+    X(test_letter_spacing_restarts_at_a_line_break) \
+    X(test_variables) \
+    X(test_media_queries) \
+    X(test_container_size_queries) \
+    X(test_container_conditional_cascade) \
+    X(test_supports) \
+    X(test_pseudo_elements) \
+    X(test_match_cache) \
+    X(test_env) \
+    X(test_attr) \
+    X(test_env_attr_in_cascade) \
+    X(test_logical_axes) \
+    X(test_logical_vs_physical_order) \
+    X(test_logical_before_substitution) \
+    X(test_css_property_index) \
+    X(test_easing_curves) \
+    X(test_keyframes_parsing) \
+    X(test_keyframe_sampling) \
+    X(test_keyframes_run) \
+    X(test_time_parsing) \
+    X(test_value_interpolation) \
+    X(test_at_property_descriptor) \
+    X(test_at_property_validate) \
+    X(test_at_property_in_cascade) \
+    X(test_css_wide_keywords) \
+    X(test_revert) \
+    X(test_revert_layer_rollback) \
+    X(test_custom_property_keywords) \
+    X(test_box_tree) \
+    X(test_box_tree_removal) \
+    X(test_box_tree_replace) \
+    X(test_box_tree_move_owns_text) \
+    X(test_box_tree_replacement_recycles_storage) \
+    X(test_box_builder_display) \
+    X(test_box_builder_blockification) \
+    X(test_anonymous_block_wrapping) \
+    X(test_resolve_length) \
+    X(test_resolve_border_width) \
+    X(test_font_size_resolution) \
+    X(test_font_size_inheritance_chain) \
+    X(test_line_height_inheritance) \
+    X(test_box_sides) \
+    X(test_aspect_ratio_and_direction) \
+    X(test_box_model_edges) \
+    X(test_box_model_width) \
+    X(test_intrinsic_width_keywords) \
+    X(test_bidi_reordering) \
+    X(test_box_model_height_and_position) \
+    X(test_auto_margin_centering) \
+    X(test_shorthand_expansion_gap) \
+    X(test_shorthand_tokenizer) \
+    X(test_shorthand_edges) \
+    X(test_anchor_sides) \
+    X(test_anchor_far_edge_properties) \
+    X(test_anchor_size) \
+    X(test_anchor_naming) \
+    X(test_anchor_invalid_falls_back) \
+    X(test_anchor_percentage) \
+    X(test_anchor_registry) \
+    X(test_shorthand_columns) \
+    X(test_shorthand_flex_flow) \
+    X(test_shorthand_text_decoration) \
+    X(test_shorthand_border) \
+    X(test_shorthand_radius_and_axes) \
+    X(test_substitution_defers_expansion) \
+    X(test_block_auto_margins) \
+    X(test_margin_collapse_rules) \
+    X(test_barriers_do_not_collapse) \
+    X(test_auto_height_clamps) \
+    X(test_float_keywords) \
+    X(test_float_context_queries) \
+    X(test_float_placement) \
+    X(test_clear) \
+    X(test_float_bfc_scoping) \
+    X(test_font_metrics) \
+    X(test_whitespace_collapsing) \
+    X(test_line_metrics_and_align) \
+    X(test_shrink_to_fit) \
+    X(test_text_align_justify) \
+    X(test_soft_hyphens) \
+    X(test_inline_layout_reuse) \
+    X(test_form_control_baselines) \
+    X(test_break_all) \
+    X(test_flex_main_axis) \
+    X(test_flex_direction_and_order) \
+    X(test_grid_items) \
+    X(test_grid_areas) \
+    X(test_size_containment) \
+    X(test_multicol) \
+    X(test_writing_mode) \
+    X(test_inline_fragment_edges) \
+    X(test_flex_min_height_is_not_a_definite_height) \
+    X(test_flex_intrinsic_keywords) \
+    X(test_flex_min_max_carry_the_frame) \
+    X(test_flex_auto_margins_on_main_axis) \
+    X(test_flex_column_item_height_is_definite_for_its_content) \
+    X(test_flex_container_min_height_makes_the_main_size_definite) \
+    X(test_grid_named_lines_repeat_and_implicit_tracks) \
+    X(test_grid_line_placement) \
+    X(test_grid_stretch_respects_bounds_and_margins) \
+    X(test_grid_alignment) \
+    X(test_grid_auto_track_contributions) \
+    X(test_absolute_auto_width_shrinks_to_fit) \
+    X(test_absolute_descendant_keeps_its_size_after_the_ancestor) \
+    X(test_shorthand_font) \
+    X(test_flex_fractional_factors_and_padding) \
+    X(test_flex_stretch_is_clamped_by_the_items_min_max) \
+    X(test_flex_row_min_height_is_the_line_cross_size) \
+    X(test_font_family_registry) \
+    X(test_flex_center_is_unsafe) \
+    X(test_grid_item_relaid_in_a_second_pass_drops_the_imposed_height) \
+    X(test_flex_percent_height_against_an_auto_parent_is_indefinite) \
+    X(test_grid_aspect_ratio_border_feedback_preserves_auto_height) \
+    X(test_grid_aspect_ratio_item_stretches_one_axis) \
+    X(test_flex_wrap) \
+    X(test_flex_column_items_do_not_shrink_below_their_content) \
+    X(test_flex_row_items_do_not_shrink_below_their_min_content) \
+    X(test_var_shorthand_expands_at_its_cascade_position) \
+    X(test_max_content_joins_wrapped_lines) \
+    X(test_parent_intrinsic_measurements) \
+    X(test_flex_abspos_child_static_position_follows_alignment) \
+    X(test_grid_track_sizing_functions) \
+    X(test_grid_aspect_ratio_item_takes_the_larger_transfer) \
+    X(test_grid_subgrid) \
+    X(test_grid_inline_atom_percentage_contribution) \
+    X(test_grid_auto_flow_column) \
+    X(test_grid_auto_flow_dense) \
+    X(test_block_in_inline_splitting) \
+    X(test_preserved_newlines_force_line_breaks) \
+    X(test_button_vertical_centering_is_flow_only) \
+    X(test_intrinsic_width_ignores_auto_margins) \
+    X(test_flex_wrap_reverse_flips_item_alignment) \
+    X(test_flex_baseline_items_size_the_line) \
+    X(test_flex_grid_item_formatting_context) \
+    X(test_border_box_floors_at_its_own_frame) \
+    X(test_aspect_ratio_height_respects_box_sizing) \
+    X(test_table_fixed_layout_columns) \
+    X(test_table_border_conflicts) \
+    X(test_table_border_grid) \
+    X(test_table_collapsed_border_paint) \
+    X(test_table_positioned_content_order) \
+    X(test_table_nested_stacking_order) \
+    X(test_table_opacity_stacking) \
+    X(test_positioned_overflow_containing_blocks) \
+    X(test_table_unequal_border_intersections) \
+    X(test_table_collapsed_content_box_width) \
+    X(test_table_border_spacing_and_auto_layout) \
+    X(test_table_colspan_and_rowspan) \
+    X(test_table_cells_stretch_and_vertical_align) \
+    X(test_table_row_groups_and_captions) \
+    X(test_table_visibility_collapse_and_column_hints) \
+    X(test_grid_stretched_rows_feed_back_into_columns) \
+    X(test_image_decode) \
+    X(test_async_images) \
+    X(test_focus_move) \
+    X(test_background_image) \
+    X(test_image_axis_raster_equivalence) \
+    X(test_replaced_image_cache) \
+    X(test_image_background_shared_raster) \
+    X(test_background_size_independence) \
+    X(test_background_no_repeat_tile_edge_supersampled) \
+    X(test_background_blend_and_mask) \
+    X(test_list_style_image) \
+    X(test_background_attachment) \
+    X(test_blur_flat_matches_full) \
+    X(test_blur_matches_scalar) \
+    X(test_replaced_img) \
+    X(test_border_image) \
+    X(test_background_shorthand) \
+    X(test_backdrop_filter_colour) \
+    X(test_backdrop_filter_opacity) \
+    X(test_backdrop_filter_extent) \
+    X(test_backdrop_filter_blur) \
+    X(test_backdrop_filter_reaches_the_backend) \
+    X(test_gradient_parsing) \
+    X(test_gradient_prepared_color_spans) \
+    X(test_paint_gradient_backgrounds_and_canvas) \
+    X(test_text_transform_at_build) \
+    X(test_pseudo_element_boxes) \
+    X(test_pseudo_counters_and_quotes) \
+    X(test_pseudo_content_from_inline_custom_property) \
+    X(test_color_mix) \
+    X(test_modern_colours) \
+    X(test_gradient_calc_stop_position) \
+    X(test_paint_form_control_marks) \
+    X(test_clip_triangles_polygon) \
+    X(test_software_interior_clip_is_invisible) \
+    X(test_paint_clip_path_and_rounded_overflow) \
+    X(test_paint_clip_follows_descendant_transform) \
+    X(test_color_glyphs) \
+    X(test_paint_color_filters) \
+    X(test_box_shadow_blur_falloff) \
+    X(test_blur_and_padded_rasterize) \
+    X(test_paint_transform_3d_projects_to_the_plane) \
+    X(test_paint_individual_transform_properties) \
+    X(test_font_weight_resolution) \
+    X(test_cjk_lines_break_between_characters) \
+    X(test_cjk_kinsoku_prohibitions) \
+    X(test_cjk_does_not_break_latin_runs) \
+    X(test_text_overflow_conditions) \
+    X(test_list_markers) \
+    X(test_list_marker_ordinals) \
+    X(test_marker_pseudo_styles_the_marker) \
+    X(test_flex_flow_reaches_layout) \
+    X(test_text_indent) \
+    X(test_tab_size) \
+    X(test_break_word_keeps_words_whole_when_they_fit) \
+    X(test_overflow_wrap_break_word) \
+    X(test_relative_positioning) \
+    X(test_out_of_flow_relayout) \
+    X(test_deferred_out_of_flow_layout_matches_full) \
+    X(test_tessellate_rect) \
+    X(test_radii_clamping) \
+    X(test_tessellate_border) \
+    X(test_tessellate_border_uneven_widths) \
+    X(test_paint_decorations) \
+    X(test_border_side_colors_and_bevels) \
+    X(test_paint_color_resolution) \
+    X(test_paint_registered_font_families) \
+    X(test_paint_makes_room_in_a_full_glyph_atlas) \
+    X(test_paint_scaled_overflow_culling) \
+    X(test_software_raster_coverage) \
+    X(test_software_blending_and_scissor) \
+    X(test_software_texture_and_robustness) \
+    X(test_stub_font) \
+    X(test_glyph_atlas) \
+    X(test_text_geometry) \
+    X(test_blurred_text_shadow_is_one_blurred_run) \
+    X(test_abi_version_and_lifecycle) \
+    X(test_abi_stylesheet_replacement) \
+    X(test_abi_field_selection_memory) \
+    X(test_abi_selection_default_lifecycle) \
+    X(test_abi_load_and_update) \
+    X(test_abi_markup_reuses_host_sheets) \
+    X(test_abi_incremental_matches_fresh) \
+    X(test_abi_incremental_subtree_sequences) \
+    X(test_abi_incremental_retained_grid_paint) \
+    X(test_abi_transparent_subtrees_defer_paint) \
+    X(test_abi_focus_change_scopes_selector_reach) \
+    X(test_abi_display_change_preserves_descendant_inputs) \
+    X(test_abi_draw_versions) \
+    X(test_abi_decoration_updates) \
+    X(test_abi_incremental_glyph_preparation) \
+    X(test_abi_batched_glyph_preparation) \
+    X(test_abi_incremental_flex_intrinsics) \
+    X(test_abi_incremental_item_box_edges) \
+    X(test_abi_incremental_grid_animation) \
+    X(test_abi_incremental_corpus) \
+    X(test_abi_incremental_selector_reach) \
+    X(test_abi_events) \
+    X(test_abi_caret) \
+    X(test_abi_binding_text) \
+    X(test_abi_binding_reload) \
+    X(test_abi_binding_attributes) \
+    X(test_c_abi_binding_boolean_attributes) \
+    X(test_c_abi_opacity_group_backend_contract) \
+    X(test_abi_binding_classes) \
+    X(test_abi_binding_without_a_source) \
+    X(test_abi_template_content_is_inert) \
+    X(test_abi_binding_value_changes_during_read) \
+    X(test_abi_binding_repeat) \
+    X(test_abi_binding_repeat_scope) \
+    X(test_abi_event_handlers) \
+    X(test_abi_submit_event) \
+    X(test_abi_append_html) \
+    X(test_abi_set_html) \
+    X(test_abi_remove_element) \
+    X(test_abi_query_all) \
+    X(test_abi_scrollbar_appears) \
+    X(test_abi_scrollbar_drag) \
+    X(test_abi_scrollbar_track_click) \
+    X(test_abi_scrollbar_drag_does_not_click) \
+    X(test_abi_scrollbar_drag_snaps_on_release) \
+    X(test_abi_hidden_is_not_a_scroller) \
+    X(test_abi_scroll_keys) \
+    X(test_abi_scroll_keys_yield) \
+    X(test_abi_caret_is_drawn) \
+    X(test_abi_caret_color) \
+    X(test_abi_color_scheme) \
+    X(test_abi_placeholder_and_selection_pseudos) \
+    X(test_abi_position_sticky) \
+    X(test_abi_at_import) \
+    X(test_abi_at_import_paths) \
+    X(test_abi_stylesheet_asset_origins) \
+    X(test_abi_scroll_snap) \
+    X(test_abi_cursor) \
+    X(test_abi_range_click_at_edge) \
+    X(test_abi_stats_and_devtools_hit) \
+    X(test_abi_box_tree) \
+    X(test_abi_reload_html) \
+    X(test_abi_mix_blend_mode) \
+    X(test_abi_html_diagnostics) \
+    X(test_abi_changed_elements) \
+    X(test_abi_bidi_nested_spans) \
+    X(test_abi_safe_area_insets) \
+    X(test_abi_scroll_behavior_smooth) \
+    X(test_abi_individual_transform_hit_test) \
+    X(test_abi_scopes) \
+    X(test_abi_nesting) \
+    X(test_abi_style_elements_and_component_styles) \
+    X(test_abi_textarea_newlines) \
+    X(test_abi_textarea_line_keys) \
+    X(test_abi_textarea_caret) \
+    X(test_abi_selection_keys) \
+    X(test_abi_word_motion_keys) \
+    X(test_abi_word_delete_keys) \
+    X(test_abi_document_extent_keys) \
+    X(test_abi_word_selection_over_cjk) \
+    X(test_abi_undo_groups_typing) \
+    X(test_abi_undo_restores_cursor_and_forgets_scripted_writes) \
+    X(test_abi_undo_is_per_field) \
+    X(test_abi_details_toggles) \
+    X(test_abi_dialog_backdrop) \
+    X(test_abi_dialog_close_notification) \
+    X(test_abi_dialog_cancel_request) \
+    X(test_abi_dialog_cancel_survives_notifications) \
+    X(test_abi_dialog_escape_policy) \
+    X(test_abi_dialog_attribute_open_order) \
+    X(test_abi_dialog_return_values) \
+    X(test_abi_dialog_form_submission) \
+    X(test_abi_dialog_form_submission_overrides) \
+    X(test_abi_dialog_submission_lifecycle) \
+    X(test_form_required_validation) \
+    X(test_form_number_validation) \
+    X(test_abi_email_validation) \
+    X(test_form_length_validation) \
+    X(test_abi_length_validation) \
+    X(test_form_length_edit_origin) \
+    X(test_form_temporal_values) \
+    X(test_form_number_edit_buffer) \
+    X(test_abi_number_edit_history) \
+    X(test_form_number_filter) \
+    X(test_abi_temporal_constraints) \
+    X(test_abi_url_validation) \
+    X(test_form_custom_validity) \
+    X(test_abi_custom_validity) \
+    X(test_abi_validity_snapshot) \
+    X(test_abi_explicit_validity) \
+    X(test_abi_interaction_version) \
+    X(test_abi_range_directions) \
+    X(test_number_keyboard_steps) \
+    X(test_abi_invalid_reporting_lifecycle) \
+    X(test_abi_number_submission) \
+    X(test_abi_required_submission) \
+    X(test_abi_dialog_submission_handler_mutations) \
+    X(test_abi_bound_dialog_open_order) \
+    X(test_abi_label_activates_its_control) \
+    X(test_abi_label_forwarding_edge_cases) \
+    X(test_abi_popover_trigger) \
+    X(test_abi_popover_target_action) \
+    X(test_abi_popover_light_dismiss) \
+    X(test_abi_popover_light_dismiss_after_trigger) \
+    X(test_abi_popover_escape_walks_the_stack) \
+    X(test_abi_title_shows_a_tooltip) \
+    X(test_abi_tooltip_dismissal) \
+    X(test_abi_paint_cull_keeps_reaching_shadows) \
+    X(test_abi_secondary_button_does_not_activate) \
+    X(test_abi_context_menu_event) \
+    X(test_abi_hover_within_an_ancestor_keeps_its_rules) \
+    X(test_abi_hover_reach_inside_has) \
+    X(test_abi_text_decoration_variants) \
+    X(test_abi_text_decoration_styles) \
+    X(test_abi_text_decoration_shorthand_paints) \
+    X(test_abi_row_identity) \
+    X(test_binding_prepared_rows) \
+    X(test_abi_selection_replaces) \
+    X(test_abi_selection_is_drawn) \
+    X(test_abi_double_click_selects_word) \
+    X(test_abi_select_opens_and_chooses) \
+    X(test_abi_select_cancels) \
+    X(test_abi_select_keys) \
+    X(test_abi_select_reflects_choice) \
+    X(test_abi_select_long_list_scrolls) \
+    X(test_abi_checkbox_draws_a_tick) \
+    X(test_abi_list_box_multiple) \
+    X(test_abi_form_pseudo_classes) \
+    X(test_abi_radio_group) \
+    X(test_abi_text_field_editing) \
+    X(test_abi_set_value_round_trips) \
+    X(test_abi_tab_navigation) \
+    X(test_abi_embedded_focus_and_text) \
+    X(test_abi_key_repeat) \
+    X(test_abi_double_click) \
+    X(test_abi_text_properties) \
+    X(test_abi_font_family_names) \
+    X(test_abi_keyboard_activation) \
+    X(test_abi_ime_composition) \
+    X(test_abi_ime_external_mutation) \
+    X(test_abi_event_text_payload) \
+    X(test_abi_ime_lifecycle) \
+    X(test_abi_ime_candidate) \
+    X(test_abi_deferred_paint_geometry) \
+    X(test_abi_ime_caret_geometry) \
+    X(test_abi_implicit_submission) \
+    X(test_abi_radio_keyboard_navigation) \
+    X(test_abi_range_keyboard) \
+    X(test_abi_tabindex_order) \
+    X(test_abi_keyboard_events) \
+    X(test_abi_text_input) \
+    X(test_abi_element_contains) \
+    X(test_abi_set_text) \
+    X(test_abi_hit_testing) \
+    X(test_abi_hit_testing_opt_out) \
+    X(test_abi_hover_active_focus) \
+    X(test_abi_transition_runs) \
+    X(test_transition_shorthand_lists) \
+    X(test_abi_query_and_bounds) \
+    X(test_abi_attributes_and_text) \
+    X(test_abi_viewport_and_restyle) \
+    X(test_abi_content_size) \
+    X(test_abi_host_render_backend) \
+    X(test_abi_partial_backend_degrades) \
+    X(test_abi_registered_font_families) \
+    X(test_abi_layout_dump_and_leading) \
+    X(test_abi_tooling_surface) \
+    X(test_abi_font_and_renderer_replacement) \
+    X(test_abi_positioned_font_shaping) \
+    X(test_abi_shape_cache_retains_hot_labels) \
+    X(test_abi_shape_cache_bounds_long_labels) \
+    X(test_abi_failed_load_keeps_document) \
+    X(test_abi_load_then_pointer_before_update) \
+    X(test_abi_removed_element_is_not_hit) \
+    X(test_abi_snap_state_forgets_removed_container) \
+    X(test_abi_textures_survive_viewport_change) \
+    X(test_abi_select_word_in_disabled_field) \
+    X(test_abi_getters_clear_buffer_on_miss) \
+    X(test_abi_asset_reader_impossible_size) \
+    X(test_hostile_html_depth) \
+    X(test_hostile_formatting_elements) \
+    X(test_hostile_selector_nesting) \
+    X(test_hostile_value_nesting) \
+    X(test_hostile_var_expansion) \
+    X(test_hostile_nth_coefficients) \
+    X(test_hostile_inflate_limit) \
+    X(test_hostile_import_fanout) \
+    X(test_hostile_null_character_reference) \
+    X(test_abi_box_text_survives_text_replacement) \
+    X(test_abi_set_style_is_one_declaration) \
+    X(test_abi_text_direction_chunks) \
+    X(test_hostile_nested_intrinsic_layout) \
+    X(test_hostile_depth_fits_small_stack) \
+    X(test_html_formatting_reconstruction_matches_chrome) \
+    X(test_opaque_gradient_raster_equivalence) \
+    X(test_parallel_raster_is_byte_identical) \
+    X(test_queued_rasters_match_inline) \
+    X(test_reduced_blur_matches_full) \
+    X(test_shared_raster_cache)
+
+#define WEVA_DECLARE_TEST(name) void name();
+WEVA_TESTS(WEVA_DECLARE_TEST)
+
+namespace {
+struct Test {
+    const char* name;
+    void (*run)();
+};
+#define WEVA_LIST_TEST(name) {#name, name},
+const Test kTests[] = {WEVA_TESTS(WEVA_LIST_TEST)};
+constexpr int kTestCount = static_cast<int>(sizeof(kTests) / sizeof(kTests[0]));
+} // namespace
+
+// weva_tests [--shard=<i>/<n>] [--only=<part of a name>] [--times]
+//
+// Without arguments everything runs in one process. CTest runs the shards side
+// by side; each takes every n-th test, so the slow neighbours are spread out.
+int main(int argc, char** argv) {
+    int shard = 0, shards = 1;
+    const char* only = nullptr;
+    bool times = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::sscanf(argv[i], "--shard=%d/%d", &shard, &shards) == 2 &&
+            shards > 0 && shard >= 0 && shard < shards) {
+            continue;
+        }
+        if (std::strncmp(argv[i], "--only=", 7) == 0) {
+            only = argv[i] + 7;
+        } else if (std::strcmp(argv[i], "--times") == 0) {
+            times = true;
+        } else {
+            std::printf("unknown argument: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    int ran = 0;
+    for (int i = 0; i < kTestCount; ++i) {
+        if (i % shards != shard) continue;
+        if (only && !std::strstr(kTests[i].name, only)) continue;
+        const auto start = std::chrono::steady_clock::now();
+        const int failed = wevatest::failures;
+        kTests[i].run();
+        ++ran;
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        if (wevatest::failures != failed) std::printf("in %s\n", kTests[i].name);
+        if (times) std::printf("%9.1f ms  %s\n", ms, kTests[i].name);
+    }
+    // A filter or a shard that matches nothing is a mistake, not a pass.
+    if (ran == 0) {
+        std::printf("no test matched\n");
+        return 2;
+    }
+    std::printf("%d tests, %d checks, %d failures\n", ran, wevatest::checks, wevatest::failures);
     return wevatest::failures == 0 ? 0 : 1;
 }
