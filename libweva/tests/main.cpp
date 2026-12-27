@@ -274,6 +274,7 @@
     X(test_grid_stretched_rows_feed_back_into_columns) \
     X(test_image_decode) \
     X(test_async_images) \
+    X(test_async_image_arrival) \
     X(test_focus_move) \
     X(test_background_image) \
     X(test_image_axis_raster_equivalence) \

@@ -5039,9 +5039,15 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     } image_trim_scope{doc};
     // Decode completion changes intrinsic dimensions and pixels without a DOM
     // mutation. Publish only here, never from the worker or during painting.
-    const Invalidation before_images = doc->pending;
-    const bool images_changed = doc->images.poll();
-    if (images_changed) doc->pending = worst(doc->pending, Invalidation::Layout);
+    ImageStore::Arrivals arrivals;
+    bool images_changed = doc->images.poll(&arrivals);
+    if (images_changed && !arrivals.wanted_elsewhere) {
+        // Only the elements that waited have anything new to show.
+        images_changed = false;
+        for (const auto& [e, style] : doc->styles.by_element)
+            if (e->tag_name() == "img" && arrivals.urls.count(doc->images.resolve(e->get_attribute("src"))))
+                doc->styles.pending_content_inputs.push_back(e);
+    }
     const auto lap = [&](const char* what) {
         const auto t = now();
         const double elapsed = std::chrono::duration<double, std::milli>(t - t0).count();
@@ -5148,7 +5154,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         doc->styles.repaint(doc->caret_painted.element);
         doc->styles.repaint(caret.element);
     }
-    if ((!publish_paint || !doc->paint_pending) &&
+    if ((!publish_paint || !doc->paint_pending) && !images_changed &&
         doc->pending == Invalidation::None && !doc->scroll_dirty && !doc->dom_touched &&
         doc->styles.pending_control_inputs.empty() &&
         doc->styles.pending_visual_inputs.empty() &&
@@ -5172,7 +5178,9 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // clock moved. Time on its own cannot change what the cascade would
     // produce, so an animating document does not restyle to be told so.
     const bool touched_anything = doc->dom_touched;
-    const bool structural_pending = doc->pending != Invalidation::None;
+    // An arrived picture has a size to lay out, but no say in any style.
+    const Invalidation pending_for_styles = doc->pending;
+    if (images_changed) doc->pending = worst(doc->pending, Invalidation::Layout);
     const Invalidation pending_at_entry = doc->pending;
     doc->dom_touched = false;
 
@@ -5221,10 +5229,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // `touched` instead. Without this a scroll restyled the whole document,
     // and scrolling a 2,000-row list cost 80 ms a frame in the cascade alone
     // to discover that nothing had changed.
-    const bool only_time = !touched_anything &&
-                           (!structural_pending || pending_at_entry == Invalidation::Paint ||
-                            (images_changed && before_images <= Invalidation::Paint &&
-                             pending_at_entry == Invalidation::Layout));
+    const bool only_time = !touched_anything && pending_for_styles <= Invalidation::Paint;
 
     // When the only thing that happened is that a host set some attributes,
     // the walk can be confined to what those attributes can reach. Whether
@@ -5232,13 +5237,13 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     // the cascade already knows it: it works the same fact out to decide
     // whether its match cache is sound.
     const auto cascade_changed = [&](bool time_only) {
-        const bool scoped = doc->pending <= Invalidation::Paint && !doc->touched.empty() &&
+        const bool scoped = pending_for_styles <= Invalidation::Paint && !doc->touched.empty() &&
                             doc->touched.size() < kTouchedLimit &&
                             (!doc->styles.engine.has_has_selectors() || !doc->has_inputs_dirty) &&
                             !doc->styles.engine.has_validity_selectors();
         if (stage_log && !scoped)
             std::fprintf(stderr, "  unscoped cascade: pending %d touched %zu has %d inputs_dirty %d validity %d time_only %d\n",
-                         static_cast<int>(doc->pending), doc->touched.size(),
+                         static_cast<int>(pending_for_styles), doc->touched.size(),
                          doc->styles.engine.has_has_selectors() ? 1 : 0, doc->has_inputs_dirty ? 1 : 0,
                          doc->styles.engine.has_validity_selectors() ? 1 : 0, time_only ? 1 : 0);
         if (scoped) {

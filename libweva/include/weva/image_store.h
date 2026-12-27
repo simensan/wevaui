@@ -60,9 +60,16 @@ public:
     // A source swap between published images with equal natural dimensions
     // changes pixels, not layout inputs. Never starts a read or decode.
     bool same_intrinsic_dimensions(std::string_view a, std::string_view b) const;
+    // What one poll published: the resolved URLs, and whether anything but a
+    // deferred <img> (a background, a marker, a plain <img>) asked for one
+    // while it was loading.
+    struct Arrivals {
+        std::set<std::string> urls;
+        bool wanted_elsewhere = false;
+    };
     // Publish finished images on the document thread. True requires layout
-    // (intrinsic dimensions may have changed) and repaint.
-    bool poll();
+    // (intrinsic dimensions may have changed) and repaint of what shows them.
+    bool poll(Arrivals* arrivals = nullptr);
     bool pending() const { return !pending_.empty(); }
 
     // Resolved against the base path, without loading anything. Exposed for
@@ -150,7 +157,7 @@ private:
     // Keyed by the RESOLVED path, so two stylesheets reaching the same file by
     // different relative routes share one decode.
     Cache cache_;
-    std::set<std::string> pending_;
+    std::set<std::string> pending_, wanted_elsewhere_;
     std::deque<std::string> requests_;
     std::shared_ptr<ImageDecodeState> async_;
     // Keep the shared pool on live stores, never on a process-global owner.

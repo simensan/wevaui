@@ -1755,4 +1755,71 @@ void test_async_images() {
     CHECK(weva_element_bounds(doc, weva_document_query(doc, "#image"), &x, &y, &width, &height) == WEVA_OK);
     CHECK(width == 2 && height == 2);
     weva_document_destroy(doc);
+
+    // Who asked while it was loading decides what an arrival can change.
+    ImageStore shared;
+    shared.set_reader([](const std::string&, std::vector<uint8_t>* out) {
+        out->assign(k_rgba, k_rgba + sizeof(k_rgba));
+        return true;
+    });
+    for (const bool elsewhere : {false, true}) {
+        const std::string url = elsewhere ? "both" : "own";
+        shared.get(url, true);
+        if (elsewhere) CHECK(shared.get(url) == nullptr);
+        ImageStore::Arrivals arrivals;
+        while (shared.pending()) shared.poll(&arrivals);
+        CHECK(arrivals.urls == std::set<std::string>{url} && arrivals.wanted_elsewhere == elsewhere);
+    }
+}
+
+// A picture that arrives with another change in the same update restyles
+// nothing but that change, and lays out only what shows it.
+void test_async_image_arrival() {
+    weva_config config{};
+    config.viewport_width = 400; config.viewport_height = 300;
+    config.use_user_agent_stylesheet = 1;
+    const auto doc = weva_document_create(&config);
+    weva_document_set_asset_reader(doc, [](void*, const char*, uint8_t* out, size_t size) -> size_t {
+        if (out && size >= sizeof(k_rgba)) std::memcpy(out, k_rgba, sizeof(k_rgba));
+        return sizeof(k_rgba);
+    }, nullptr);
+    std::string html = "<style>body{margin:0}img{display:block}.b{height:20px;background:url(late)}[data-n]{color:red}</style><p id=t>x</p>"
+                       "<img id=a decoding=async src=one><img decoding=async src=one><img decoding=async src=late>"
+                       "<div class=b></div>";
+    for (int i = 0; i < 60; ++i) html += "<p>row</p>";
+    weva_document_load_html(doc, html.data(), html.size());
+    weva_document_update(doc, 0);
+    const auto target = weva_document_query(doc, "#t");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (int n = 0; weva_document_is_animating(doc) && std::chrono::steady_clock::now() < deadline; ++n) {
+        weva_stats before{}, after{};
+        weva_document_stats(doc, &before);
+        weva_element_set_attribute(doc, target, "data-n", std::to_string(n).c_str());
+        weva_document_update(doc, 0);
+        weva_document_stats(doc, &after);
+        CHECK(after.cascade_elements - before.cascade_elements <= 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(!weva_document_is_animating(doc));
+    // Laid out and drawn as if they had always been there.
+    double x = 0, y = 0, width = 0, height = 0;
+    CHECK(weva_element_bounds(doc, weva_document_query(doc, "#a + img"), &x, &y, &width, &height) == WEVA_OK);
+    CHECK(width == 2 && height == 2);
+    size_t draws = 0;
+    const weva_draw* list = weva_document_draws(doc, &draws);
+    std::vector<std::vector<float>> settled;
+    const auto corners = [&] {
+        std::vector<std::vector<float>> out;
+        for (size_t i = 0; i < draws; ++i)
+            for (size_t v = 0; v < list[i].vertex_count; ++v)
+                out.push_back({list[i].vertices[v].x, list[i].vertices[v].y, list[i].texture_id ? 1.f : 0.f});
+        return out;
+    };
+    settled = corners();
+    weva_document_set_viewport(doc, 401, 300);
+    weva_document_set_viewport(doc, 400, 300);
+    weva_document_update(doc, 0);
+    list = weva_document_draws(doc, &draws);
+    CHECK(!settled.empty() && corners() == settled);
+    weva_document_destroy(doc);
 }

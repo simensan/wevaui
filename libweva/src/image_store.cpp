@@ -161,7 +161,7 @@ void ImageStore::swap(ImageStore& other) noexcept {
     swap(use_serial_, other.use_serial_); swap(trim_dirty_, other.trim_dirty_);
     swap(generation_version_, other.generation_version_); swap(content_version_, other.content_version_);
     swap(base_, other.base_); swap(reader_, other.reader_); swap(cache_, other.cache_);
-    swap(pending_, other.pending_); swap(requests_, other.requests_);
+    swap(pending_, other.pending_); swap(wanted_elsewhere_, other.wanted_elsewhere_); swap(requests_, other.requests_);
     swap(async_, other.async_); swap(decoders_, other.decoders_);
 }
 
@@ -186,6 +186,7 @@ void ImageStore::erase_pending(const std::string& path) {
     if (found == pending_.end()) return;
     pending_bytes_ -= sizeof(std::string) + 4 * sizeof(void*) + found->capacity();
     pending_.erase(found);
+    wanted_elsewhere_.erase(path);
 }
 
 void ImageStore::trim_unused(const std::set<std::string>& live_urls, size_t bytes, size_t entries) {
@@ -213,6 +214,7 @@ void ImageStore::trim_unused(const std::set<std::string>& live_urls, size_t byte
 void ImageStore::clear() {
     async_.reset();
     pending_.clear();
+    wanted_elsewhere_.clear();
     requests_.clear();
     cache_.clear();
     cached_bytes_ = pending_bytes_ = 0;
@@ -220,7 +222,7 @@ void ImageStore::clear() {
     generation_version_ = content_version_ = next_content_version();
 }
 
-bool ImageStore::poll() {
+bool ImageStore::poll(Arrivals* arrivals) {
     if (!async_ || pending_.empty()) return false;
     // Admission/publication are bounded too: decoding off-thread alone still
     // lets an icon grid read all its files, or downsample all completed images,
@@ -254,6 +256,10 @@ bool ImageStore::poll() {
     }
     bool changed = false;
     for (auto& entry : ready) {
+        if (arrivals && entry.second.valid()) {
+            arrivals->urls.insert(entry.first);
+            if (wanted_elsewhere_.count(entry.first)) arrivals->wanted_elsewhere = true;
+        }
         erase_pending(entry.first);
         changed = changed || entry.second.valid();
         publish(std::move(entry.first), std::move(entry.second));
@@ -305,7 +311,10 @@ const DecodedImage* ImageStore::get(std::string_view url, bool async) {
         trim_dirty_ = true;
         return it->second.image.valid() ? &it->second.image : nullptr;
     }
-    if (pending_.count(path)) return nullptr;
+    if (pending_.count(path)) {
+        if (!async) wanted_elsewhere_.insert(path);
+        return nullptr;
+    }
 
     if (async) {
         if (!async_) async_ = std::make_shared<ImageDecodeState>();
