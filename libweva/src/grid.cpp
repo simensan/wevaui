@@ -1069,6 +1069,12 @@ std::string_view self_alignment(const ComputedStyle* item, const ComputedStyle* 
 
 bool is_stretch(std::string_view v) { return iequals(v, "stretch"); }
 
+bool reads_area_height(const ComputedStyle* style) {
+    for (const int property : {kId_height, kId_min_height, kId_max_height})
+        if (get(style, property).find('%') != std::string_view::npos) return true;
+    return false;
+}
+
 // The offset of an outer size within a cell for one alignment keyword.
 double align_offset(std::string_view v, double cell, double outer) {
     if (iequals(v, "center")) return (cell - outer) * 0.5;
@@ -1690,6 +1696,10 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     }
     auto placement = place_grid_items(tree, container, style, ctx, font_size, columns_raw,
         rows_raw, content_width, content_height, own_column_gap, own_row_gap);
+    // Rows that are a part of a definite height, or that share it out.
+    if (content_height < 0 && (rows_raw.find('%') != std::string_view::npos ||
+                               rows_raw.find("fr") != std::string_view::npos))
+        (*tree)[container].height_missed = true;
     auto& columns = placement.columns;
     auto& rows = placement.rows;
     auto& items = placement.items;
@@ -1878,20 +1888,23 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
         return SubgridHandoff(tree, p.box, std::move(st));
     };
 
-    const auto stretch_size = [&](const Box& item, double area, bool block_axis) {
+    // `size` as the border box of an item in `area`, within the item's bounds.
+    const auto bounded_size = [&](const Box& item, double size, double area, bool block_axis) {
         const double frame = block_axis
             ? item.padding_top + item.padding_bottom + item.border_top + item.border_bottom
             : item.padding_left + item.padding_right + item.border_left + item.border_right;
-        const double margins = block_axis ? item.margin_top + item.margin_bottom
-                                          : item.margin_left + item.margin_right;
         const double fs = item.font_size > 0 ? item.font_size : font_size;
         const double extra = is_border_box(item.style) ? 0 : frame;
-        double size = std::max(frame, area - margins);
         const auto maximum = resolve_length(item.style, block_axis ? kId_max_height : kId_max_width, ctx, fs, area);
         const auto minimum = resolve_length(item.style, block_axis ? kId_min_height : kId_min_width, ctx, fs, area);
         if (maximum.kind == LengthKind::Length) size = std::min(size, maximum.pixels + extra);
         if (minimum.kind == LengthKind::Length) size = std::max(size, minimum.pixels + extra);
         return std::max(frame, size);
+    };
+    const auto stretch_size = [&](const Box& item, double area, bool block_axis) {
+        const double margins = block_axis ? item.margin_top + item.margin_bottom
+                                          : item.margin_left + item.margin_right;
+        return bounded_size(item, area - margins, area, block_axis);
     };
 
     const auto size_inline = [&](const Placement& p, bool initial_pass = false) {
@@ -1954,21 +1967,7 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
     if (rows_available < 0 && !rows.empty()) {
         double natural = 0;
         for (size_t r = 0; r < rows.size(); ++r) natural += rows[r].size + gap_after(rows, r, row_gap);
-        const Box& cb = (*tree)[container];
-        const double frame =
-            cb.padding_top + cb.padding_bottom + cb.border_top + cb.border_bottom;
-        const double own_frame = is_border_box(style) ? frame : 0;
-        const ResolvedLength min_r =
-            resolve_length(style, kId_min_height, ctx, font_size, std::nullopt);
-        const ResolvedLength max_r =
-            resolve_length(style, kId_max_height, ctx, font_size, std::nullopt);
-        double clamped = natural;
-        if (min_r.kind == LengthKind::Length) {
-            clamped = std::max(clamped, std::max(0.0, min_r.pixels - own_frame));
-        }
-        if (max_r.kind == LengthKind::Length) {
-            clamped = std::min(clamped, std::max(0.0, max_r.pixels - own_frame));
-        }
+        const double clamped = bounded_content_height(tree, container, ctx, font_size, natural);
         if (std::fabs(clamped - natural) > 1e-9) {
             rows_available = clamped;
             size_tracks(&rows, rows_available, row_gap, row_contributions,
@@ -2106,18 +2105,32 @@ double layout_grid(BoxTree* tree, BoxId container, double content_width, double 
                 // At the inline size it already has, not the cell's: a `center`
                 // or explicit-width item must not be widened by the stretch.
                 const double stretched = stretch_size(before, h, true);
-                if (stretched == before.height && !subtree_reads_definite_height(*tree, p.box)) {
+                if (stretched == before.height && !before.height_missed) {
                     // The auto layout already has this height and nothing in
-                    // it reads the height as definite, so re-laying it out
-                    // would reproduce it. Doing so anyway re-measured every
-                    // nested grid at every level: 2^depth layouts, and twenty
-                    // nested grids took 2.2 s.
+                    // it asked for the height, so re-laying it out would
+                    // reproduce it. Doing so anyway re-measured every nested
+                    // grid at every level: 2^depth layouts, and twenty nested
+                    // grids took 2.2 s.
                     Box& fixed = (*tree)[p.box];
-                    fixed.cross_size_imposed = true;
+                    fixed.cross_size_imposed = fixed.definite_height = true;
                 } else {
                     block->relayout_at_size(p.box, before.width, stretched);
                 }
             }
+        } else if (reads_area_height(before.style)) {
+            // Percentages of the area, which is known only now. Until here
+            // the height was the content's and the bounds were absent.
+            const double fs = before.font_size > 0 ? before.font_size : font_size;
+            const ResolvedLength own = resolve_length(before.style, kId_height, ctx, fs, h);
+            const bool definite = own.kind == LengthKind::Length;
+            double size = before.height;
+            if (definite) {
+                size = own.pixels + (is_border_box(before.style) ? 0 : before.padding_top +
+                    before.padding_bottom + before.border_top + before.border_bottom);
+            }
+            size = bounded_size(before, size, h, true);
+            if (size != before.height || (definite && before.height_missed))
+                block->relayout_at_size(p.box, before.width, size, definite);
         }
         Box& b = (*tree)[p.box];
         const double outer_w = b.width + b.margin_left + b.margin_right;

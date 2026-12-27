@@ -291,6 +291,15 @@ struct Box {
     // discards it, which is invisible until something inside depends on the
     // height — a nested column flex container, for instance.
     bool cross_size_imposed = false;
+    // The height does not come from the contents: an authored length, a
+    // percentage of such a height, or the size a parent imposed. Percentage
+    // heights inside resolve against this box only then. Without it `height`
+    // is only what the last layout left.
+    bool definite_height = false;
+    // Something inside asked for that height while there was none, and was
+    // laid out as `auto`. If a parent then imposes a height, the contents
+    // differ even when the number is the one they already gave.
+    bool height_missed = false;
     ParentLayoutInput parent_layout_input;
     // The parent does not consume this item's intrinsic inline contribution:
     // either stretch in fixed grid tracks, or an explicit item width in a

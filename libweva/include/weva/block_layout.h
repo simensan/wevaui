@@ -103,6 +103,10 @@ double collapse_margins(double a, double b);
 bool participates_in_flow(const Box& b);
 bool is_out_of_flow(const Box& b);
 
+// `content`, a content-box height, within the box's own min- and max-height.
+double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
+                              double content);
+
 // CSS 2.1 §9.4.1: overflow other than visible, a display that is flow-root /
 // flex / grid / inline-block / table-ish, an absolute or fixed position, or a
 // float. A BFC root's own margins never collapse with its in-flow children.
@@ -113,13 +117,12 @@ bool establishes_new_bfc(const Box& b);
 // does NOT close the top; it only blocks bottom collapsing.
 bool parent_top_open(const Box& b);
 bool parent_bottom_open(const Box& b);
-bool parent_height_auto(const Box& b, const LayoutContext& ctx, double font_size);
+bool parent_height_auto(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size);
 
 // A block with no padding, border, height, min-height or in-flow content: its
 // own top and bottom margins collapse with each other and it contributes no
 // height to the flow.
-bool is_self_collapsing(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
-                        double font_size);
+bool is_self_collapsing(const BoxTree& tree, BoxId id);
 
 // ---- Floats (CSS 2.1 §9.5) -----------------------------------------------
 
@@ -195,12 +198,6 @@ public:
 // boxes, keeping identities and tree links. On failure leave the tree intact.
 bool prepare_block_tree_reflow(BoxTree* tree, BoxId root);
 
-// Whether laying out `id`'s subtree against a definite height could differ
-// from laying it out against an auto one of the same value: a percentage or
-// `fr` against it, a column flex line, an aspect ratio, an out-of-flow box.
-// Conservative, and O(subtree).
-bool subtree_reads_definite_height(const BoxTree& tree, BoxId id);
-
 class BlockLayout {
 public:
     // `metrics` may be null, in which case a container of inline content
@@ -224,8 +221,9 @@ public:
     // Re-lays a box's content with BOTH axes imposed from outside — what a flex
     // line does to a stretched item. The height survives the re-layout, which
     // relayout_at alone does not guarantee: the auto-height rule would collapse
-    // it back to the content.
-    void relayout_at_size(BoxId id, double width, double height);
+    // it back to the content. `definite` is whether percentage heights inside
+    // may resolve against it: not for an item of an auto-height column.
+    void relayout_at_size(BoxId id, double width, double height, bool definite = true);
 
     // CSS 2.1 §10.3.5. Used by floats, inline-block atoms and grid items that
     // are not stretched, all of which hug their content rather than filling
@@ -284,7 +282,8 @@ private:
     // per level, so twelve nested inline-blocks took 0.8 s and sixteen did
     // not finish. The probes are a function of the subtree alone -- they
     // run at fixed widths -- given the same font size, frame and height,
-    // which the entry records; a mismatch probes again.
+    // which the entry records; a mismatch probes again. Only a definite
+    // height counts: the one an earlier layout left differs every time.
     struct ProbeKey {
         const Element* element;
         const ComputedStyle* style;
@@ -296,10 +295,9 @@ private:
         }
     };
     struct ProbeResult {
-        double font_size = 0, frame = 0, height = 0;
-        bool imposed = false;
+        double font_size = 0, frame = 0;
+        double height = -1;                      // definite, or -1
         bool has_min_content = false;            // populated only when needed
-        bool reads_height = false;                 // height is part of the key
         double max_content = 0, min_content = 0;   // content box, before the frame
     };
     std::unordered_map<ProbeKey, ProbeResult, ProbeKeyHash> probes_;

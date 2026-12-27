@@ -300,6 +300,24 @@ void test_hostile_huge_track_numbers() {
     weva_document_destroy(d);
 }
 
+// The probe results were stored under the height the last layout had left on
+// the box, which differs between a probe and the layout after it: anything
+// inside that reads a height made every level probe again.
+void test_hostile_nested_intrinsic_layout_reading_heights() {
+    for (const char* leaf : {"<p style='display:flex;flex-direction:column'>several words that wrap</p>",
+                             "<p style='height:50%'>several words that wrap</p>",
+                             "<p style='aspect-ratio:1'>several words that wrap</p>"}) {
+        std::string html;
+        for (int i = 0; i < 40; ++i) html += "<div>";
+        weva_document_t d = load("body{width:50px}div{display:inline-block}", html + leaf);
+        CHECK(weva_document_update(d, 0) == WEVA_OK);
+        double h = 0;
+        CHECK(weva_element_bounds(d, weva_document_query(d, "p"), nullptr, nullptr, nullptr, &h) == WEVA_OK);
+        CHECK(h > 40);
+        weva_document_destroy(d);
+    }
+}
+
 // Content nested at the parser's 512-level limit lays out, paints and hit
 // tests on a 512 KB stack: half the 1 MB a Windows main thread gets. Nested
 // inline-blocks are two frames of paint recursion a level, so boxes stop at

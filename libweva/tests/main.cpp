@@ -51,6 +51,7 @@
     X(test_abi_hidden_subtree_restyle) \
     X(test_abi_incremental_positioned_subtree) \
     X(test_abi_incremental_shrunk_item_contribution) \
+    X(test_abi_incremental_percentage_height) \
     X(test_abi_incremental_selector_dependencies) \
     X(test_abi_incremental_multicol_sizing) \
     X(test_abi_incremental_collapsed_table_borders) \
@@ -218,6 +219,12 @@
     X(test_flex_wrap_reverse_flips_item_alignment) \
     X(test_flex_baseline_items_size_the_line) \
     X(test_flex_grid_item_formatting_context) \
+    X(test_percentage_height_needs_a_definite_parent) \
+    X(test_percentage_height_of_a_definite_parent) \
+    X(test_anonymous_block_follows_its_text) \
+    X(test_height_bounds_reach_the_contents) \
+    X(test_percentage_height_bounds) \
+    X(test_aspect_ratio_from_a_definite_height) \
     X(test_border_box_floors_at_its_own_frame) \
     X(test_aspect_ratio_height_respects_box_sizing) \
     X(test_table_fixed_layout_columns) \
@@ -525,6 +532,7 @@
     X(test_abi_text_direction_chunks) \
     X(test_hostile_huge_track_numbers) \
     X(test_hostile_nested_intrinsic_layout) \
+    X(test_hostile_nested_intrinsic_layout_reading_heights) \
     X(test_hostile_depth_fits_small_stack) \
     X(test_html_formatting_reconstruction_matches_chrome) \
     X(test_opaque_gradient_raster_equivalence) \

@@ -190,6 +190,31 @@ bool independent_height(const BoxTree& tree, BoxId id, const LayoutContext& ctx)
     return true;
 }
 
+// Whether this box's height is a percentage of one that a flex line, a grid
+// area or an inset imposed. The parent was first measured without it, with
+// this box as tall as its content: the final height alone does not show that
+// the content kept its size.
+bool percentage_of_imposed_height(const BoxTree& tree, BoxId id) {
+    const auto reads_basis = [](const Box& b) {
+        if (!b.style) return false;
+        static const int kHeights[] = {kId_height, kId_min_height, kId_max_height};
+        for (const int property : kHeights)
+            if (b.style->get(property).find('%') != std::string_view::npos) return true;
+        return false;
+    };
+    while (reads_basis(tree[id])) {
+        do id = tree[id].parent;
+        while (id != kNoBox && tree[id].kind != BoxKind::Block);
+        if (id == kNoBox) return false;
+        const Box& basis = tree[id];
+        if (basis.cross_size_imposed && basis.style) {
+            const std::string_view height = basis.style->get(kId_height);
+            return height.empty() || height == "auto" || height.find('%') != std::string_view::npos;
+        }
+    }
+    return false;
+}
+
 // Ordinary flow whose children each have a fixed inline constraint has
 // width-independent natural height and intrinsic exports. Descendants still
 // receive their actual fixed child width; no layout arithmetic is duplicated.
@@ -838,6 +863,8 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
             for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
                 const BoxId p = r.tree.create(BoxKind::Block);
                 r.tree[p] = (*tree)[*it];
+                // The root was laid out as the viewport and shrank afterwards.
+                if (parent == kNoBox) r.tree[p].height = ctx.viewport_height_px;
                 r.tree[p].parent = r.tree[p].first_child = r.tree[p].last_child = kNoBox;
                 r.tree[p].next_sibling = r.tree[p].prev_sibling = kNoBox;
                 if (parent != kNoBox) r.tree.append_child(parent, p);
@@ -946,6 +973,19 @@ bool IncrementalLayout::update(BoxTree* tree, BoxId root, StyleProvider* styles,
                 block.layout_block(r.from, outer.content_width(), outer.style);
             }
             if (!same_outer(old, r.tree[r.from])) { reject("outer geometry", id); continue; }
+            if (!imposed_width && percentage_of_imposed_height(*tree, id)) {
+                reject("percentage of an imposed height", id);
+                continue;
+            }
+            if (old.cross_size_imposed && !r.tree[r.from].cross_size_imposed) {
+                // The line, the area or the containing block is as tall as
+                // before, so its height is imposed again, as a full layout
+                // would.
+                if (r.tree[r.from].height_missed)
+                    block.relayout_at_size(r.from, old.width, old.height, old.definite_height);
+                r.tree[r.from].cross_size_imposed = true;
+                r.tree[r.from].definite_height = old.definite_height;
+            }
             // Flex/grid and ordinary block ancestors consume the first
             // baseline. Last-line baselines belong to inline-block atoms;
             // those roots and ancestor chains are excluded from this path.

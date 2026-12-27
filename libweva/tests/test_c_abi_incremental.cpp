@@ -3452,7 +3452,13 @@ void test_abi_incremental_positioned_subtree() {
 }
 
 namespace {
+// Without an attribute the value is the element's new text.
 struct RetainedStep { const char* target; const char* attribute; const char* value; };
+weva_status apply_step(weva_document_t d, const RetainedStep& step) {
+    const weva_element_t target = weva_document_query(d, step.target);
+    return step.attribute ? weva_element_set_attribute(d, target, step.attribute, step.value)
+                          : weva_element_set_text(d, target, step.value);
+}
 // After every step the live document must equal a fresh one given the same
 // state up front: the draws and the bounds of every element.
 void check_steps_match_fresh(const char* name, const char* html, const char* css,
@@ -3463,13 +3469,10 @@ void check_steps_match_fresh(const char* name, const char* html, const char* css
     weva_document_load_html(live, html, std::strlen(html));
     CHECK(weva_document_update(live, 0) == WEVA_OK);
     for (size_t n = 0; n < steps.size(); ++n) {
-        CHECK(weva_element_set_attribute(live, weva_document_query(live, steps[n].target),
-                                         steps[n].attribute, steps[n].value) == WEVA_OK);
+        CHECK(apply_step(live, steps[n]) == WEVA_OK);
         CHECK(weva_document_update(live, 0) == WEVA_OK);
         const Frame expected = build(html, css, [&](weva_document_t fresh) {
-            for (size_t i = 0; i <= n; ++i)
-                weva_element_set_attribute(fresh, weva_document_query(fresh, steps[i].target),
-                                           steps[i].attribute, steps[i].value);
+            for (size_t i = 0; i <= n; ++i) apply_step(fresh, steps[i]);
         });
         const Frame actual = capture(live);
         if (actual != expected)
@@ -3496,4 +3499,35 @@ void test_abi_incremental_shrunk_item_contribution() {
          {"#a", "style", "padding-left:3px"}, {"#b", "style", "width:90px;padding-right:9px"},
          {"#b", "style", ""}, {"#c", "style", "min-width:55px"}, {"#c", "style", "max-width:12px"},
          {"#c", "style", "flex-grow:1"}, {"#a", "style", ""}});
+}
+
+// A percentage height with no definite parent follows its content, so a small
+// update inside it moves the page. The update measured it against the height
+// its parent happened to have and kept that. Where the parent is definite the
+// box keeps its height and what is inside it is placed against that.
+void test_abi_incremental_percentage_height() {
+    // One letter throughout: the glyph texture must not depend on the order
+    // in which texts appeared.
+    const std::string rest = "<section>aaaa</section><section>aaaa</section><section>aaaa</section>"
+                             "<section>aaaa</section><section>aaaa</section>";
+    const char* longer = "aaaaa aaaa aaaa aaaaa aa aaaa aaaaa aa a aaaaaa aaa aaaa";
+    const auto run = [&](const char* name, const std::string& html, const char* css) {
+        check_steps_match_fresh(name, (html + rest).c_str(), css,
+            {{"#t", nullptr, longer}, {"#t", nullptr, "aa"}, {"#t", "style", "padding:7px"},
+             {"#t", nullptr, longer}, {"#t", "style", "height:50%"}, {"#t", nullptr, "aa"}});
+    };
+    const char* const box = "p{margin:0}#w{width:200px}#h{height:100%;background:#123}";
+    run("auto parent", "<div id=w><div id=h><p id=t>aa</p></div></div>", box);
+    run("definite parent", "<div id=w style='height:90px'><div id=h><p id=t>aa</p></div></div>", box);
+    run("minimum", "<div id=w><div id=h style='height:auto;min-height:60%'><p id=t>aa</p></div></div>", box);
+    run("item stretched to its own height", "<div style='display:flex'><div id=w><div id=h>"
+        "<p id=t>aa</p></div><b>aaa</b></div></div>", box);
+    run("item stretched to its neighbour", "<div style='display:flex'><div id=w><div id=h>"
+        "<p id=t>aa</p></div></div><div style='width:9px;height:140px'></div></div>", box);
+    run("column item", "<div style='display:flex;flex-direction:column;height:300px'><div id=w><div id=h>"
+        "<p id=t>aa</p></div><b>aaa</b></div></div>", box);
+    run("grid item", "<div style='display:grid;height:300px;grid-template-rows:80px 1fr'><div id=w><div id=h>"
+        "<p id=t>aa</p></div></div><div id=n style='height:50%'>aa</div></div>", box);
+    run("percentage of the whole page", "<div id=w style='height:100%'><div id=h><p id=t>aa</p></div></div>",
+        "html{min-height:50%}p{margin:0}#w{width:200px}#h{height:100%;background:#123}");
 }

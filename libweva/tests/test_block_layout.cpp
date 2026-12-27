@@ -262,49 +262,6 @@ void test_box_model_width() {
 }
 
 void test_box_model_height_and_position() {
-    // Height-dependency traversal must climb out of deep branches, inspect
-    // later siblings, and stop at the requested subtree's boundary.
-    {
-        ComputedStyle inert, sensitive;
-        inert.set("display", "block");
-        sensitive.set("height", "50%");
-        BoxTree tree;
-        const BoxId outer = tree.create(BoxKind::Block, nullptr, &inert);
-        const BoxId root = tree.create(BoxKind::Block, nullptr, &inert);
-        tree.append_child(outer, root);
-        const BoxId outside = tree.create(BoxKind::Block, nullptr, &sensitive);
-        tree.append_child(outer, outside);
-        BoxId deepest = root;
-        for (int i = 0; i < 4096; ++i) {
-            const BoxId child = tree.create(BoxKind::Block, nullptr, i % 2 ? &inert : nullptr);
-            tree.append_child(deepest, child);
-            deepest = child;
-        }
-        CHECK(!subtree_reads_definite_height(tree, root));
-        tree[deepest].style = &sensitive;
-        CHECK(subtree_reads_definite_height(tree, root));
-        tree[deepest].style = &inert;
-        const BoxId later = tree.create(BoxKind::Block, nullptr, &sensitive);
-        tree.append_child(root, later);
-        CHECK(subtree_reads_definite_height(tree, root));
-        sensitive.set("height", "10px");
-        CHECK(!subtree_reads_definite_height(tree, root));
-        sensitive.set("display", "flex");
-        sensitive.set("flex-direction", "column");
-        CHECK(subtree_reads_definite_height(tree, root));
-        sensitive.set("display", "grid");
-        sensitive.set("grid-template-rows", "1fr");
-        CHECK(subtree_reads_definite_height(tree, root));
-        sensitive.set("grid-template-rows", "10px");
-        CHECK(!subtree_reads_definite_height(tree, root));
-        sensitive.set("aspect-ratio", "2");
-        CHECK(subtree_reads_definite_height(tree, root));
-        sensitive.set("aspect-ratio", "auto");
-        tree[later].position = PositionType::Absolute;
-        CHECK(subtree_reads_definite_height(tree, root));
-        tree[later].position = PositionType::Static;
-        CHECK(!subtree_reads_definite_height(tree, root));
-    }
     // Inline formatting grows the box arena while the parent walks its block
     // children. Every following sibling must still be visited, including
     // floats, positioned boxes and the clearing block after them.
@@ -339,7 +296,7 @@ void test_box_model_height_and_position() {
         }
     }
     Fixture f;
-    CHECK(f.css("#h { height: 200px; padding: 10px }"
+    CHECK(f.css("div { display: block } #h { height: 200px; padding: 10px }"
                 "#hbb { height: 200px; padding: 10px; box-sizing: border-box }"
                 "#outer { height: 400px } #inner { height: 50% }"
                 "#orphan { height: 25% }"

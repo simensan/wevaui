@@ -155,7 +155,7 @@ bool apply_anchor_overrides(BoxTree* tree, BoxId box, const ContainingBlock& cb,
         (*tree)[box].height = px;
         // The auto-height rule would otherwise collapse it back to the
         // content, which for an empty tooltip is zero.
-        (*tree)[box].cross_size_imposed = true;
+        (*tree)[box].cross_size_imposed = (*tree)[box].definite_height = true;
     }
     return width_set;
 }
