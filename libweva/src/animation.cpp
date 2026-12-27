@@ -1,5 +1,6 @@
 #include "weva/animation.h"
 
+#include "weva/css_number.h"
 #include "weva/css_properties.h"
 #include "weva/css_value.h"
 #include "weva/shorthand.h"
@@ -37,19 +38,6 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
-bool parse_number(std::string_view s, double* out) {
-    s = trim(s);
-    if (s.empty() || s.size() > 63) return false;
-    char buf[64];
-    std::memcpy(buf, s.data(), s.size());
-    buf[s.size()] = '\0';
-    char* end = nullptr;
-    const double v = std::strtod(buf, &end);
-    if (end == buf || *end != '\0') return false;
-    *out = v;
-    return true;
-}
-
 bool has_list_separator(std::string_view s, char sep) {
     int depth = 0;
     for (char c : s) {
@@ -79,20 +67,7 @@ std::vector<std::string_view> split(std::string_view s, char sep) {
     return out;
 }
 
-// A number formatted the way CSS reads it: no trailing zeros, no exponent.
-std::string num(double v) {
-    if (std::fabs(v - std::round(v)) < 1e-9) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(std::llround(v)));
-        return buf;
-    }
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%.4f", v);
-    std::string s = buf;
-    while (!s.empty() && s.back() == '0') s.pop_back();
-    if (!s.empty() && s.back() == '.') s.pop_back();
-    return s;
-}
+std::string num(double v) { return css_number_text(v); }
 
 const char* unit_name(CssLengthUnit u) {
     switch (u) {
@@ -274,7 +249,7 @@ bool parse_easing(std::string_view raw, Easing* out) {
         if (args.size() != 4) return false;
         double v[4];
         for (int i = 0; i < 4; ++i) {
-            if (!parse_number(args[static_cast<size_t>(i)], &v[i])) return false;
+            if (!css_number(args[static_cast<size_t>(i)], &v[i])) return false;
         }
         // x must stay in 0..1 or the curve is not a function of time.
         if (v[0] < 0 || v[0] > 1 || v[2] < 0 || v[2] > 1) return false;
@@ -282,10 +257,10 @@ bool parse_easing(std::string_view raw, Easing* out) {
     }
     if (iequals(name, "steps")) {
         if (args.empty() || args.size() > 2) return false;
-        double n = 0;
-        if (!parse_number(args[0], &n) || n < 1) return false;
+        int n = 0;
+        if (!css_integer(args[0], &n) || n < 1) return false;
         out->kind = Easing::Kind::Steps;
-        out->steps = static_cast<int>(n);
+        out->steps = n;
         out->step_position = Easing::StepPosition::End;
         if (args.size() == 2) {
             const std::string_view p = args[1];
@@ -307,25 +282,7 @@ bool parse_easing(std::string_view raw, Easing* out) {
 }
 
 bool parse_time_seconds(std::string_view raw, double* out) {
-    raw = trim(raw);
-    if (raw.empty() || !out) return false;
-    double scale = 0;
-    if (raw.size() > 2 && iequals(raw.substr(raw.size() - 2), "ms")) {
-        raw.remove_suffix(2);
-        scale = 0.001;
-    } else if (raw.size() > 1 && (raw.back() == 's' || raw.back() == 'S')) {
-        raw.remove_suffix(1);
-        scale = 1.0;
-    } else {
-        // A unitless zero is the one time that needs no unit.
-        double z = 0;
-        if (parse_number(raw, &z) && z == 0) { *out = 0; return true; }
-        return false;
-    }
-    double v = 0;
-    if (!parse_number(raw, &v)) return false;
-    *out = v * scale;
-    return true;
+    return out && css_time(raw, out);
 }
 
 bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out) {

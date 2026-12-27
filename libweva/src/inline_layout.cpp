@@ -1,6 +1,7 @@
 #include "weva/inline_layout.h"
 #include "weva/bidi.h"
 
+#include "weva/css_number.h"
 #include "weva/text_classes.h"
 #include "weva/grapheme.h"
 #include "weva/form_state.h"
@@ -216,12 +217,8 @@ double tab_size_pixels(const ComputedStyle* style, const LayoutContext& ctx, dou
     if (raw.empty()) return 8 * space_width;
     // A bare number first: `tab-size: 4` is the common form and is NOT a
     // length.
-    const std::string text(raw);
-    char* end = nullptr;
-    const double number = std::strtod(text.c_str(), &end);
-    if (end != text.c_str() && (*end == '\0' || *end == ' ')) {
-        return (number >= 0 && std::isfinite(number) ? number : 8) * space_width;
-    }
+    double number = 0;
+    if (css_number(raw, &number)) return (number >= 0 ? number : 8) * space_width;
     const ResolvedLength r = resolve_length(raw, ctx, font_size, font_size);
     if (r.kind == LengthKind::Length && r.pixels >= 0 && std::isfinite(r.pixels)) {
         return r.pixels;

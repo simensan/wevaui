@@ -1,4 +1,5 @@
 #include "weva/css_properties.h"
+#include "weva/css_number.h"
 #include "weva/flex.h"
 
 #include "weva/block_layout.h"
@@ -75,8 +76,9 @@ bool iequals(std::string_view a, std::string_view b) {
 double number_or(const ComputedStyle* style, int property, double fallback) {
     if (!style) return fallback;
     const CssValue* v = style->parsed(property);
-    if (!v || v->kind() != CssValueKind::Number) return fallback;
-    return static_cast<const CssNumber&>(*v).value;
+    if (v && v->kind() == CssValueKind::Number) return static_cast<const CssNumber&>(*v).value;
+    if (v && v->kind() == CssValueKind::Calc) css_number(style->get(property), &fallback);
+    return fallback;
 }
 
 // `gap` expands to row-gap/column-gap, and `normal` means zero for flex.
@@ -247,7 +249,7 @@ double layout_flex(BoxTree* tree, BoxId container, double content_width, double 
         Item it;
         it.box = c;
         it.source_index = source_index++;
-        it.order = static_cast<int>(number_or(cb.style, kId_order, 0));
+        css_integer(get(cb.style, kId_order), &it.order);
         items.push_back(it);
     }
     // Static positions for the out-of-flow children (§4.1): each sits where

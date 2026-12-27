@@ -1,5 +1,6 @@
 #include "weva/anchor.h"
 
+#include "weva/css_number.h"
 #include "weva/css_properties.h"
 
 #include <algorithm>
@@ -218,11 +219,9 @@ bool resolve_anchor_offset(const BoxTree& tree, const AnchorRegistry& anchors, B
         at = near_edge + extent * 0.5;
     } else if (!keyword.empty() && keyword.back() == '%') {
         // A percentage runs from the axis's start edge to its end edge.
-        const std::string text(keyword.substr(0, keyword.size() - 1));
-        char* end = nullptr;
-        const double pct = std::strtod(text.c_str(), &end);
-        if (end == text.c_str()) return false;
-        at = near_edge + extent * (pct / 100.0);
+        double share = 0;
+        if (!css_number_or_percentage(keyword, &share)) return false;
+        at = near_edge + extent * share;
     } else {
         // `start`/`end` are the writing mode's, and this engine lays out
         // horizontal-tb LTR, so they are the physical near and far edges.

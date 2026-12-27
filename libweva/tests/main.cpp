@@ -77,6 +77,8 @@
     X(test_css_value) \
     X(test_css_color) \
     X(test_css_calc) \
+    X(test_css_number) \
+    X(test_css_number_ignores_the_locale) \
     X(test_selector) \
     X(test_selector_has) \
     X(test_selector_match) \
@@ -351,6 +353,7 @@
     X(test_gradient_stop_units) \
     X(test_background_position_offsets) \
     X(test_decorations_reach_into_a_clip) \
+    X(test_numbers_written_as_functions) \
     X(test_text_decoration_layers) \
     X(test_background_clip_text_reaches_nested_text) \
     X(test_clips_agree_between_paint_and_hits) \

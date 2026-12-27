@@ -1,5 +1,6 @@
 #include "weva/paint.h"
 #include "parallel.h"
+#include "weva/css_number.h"
 #include "weva/grapheme.h"
 #include "weva/form_values.h"
 #include "weva/form_state.h"
@@ -926,21 +927,14 @@ bool parse_transform_uncached(const ComputedStyle* style, const LayoutContext& c
         return 0.0;
     };
     const auto number = [](std::string_view s, double fallback) {
-        const std::string t(s);
-        char* end = nullptr;
-        const double v = std::strtod(t.c_str(), &end);
-        return end == t.c_str() ? fallback : v;
+        css_number_or_percentage(s, &fallback);
+        return fallback;
     };
-    const auto angle = [&](std::string_view s) {
-        const std::string t(s);
-        char* end = nullptr;
-        const double v = std::strtod(t.c_str(), &end);
-        if (end == t.c_str()) return 0.0;
-        const std::string_view unit(end);
-        if (unit == "rad") return v * 180.0 / 3.14159265358979323846;
-        if (unit == "grad") return v * 0.9;
-        if (unit == "turn") return v * 360.0;
-        return v;
+    // A bare number reads as degrees.
+    const auto angle = [](std::string_view s) {
+        double degrees = 0;
+        if (!css_angle(s, &degrees)) css_number(s, &degrees);
+        return degrees;
     };
     // CSS applies the list right to left to a point: the last function
     // first. multiply() applies its receiver first, so fold from the end.
@@ -1030,13 +1024,9 @@ bool parse_transform_uncached(const ComputedStyle* style, const LayoutContext& c
     if (set(scale_raw)) {
         // `scale: <number-or-percentage>{1,3}`; the third (z) is dropped.
         const std::vector<std::string_view> toks = split_shadow_list(scale_raw, ' ');
-        const auto component = [&](std::string_view s) {
-            if (!s.empty() && s.back() == '%') return number(s.substr(0, s.size() - 1), 100) * 0.01;
-            return number(s, 1);
-        };
         if (!toks.empty()) {
-            const double sx = component(toks[0]);
-            const double sy = toks.size() > 1 ? component(toks[1]) : sx;
+            const double sx = number(toks[0], 1);
+            const double sy = toks.size() > 1 ? number(toks[1], 1) : sx;
             m = m.multiply(Transform2D::scale(static_cast<float>(sx), static_cast<float>(sy)));
         }
     }
@@ -1044,22 +1034,17 @@ bool parse_transform_uncached(const ComputedStyle* style, const LayoutContext& c
         // `rotate: <angle> | [ x | y | z | <number>{3} ] && <angle>`; the
         // angle may come first or last. Projected like the 3D functions.
         std::vector<std::string_view> toks = split_shadow_list(rotate_raw, ' ');
-        const auto is_angle = [&](std::string_view s) {
-            const std::string t(s);
-            char* end = nullptr;
-            std::strtod(t.c_str(), &end);
-            if (end == t.c_str()) return false;
-            const std::string_view unit(end);
-            return unit == "deg" || unit == "rad" || unit == "grad" || unit == "turn" || (unit.empty() && t == "0");
-        };
-        std::string_view angle_tok;
+        double deg = 0;
+        bool turned = false;
         std::vector<std::string_view> axis;
-        for (std::string_view t : toks) {
-            if (angle_tok.empty() && is_angle(t)) angle_tok = t;
-            else axis.push_back(t);
+        for (size_t i = 0; i < toks.size(); ++i) {
+            // `0 0 1 45deg`: a 0 is an angle only when nothing else is.
+            double ignored = 0;
+            const bool last = i + 1 == toks.size();
+            if (!turned && css_angle(toks[i], &deg) && (last || !css_number(toks[i], &ignored))) turned = true;
+            else axis.push_back(toks[i]);
         }
-        if (!angle_tok.empty()) {
-            const double deg = angle(angle_tok);
+        if (turned) {
             const double kPi = 3.14159265358979323846;
             if (axis.empty() || (axis.size() == 1 && axis[0] == "z")) {
                 m = m.multiply(Transform2D::rotate(deg));
@@ -1730,25 +1715,22 @@ bool parse_color_filter(const ComputedStyle* style, const LayoutContext& ctx, do
         for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const std::string_view arg = trim_view(raw.substr(open + 1, close - open - 2));
         i = close;
-        const auto number = [&](double fallback) {
-            if (arg.empty()) return fallback;
-            const std::string a(arg);
-            char* end = nullptr;
-            double v = std::strtod(a.c_str(), &end);
-            if (end == a.c_str()) return fallback;
-            if (*end == '%') v /= 100.0;
-            return std::max(0.0, v);
+        // Without an argument every one of them is at its full strength.
+        const auto number = [&] {
+            double amount = 1;
+            css_number_or_percentage(arg, &amount);
+            return std::max(0.0, amount);
         };
         ColorFilter f;
         bool colour = true;
         if (name == "brightness") {
-            const float k = static_cast<float>(number(1));
+            const float k = static_cast<float>(number());
             for (int r = 0; r < 3; ++r) f.m[r][r] = k;
         } else if (name == "contrast") {
-            const float k = static_cast<float>(number(1));
+            const float k = static_cast<float>(number());
             for (int r = 0; r < 3; ++r) { f.m[r][r] = k; f.add[r] = 0.5f - 0.5f * k; }
         } else if (name == "grayscale" || name == "saturate" || name == "sepia") {
-            double amount = number(name == "saturate" ? 1 : 0);
+            double amount = number();
             if (name != "saturate") amount = std::min(1.0, amount);
             const float s = static_cast<float>(name == "saturate" ? amount : 1 - amount);
             if (name == "sepia") {
@@ -1767,32 +1749,16 @@ bool parse_color_filter(const ComputedStyle* style, const LayoutContext& ctx, do
                 f.m[2][0] = lr - lr * s;       f.m[2][1] = lg - lg * s;       f.m[2][2] = lb + (1 - lb) * s;
             }
         } else if (name == "invert") {
-            const float a = static_cast<float>(std::min(1.0, number(0)));
+            const float a = static_cast<float>(std::min(1.0, number()));
             for (int r = 0; r < 3; ++r) { f.m[r][r] = 1 - 2 * a; f.add[r] = a; }
         } else if (name == "opacity") {
-            f.alpha = static_cast<float>(std::min(1.0, number(1)));
+            f.alpha = static_cast<float>(std::min(1.0, number()));
         } else if (name == "hue-rotate") {
             // Filter Effects 1 §8.1 hue-rotate: the angle in deg, grad, rad or
             // turn (a bare number reads as degrees); the matrix is the spec's,
             // built on the same luminance weights as saturate.
-            const auto strip = [](std::string_view t) {
-                while (!t.empty() && (t.front() == ' ' || t.front() == '\t' || t.front() == '\n')) t.remove_prefix(1);
-                while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\n')) t.remove_suffix(1);
-                return t;
-            };
-            std::string a(strip(arg));
             double degrees = 0;
-            if (!a.empty()) {
-                char* end = nullptr;
-                const double v = std::strtod(a.c_str(), &end);
-                if (end != a.c_str()) {
-                    const std::string_view unit = strip(std::string_view(a).substr(static_cast<size_t>(end - a.c_str())));
-                    degrees = ci_equal(unit, "rad") ? v * 180.0 / 3.14159265358979323846
-                            : ci_equal(unit, "grad") ? v * 0.9
-                            : ci_equal(unit, "turn") ? v * 360.0
-                            : v;
-                }
-            }
+            if (!css_angle(arg, &degrees)) css_number(arg, &degrees);
             const double t = degrees * 3.14159265358979323846 / 180.0;
             const float c = static_cast<float>(std::cos(t)), sn = static_cast<float>(std::sin(t));
             f.m[0][0] = 0.213f + c * 0.787f - sn * 0.213f; f.m[0][1] = 0.715f - c * 0.715f - sn * 0.715f; f.m[0][2] = 0.072f - c * 0.072f + sn * 0.928f;
@@ -2441,10 +2407,8 @@ LinearColor placeholder_color(const PaintContext& paint, const Element* host,
         else styled = true;   // currentcolor: the host's colour, at full strength
     }
     if (ps->contains_own("opacity")) {
-        const std::string t(ps->get(WEVA_PROP("opacity")));
-        char* end = nullptr;
-        const double o = std::strtod(t.c_str(), &end);
-        if (end != t.c_str()) { c.a *= static_cast<float>(std::clamp(o, 0.0, 1.0)); styled = true; }
+        c.a *= static_cast<float>(resolve_opacity(ps));
+        styled = true;
     }
     if (!styled) return LinearColor(host_color.r * 0.5f, host_color.g * 0.5f, host_color.b * 0.5f, host_color.a * 0.5f);
     return c;
@@ -4528,16 +4492,9 @@ void trim_image_cache(const BoxTree& tree, BoxId root, ImageStore& images) {
 }
 
 double resolve_opacity(const ComputedStyle* style) {
-    std::string_view raw = style ? style->get(WEVA_PROP("opacity")) : std::string_view();
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
-    while (!raw.empty() && space(raw.front())) raw.remove_prefix(1);
-    while (!raw.empty() && space(raw.back())) raw.remove_suffix(1);
-    if (raw.empty()) return 1;
-    const bool percent = raw.back() == '%';
-    if (percent) raw.remove_suffix(1);
     double value = 1;
-    if (!css_parse_double(raw,&value) || !std::isfinite(value)) return 1;
-    return std::clamp(percent ? value / 100.0 : value,0.0,1.0);
+    if (style) css_number_or_percentage(style->get(WEVA_PROP("opacity")), &value);
+    return std::clamp(value, 0.0, 1.0);
 }
 
 LinearColor resolve_color(const ComputedStyle* style, std::string_view property) {

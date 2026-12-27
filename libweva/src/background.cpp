@@ -1,6 +1,7 @@
 #include "weva/background.h"
 #include "parallel.h"
 #include "weva/box.h"
+#include "weva/css_number.h"
 #include "weva/style_resolver.h"
 
 #include "weva/css_calc.h"
@@ -81,16 +82,6 @@ std::vector<std::string_view> split_top_level(std::string_view s, char sep) {
     return out;
 }
 
-bool parse_number(std::string_view s, double* out) {
-    if (s.empty()) return false;
-    const std::string tmp(s);
-    char* end = nullptr;
-    const double v = std::strtod(tmp.c_str(), &end);
-    if (end == tmp.c_str() || *end != '\0') return false;
-    *out = v;
-    return true;
-}
-
 // `turn_percentages`: percentages count too, of a turn, as in the stops of a
 // conic-gradient().
 bool parse_angle_deg(std::string_view s, double* out, bool turn_percentages = false) {
@@ -109,24 +100,11 @@ bool parse_angle_deg(std::string_view s, double* out, bool turn_percentages = fa
         return calc.evaluate(ctx, out, nullptr);
     }
     if (turn_percentages && !s.empty() && s.back() == '%') {
-        if (!parse_number(s.substr(0, s.size() - 1), out)) return false;
+        if (!css_number(s.substr(0, s.size() - 1), out)) return false;
         *out *= 3.6;
         return true;
     }
-    static const struct { const char* unit; double to_deg; } units[] = {
-        {"deg", 1.0}, {"grad", 0.9}, {"rad", 180.0 / kPi}, {"turn", 360.0}};
-    for (const auto& u : units) {
-        const std::string_view unit(u.unit);
-        if (s.size() > unit.size() && iequals(s.substr(s.size() - unit.size()), unit)) {
-            double n = 0;
-            if (!parse_number(s.substr(0, s.size() - unit.size()), &n)) return false;
-            *out = n * u.to_deg;
-            return true;
-        }
-    }
-    double n = 0;
-    if (parse_number(s, &n) && n == 0) { *out = 0; return true; }   // unitless zero
-    return false;
+    return css_angle(s, out);
 }
 
 bool parse_color_token(std::string_view s, const LinearColor& current, LinearColor* out) {
@@ -151,20 +129,20 @@ bool looks_like_color(std::string_view s, const LinearColor& current) {
 bool parse_stop_position(std::string_view s, GradientStop* stop, std::vector<std::string>* lengths) {
     s = trim(s);
     double n = 0;
-    if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
+    if (!s.empty() && s.back() == '%' && css_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
         stop->is_px = false;
         return true;
     }
     if (s.size() > 2 && iequals(s.substr(s.size() - 2), "px") &&
-        parse_number(s.substr(0, s.size() - 2), &n)) {
+        css_number(s.substr(0, s.size() - 2), &n)) {
         stop->position = n;
         stop->has_position = true;
         stop->is_px = true;
         return true;
     }
-    if (parse_number(s, &n)) {
+    if (css_number(s, &n)) {
         stop->position = n;
         stop->has_position = true;
         stop->is_px = false;
@@ -196,7 +174,7 @@ bool parse_stop_position(std::string_view s, GradientStop* stop, std::vector<std
 bool parse_conic_position(std::string_view s, GradientStop* stop) {
     s = trim(s);
     double n = 0;
-    if (!s.empty() && s.back() == '%' && parse_number(s.substr(0, s.size() - 1), &n)) {
+    if (!s.empty() && s.back() == '%' && css_number(s.substr(0, s.size() - 1), &n)) {
         stop->position = n * 0.01;
         stop->has_position = true;
         return true;
@@ -207,7 +185,7 @@ bool parse_conic_position(std::string_view s, GradientStop* stop) {
         stop->has_position = true;
         return true;
     }
-    if (parse_number(s, &n)) {
+    if (css_number(s, &n)) {
         stop->position = n;
         stop->has_position = true;
         return true;

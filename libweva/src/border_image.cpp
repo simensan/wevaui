@@ -1,4 +1,5 @@
 #include "weva/border_image.h"
+#include "weva/css_number.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,16 +39,6 @@ std::vector<std::string_view> split_ws(std::string_view s) {
         if (at > start) out.push_back(s.substr(start, at - start));
     }
     return out;
-}
-
-bool parse_number(std::string_view s, double* out) {
-    if (s.empty()) return false;
-    const std::string tmp(s);
-    char* end = nullptr;
-    const double v = std::strtod(tmp.c_str(), &end);
-    if (end == tmp.c_str() || *end != '\0') return false;
-    *out = v;
-    return true;
 }
 
 // The 1-to-4 value shorthand every box property uses: top, right, bottom,
@@ -145,7 +136,7 @@ bool resolve_border_image(const ComputedStyle* style, const DecodedImage* image,
             }
             double n = 0;
             const bool percent = !t.empty() && t.back() == '%';
-            if (!parse_number(percent ? t.substr(0, t.size() - 1) : t, &n)) continue;
+            if (!css_number(percent ? t.substr(0, t.size() - 1) : t, &n)) continue;
             // Both lists are filled with the same token stream; each side then
             // takes its own axis's resolution below.
             h.push_back(percent ? n * 0.01 * image->width : n);
@@ -197,9 +188,9 @@ bool resolve_border_image(const ComputedStyle* style, const DecodedImage* image,
             if (t.empty() || iequals(t, "auto")) {
                 used[i] = border[i];
             } else if (!t.empty() && t.back() == '%' &&
-                       parse_number(t.substr(0, t.size() - 1), &n)) {
+                       css_number(t.substr(0, t.size() - 1), &n)) {
                 used[i] = n * 0.01 * basis[i];
-            } else if (parse_number(t, &n)) {
+            } else if (css_number(t, &n)) {
                 used[i] = n * border[i];   // a bare number multiplies the border
             } else {
                 const ResolvedLength r = resolve_length(t, ctx, font_size, basis[i]);

@@ -1,4 +1,5 @@
 #include "weva/css_properties.h"
+#include "weva/css_number.h"
 #include "weva/paint.h"
 #include "weva/anchor.h"
 #include "weva/positioning.h"
@@ -446,8 +447,8 @@ void stamp_offsets(BoxTree* tree, BoxId root, const LayoutContext& ctx) {
 
         const std::string_view z = get(b.style, kId_z_index);
         if (!z.empty() && !iequals(z, "auto")) {
-            double v = 0;
-            if (css_parse_double(z, &v)) b.z_index = static_cast<int>(v);
+            int v = 0;
+            if (css_integer(z, &v)) b.z_index = v;
         }
     }
     for (BoxId c : tree->children(root)) stamp_offsets(tree, c, ctx);
@@ -855,7 +856,7 @@ ChildPaintOrder::ChildPaintOrder(const BoxTree& tree, BoxId container) : tree_(t
             z = *cb.z_index;
         } else if (items_stack && cb.style && cb.kind == BoxKind::Block) {
             const std::string_view zr = cb.style->get(kId_z_index);
-            if (!zr.empty() && zr != "auto") z = std::atoi(std::string(zr).c_str());
+            if (!zr.empty() && zr != "auto") css_integer(zr, &z);
         }
         // Promoted hosts/backdrops are root siblings. Their opening order
         // outranks every author z-index, with the backdrop preceding its host.

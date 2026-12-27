@@ -1,4 +1,5 @@
 #include "weva/css_properties.h"
+#include "weva/css_number.h"
 #include "weva/grid.h"
 
 #include "weva/block_layout.h"
@@ -308,8 +309,9 @@ Sizing parse_sizing(std::string_view text, const LayoutContext& ctx, double font
     if (iequals(text, "min-content")) return {Sizing::Kind::MinContent, 0};
     if (iequals(text, "max-content")) return {Sizing::Kind::MaxContent, 0};
     if (allow_flex && text.size() > 2 && iequals(text.substr(text.size() - 2), "fr")) {
-        const std::string number(text.substr(0, text.size() - 2));
-        return {Sizing::Kind::Flex, std::max(0.0, std::strtod(number.c_str(), nullptr))};
+        double number = 0;
+        css_number(text.substr(0, text.size() - 2), &number);
+        return {Sizing::Kind::Flex, std::max(0.0, number)};
     }
     if (allow_flex && is_function(text, "fit-content")) {
         const Sizing inner = parse_sizing(text.substr(12, text.size() - 13), ctx, font_size, basis, false);
@@ -402,7 +404,7 @@ std::vector<Track> parse_track_list(std::string_view raw, const LayoutContext& c
                     }
                 }
             } else {
-                count = std::atoi(std::string(parts[0]).c_str());
+                css_integer(parts[0], &count);
             }
             for (int i = 0; i < count && i < 1024 && tracks.size() < static_cast<size_t>(kMaxGridLine); ++i) {
                 for (size_t j = 0; j < body.size(); ++j) {

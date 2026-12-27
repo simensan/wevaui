@@ -1,5 +1,6 @@
 #include "weva/keyframes.h"
 #include "weva/at_import.h"
+#include "weva/css_number.h"
 #include "weva/css_properties.h"
 #include "weva/keyword_resolver.h"
 #include "weva/logical.h"
@@ -40,16 +41,7 @@ bool parse_offset(std::string_view raw, double* out) {
     if (iequals(raw, "from")) { *out = 0; return true; }
     if (iequals(raw, "to")) { *out = 1; return true; }
     if (raw.size() < 2 || raw.back() != '%') return false;
-    raw.remove_suffix(1);
-    if (raw.size() > 31) return false;
-    char buf[32];
-    std::memcpy(buf, raw.data(), raw.size());
-    buf[raw.size()] = '\0';
-    char* end = nullptr;
-    const double v = std::strtod(buf, &end);
-    if (end == buf || *end != '\0') return false;
-    *out = v / 100.0;
-    return true;
+    return css_number_or_percentage(raw, out);
 }
 
 std::string_view first_list_item(std::string_view list) {

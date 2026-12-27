@@ -31,6 +31,7 @@ add_library(weva STATIC
     src/at_import.cpp
     src/scroll_snap.cpp
     src/css_calc.cpp
+    src/css_number.cpp
     src/selector_parser.cpp
     src/selector_matcher.cpp
     src/css_properties.cpp

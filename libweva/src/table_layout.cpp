@@ -1,5 +1,6 @@
 #include "weva/table_border.h"
 #include "weva/css_properties.h"
+#include "weva/css_token.h"
 #include "weva/table_layout.h"
 
 #include "weva/block_layout.h"
@@ -209,10 +210,8 @@ double column_width_of(const BoxTree& tree, BoxId col, double basis, const Layou
     if (!b.element) return 0;
     const std::string_view raw = trim(b.element->get_attribute("width"));
     if (raw.empty()) return 0;
-    const std::string s(raw);
-    char* end = nullptr;
-    const double px = std::strtod(s.c_str(), &end);
-    if (end != s.c_str() && *end == '\0' && px > 0) return px;
+    double px = 0;
+    if (css_parse_double(raw, &px) && px > 0) return px;
     return resolve_length_px(raw, 0, ctx, fs, basis);
 }
 

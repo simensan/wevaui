@@ -17,6 +17,7 @@ add_executable(weva_tests
     test_css_parser.cpp
     test_css_value.cpp
     test_css_calc.cpp
+    test_css_number.cpp
     test_selector.cpp
     test_selector_match.cpp
     test_cascade_store.cpp

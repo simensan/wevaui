@@ -2,6 +2,7 @@
 // ABI can serve the same dump; the comments are the tool's.
 #include "weva/layout_dump.h"
 
+#include "weva/css_token.h"
 #include "weva/dom.h"
 #include "weva/computed_style.h"
 
@@ -74,17 +75,15 @@ std::string_view trim_ws(std::string_view s) {
 double length_percent_px(std::string_view token, double basis) {
     token = trim_ws(token);
     if (token.empty()) return 0;
-    std::string s(token);
-    if (s.back() == '%') {
-        s.pop_back();
-        return std::strtod(s.c_str(), nullptr) * basis * 0.01;
+    double v = 0;
+    if (token.back() == '%') {
+        css_parse_double(token.substr(0, token.size() - 1), &v);
+        return v * basis * 0.01;
     }
-    if (s.size() > 2 && (s.compare(s.size() - 2, 2, "px") == 0 || s.compare(s.size() - 2, 2, "PX") == 0)) {
-        s.resize(s.size() - 2);
-    }
-    char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    return (end && *end == '\0') ? v : 0;
+    if (token.size() > 2 && (token.substr(token.size() - 2) == "px" || token.substr(token.size() - 2) == "PX"))
+        token.remove_suffix(2);
+    css_parse_double(token, &v);
+    return v;
 }
 
 

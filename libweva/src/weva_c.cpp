@@ -1,5 +1,6 @@
 #include "diagnostic_cycles.h"
 #include "weva/image_store.h"
+#include "weva/css_number.h"
 #include "weva/layout_dump.h"
 #include "weva/shorthand.h"
 #include "weva_c.h"
@@ -1131,8 +1132,9 @@ struct StyleMap : StyleProvider {
             const std::string_view direction = nth(live->get("animation-direction"), i);
             const std::string_view fill = nth(live->get("animation-fill-mode"), i);
             const std::string_view count_raw = nth(live->get("animation-iteration-count"), i);
-            const double iterations =
-                count_raw == "infinite" ? 1e30 : std::max(0.0, std::atof(std::string(count_raw).c_str()));
+            double iterations = 1;
+            if (count_raw == "infinite") iterations = 1e30;
+            else if (css_number(count_raw, &iterations) && iterations < 0) iterations = 1;
 
             const double elapsed = clock.elapsed - delay;
             double progress = 0;
@@ -4797,11 +4799,7 @@ void weva_document_set_viewport(weva_document_t doc, int width, int height) {
 void weva_document_set_safe_area_insets(weva_document_t doc, double top, double right,
                                         double bottom, double left) {
     if (!doc || doc->host_calls) return;
-    const auto px = [](double v) {
-        char buf[48];
-        std::snprintf(buf, sizeof(buf), "%.3fpx", std::max(0.0, v));
-        return std::string(buf);
-    };
+    const auto px = [](double v) { return css_number_text(std::max(0.0, v), 3) + "px"; };
     const std::string t = px(top), r = px(right), b = px(bottom), l = px(left);
     std::string current;
     const EnvironmentVariables& env = doc->styles.engine.env();
@@ -6116,11 +6114,8 @@ static const Element* title_host_at(const Element* target) {
 // it C linkage and a C++ return type at once.
 extern "C++" {
 static std::string tooltip_style(double x, double y) {
-    char buf[160];
-    std::snprintf(buf, sizeof(buf),
-                  "position:fixed;left:%gpx;top:%gpx;pointer-events:none;z-index:99999", x + 12,
-                  y + 18);
-    return buf;
+    return "position:fixed;left:" + css_number_text(x + 12) + "px;top:" + css_number_text(y + 18) +
+           "px;pointer-events:none;z-index:99999";
 }
 }  // extern "C++"
 

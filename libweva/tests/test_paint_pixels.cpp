@@ -496,3 +496,39 @@ void test_background_position_offsets() {
     CHECK(q.near(98, 200, 255, 0, 0) && q.near(98, 201, 0, 0, 255));
     CHECK(q.near(49, 278, 255, 0, 0) && q.near(49, 279, 0, 0, 255));
 }
+
+// Numbers, angles, integers and times written as calc() or a percentage. Each
+// of these once had a reader of its own that knew only plain numbers, so
+// scale(50%) drew fifty times the size and calc() was ignored.
+void test_numbers_written_as_functions() {
+    const Page p(
+        "<style>div{position:absolute;background:#000}section{position:absolute;top:0;width:60px;height:60px}"
+        "@keyframes w{from{width:0}to{width:40px}}</style>"
+        "<div style='left:0;top:0;width:20px;height:20px;opacity:calc(.5 * .5)'></div>"
+        "<div style='left:70px;top:20px;width:10px;height:10px;transform:scale(calc(1 + 1))'></div>"
+        "<div style='left:110px;top:20px;width:40px;height:10px;transform:rotate(calc(2 * 45deg))'></div>"
+        "<div style='left:170px;top:20px;width:10px;height:10px;transform:scale(200%)'></div>"
+        "<div style='left:200px;top:0;width:20px;height:20px;background:#f00;z-index:calc(1 + 1)'></div>"
+        "<div style='left:200px;top:0;width:20px;height:20px;background:#00f;z-index:1'></div>"
+        "<section style='left:250px;display:flex'><i style='flex-grow:calc(1 + 1);background:#f00'></i><i style='flex-grow:1;background:#00f'></i></section>"
+        "<section style='left:320px;display:flex'><i style='flex:1;background:#f00'></i><i style='flex:1;background:#00f;order:calc(0 - 1)'></i></section>"
+        "<div style='left:10px;top:90px;width:40px;height:10px;transform:rotate(0.25TURN)'></div>"
+        "<div style='left:70px;top:80px;width:20px;height:20px;background:#f00;filter:grayscale()'></div>"
+        "<div style='left:110px;top:80px;width:20px;height:20px;background:#fff;filter:invert(calc(50% + 50%))'></div>"
+        "<div style='left:140px;top:80px;width:20px;height:20px;background:#f00;z-index:9999999999'></div>"
+        "<div style='left:140px;top:80px;width:20px;height:20px;background:#00f;z-index:5'></div>"
+        "<div style='left:200px;top:80px;width:0;height:20px;animation:w 1s linear both;animation-delay:calc(-1 * (300ms + .2s));animation-iteration-count:calc(2);animation-play-state:paused'></div>"
+        "<div style='left:260px;top:90px;width:40px;height:10px;rotate:0 0 1 90deg'></div>"
+        "<div style='left:330px;top:90px;width:10px;height:10px;scale:calc(50% + 150%)'></div>");
+    const struct { int x, y, r, g, b; } chrome[] = {
+        {5, 5, 191, 191, 191}, {66, 16, 0, 0, 0}, {130, 10, 0, 0, 0}, {114, 25, 255, 255, 255}, {166, 16, 0, 0,
+        0}, {205, 5, 255, 0, 0}, {285, 30, 255, 0, 0}, {295, 30, 0, 0, 255}, {325, 30, 0, 0, 255}, {375, 30,
+        255, 0, 0}, {30, 75, 0, 0, 0}, {12, 95, 255, 255, 255}, {75, 85, 54, 54, 54}, {115, 85, 0, 0, 0}, {145,
+        85, 255, 0, 0}, {215, 85, 0, 0, 0}, {225, 85, 255, 255, 255}, {280, 75, 0, 0, 0}, {264, 95, 255, 255,
+        255}, {326, 86, 0, 0, 0}};
+    for (const auto& c : chrome) {
+        const bool same = p.near(c.x, c.y, c.r, c.g, c.b);
+        if (!same) std::printf("at %d,%d\n", c.x, c.y);
+        CHECK(same);
+    }
+}
