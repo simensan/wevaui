@@ -260,6 +260,32 @@ void test_glyph_atlas() {
     GlyphAtlas tiny(64, 64, 128);
     CHECK(tiny.get(&font, face, a, 400) == nullptr);
     CHECK(!tiny.overflowed() && !tiny.make_room());
+
+    // What found no room is rasterised once, however often it is drawn, and
+    // still counts as missing.
+    struct CountingFont : StubFont {
+        int rasters = 0;
+        bool rasterize(FaceHandle f, uint32_t g, double px, RenderMode mode, Bitmap* out) override {
+            ++rasters;
+            return StubFont::rasterize(f, g, px, mode, out);
+        }
+    } counting;
+    GlyphAtlas crowded(64, 64, 64);
+    const auto draw = [&](int times) {
+        for (int i = 0; i < times; ++i)
+            for (uint32_t glyph = 0; glyph < 4; ++glyph) crowded.get(&counting, face, a + glyph, 40);
+    };
+    draw(50);
+    CHECK(counting.rasters == 4 && crowded.slot_count() == 2 && crowded.overflowed());
+    CHECK(crowded.make_room());   // starts over, so all four may try again
+    draw(50);
+    CHECK(counting.rasters == 8 && crowded.overflowed() && !crowded.make_room());
+    CHECK(!crowded.overflowed());
+    double px = 40;
+    CHECK(!crowded.needs_preparation(face, a + 3, &px) && crowded.overflowed());
+    crowded.get(&counting, face, a, 400);
+    crowded.get(&counting, face, a, 400);
+    CHECK(counting.rasters == 9);
 }
 
 void test_text_geometry() {

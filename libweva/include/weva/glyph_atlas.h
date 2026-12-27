@@ -40,7 +40,7 @@ public:
     // glyph) or when the atlas has no room for it, which overflowed() reports.
     const GlyphSlot* get(FontInterface* font, FaceHandle face, uint32_t glyph, double px);
     // Normalize exactly as get(), and report only a valid uncached request.
-    bool needs_preparation(FaceHandle face, uint32_t glyph, double* px) const;
+    bool needs_preparation(FaceHandle face, uint32_t glyph, double* px);
 
     // A glyph was refused for lack of room since the atlas last started over.
     bool overflowed() const { return overflowed_; }
@@ -116,6 +116,11 @@ private:
     // bounded direct-mapped cache so repeated spaces do not call the host on
     // every preparation/draw. Collisions only cause another raster request.
     std::array<Key, 64> empty_glyphs_{};
+    // Glyphs with ink that found no room, and whether starting over could make
+    // some. Asking for one again must not rasterise it again.
+    std::map<Key, bool> refused_;
+    const GlyphSlot* refuse(const Key& key, bool room_would_help);
+    bool was_refused(const Key& key);
     // Shelf packing: glyphs go left to right on a row, and a new row starts
     // below the tallest glyph of the previous one. Simple, and good enough when
     // the entries are all roughly the same height, which glyphs at one size are.

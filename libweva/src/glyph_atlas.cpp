@@ -9,6 +9,7 @@ namespace weva {
 void GlyphAtlas::clear() {
     ++slot_version_;
     slots_.clear();
+    refused_.clear();
     empty_glyphs_ = {};
     std::fill(pixels_.begin(), pixels_.end(), 0);
     shelf_x_ = shelf_y_ = shelf_height_ = 0;
@@ -60,6 +61,21 @@ void GlyphAtlas::release_texture(RenderInterface* backend) {
     dirty_ = true;
 }
 
+const GlyphSlot* GlyphAtlas::refuse(const Key& key, bool room_would_help) {
+    // Text that grows a little every frame asks for a new size each time.
+    if (refused_.size() >= 4096) refused_.clear();
+    refused_[key] = room_would_help;
+    overflowed_ |= room_would_help;
+    return nullptr;
+}
+
+bool GlyphAtlas::was_refused(const Key& key) {
+    const auto it = refused_.find(key);
+    if (it == refused_.end()) return false;
+    overflowed_ |= it->second;
+    return true;
+}
+
 const GlyphSlot* GlyphAtlas::get(FontInterface* font, FaceHandle face, uint32_t glyph,
                                  double px) {
     Key key{};
@@ -70,6 +86,7 @@ const GlyphSlot* GlyphAtlas::get(FontInterface* font, FaceHandle face, uint32_t 
     auto& empty = empty_glyphs_[empty_index(key)];
     if (empty.face == key.face && empty.glyph == key.glyph &&
         empty.px_quantised == key.px_quantised) return nullptr;
+    if (was_refused(key)) return nullptr;
 
     Bitmap bmp;
     if (!font->rasterize(face, glyph, px, RenderMode::Alpha8, &bmp)) return nullptr;
@@ -84,18 +101,12 @@ const GlyphSlot* GlyphAtlas::get(FontInterface* font, FaceHandle face, uint32_t 
     // a neighbouring glyph into this one.
     const int pad = 1;
     // Larger than the atlas can ever be: not something making room can fix.
-    if (bmp.width > max_size_ - 2 * pad || bmp.height > max_size_ - 2 * pad) return nullptr;
-    if (bmp.width > width_ - 2 * pad || bmp.height > height_ - 2 * pad) {
-        overflowed_ = true;
-        return nullptr;
-    }
+    if (bmp.width > max_size_ - 2 * pad || bmp.height > max_size_ - 2 * pad) return refuse(key, false);
+    if (bmp.width > width_ - 2 * pad || bmp.height > height_ - 2 * pad) return refuse(key, true);
     // Decide before moving to a new shelf: a glyph that is refused must not
     // cost the smaller ones after it the rest of this row.
     const bool wraps = shelf_x_ + bmp.width + 2 * pad > width_;
-    if ((wraps ? shelf_y_ + shelf_height_ : shelf_y_) + bmp.height + 2 * pad > height_) {
-        overflowed_ = true;
-        return nullptr;
-    }
+    if ((wraps ? shelf_y_ + shelf_height_ : shelf_y_) + bmp.height + 2 * pad > height_) return refuse(key, true);
     if (wraps) {
         shelf_x_ = 0;
         shelf_y_ += shelf_height_;
@@ -181,10 +192,10 @@ size_t GlyphAtlas::empty_index(const Key& key) const {
     return (hash ^ (hash >> 32)) % empty_glyphs_.size();
 }
 
-bool GlyphAtlas::needs_preparation(FaceHandle face, uint32_t glyph, double* px) const {
+bool GlyphAtlas::needs_preparation(FaceHandle face, uint32_t glyph, double* px) {
     Key key{};
     if (!request_key(face, glyph, px, &key)) return false;
-    if (slots_.find(key) != slots_.end()) return false;
+    if (slots_.find(key) != slots_.end() || was_refused(key)) return false;
     const auto& empty = empty_glyphs_[empty_index(key)];
     return empty.face != key.face || empty.glyph != key.glyph || empty.px_quantised != key.px_quantised;
 }
