@@ -48,6 +48,23 @@ enabled. It uses the real process results, including allocation guards and
 CLI checks. A missing configured directory is skipped in development mode
 and fails `check.sh --release`.
 
+## Damaged pages
+
+`weva_fuzz` starts from real pages, cuts and splices them with awkward HTML and
+CSS, and takes each through load, update, input, edits and unload. CTest runs
+150 of them. For a longer look, start one process per core with different seeds:
+
+```sh
+build-sanitize/Tools/weva_fuzz/weva_fuzz 7 --seconds=60 \
+  Tools/oracle/corpus/samples Tools/oracle/corpus/hand Tools/oracle/corpus/harvest
+```
+
+It fails on an index outside its draw and on a page slower than `--slow` seconds.
+The last line names the slowest page; `--verbose` prints each number first, so a
+crash or a hang names its page too. `weva_fuzz <number> --pages=1` with the same
+folders repeats one. Run it on an ordinary build as well: that covers ten times
+the pages, and slow pages stand out.
+
 ## What proves the checks ran
 
 `weva_asan_active` launches a separate executable containing a deliberate
