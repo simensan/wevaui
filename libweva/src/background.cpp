@@ -1007,30 +1007,116 @@ bool aspect_invariant(const Gradient& g) {
     return false;
 }
 
+struct TileSize {
+    double width, height;
+};
+
+// CSS Backgrounds L3 §3.9. An image has a size of its own, so `auto` is that
+// size, `cover` and `contain` scale it to the area keeping its aspect ratio,
+// and one explicit axis sets the other from the same ratio. A gradient has
+// none, so all three mean the area.
+TileSize tile_size(const BackgroundLayer& l, double width, double height, const LayoutContext& ctx,
+                   double font_size) {
+    const DecodedImage* image = l.is_gradient ? nullptr : l.image;
+    const bool cover = iequals(l.size_x, "cover");
+    const bool contain = iequals(l.size_x, "contain");
+    const bool auto_x = iequals(l.size_x, "auto") || cover || contain;
+    const bool auto_y = iequals(l.size_y, "auto");
+    const auto explicit_x = [&] { return std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size)); };
+    const auto explicit_y = [&] { return std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size)); };
+    if (!image) return {auto_x ? width : explicit_x(), auto_y ? height : explicit_y()};
+    const double iw = std::max(1, image->width);
+    const double ih = std::max(1, image->height);
+    if (cover || contain) {
+        const double sx = width / iw, sy = height / ih;
+        const double scale = cover ? std::max(sx, sy) : std::min(sx, sy);
+        return {iw * scale, ih * scale};
+    }
+    if (auto_x && auto_y) return {iw, ih};
+    if (auto_x) {
+        const double h = explicit_y();
+        return {h * (iw / ih), h};
+    }
+    const double w = explicit_x();
+    return {w, auto_y ? w * (ih / iw) : explicit_y()};
+}
+
+// Whether two stops lie closer together than two texels of `texel_w` x
+// `texel_h` pixels, which would smear the step between them. Zero for an axis
+// that keeps a texel per pixel, where nothing smears.
+bool has_sharp_step(const Gradient& g, double w, double h, double texel_w, double texel_h,
+                    const LayoutContext& ctx, double font_size) {
+    double length, texel;   // of the gradient line, and a texel's share of it
+    if (g.kind == Gradient::Kind::Linear) {
+        const double angle = linear_angle_for(g, w, h) * kPi / 180.0;
+        const double dx = std::fabs(std::sin(angle)), dy = std::fabs(std::cos(angle));
+        length = std::max(1e-6, w * dx + h * dy);
+        texel = (texel_w * dx + texel_h * dy) / length;
+    } else {
+        const RadialGeometry r = radial_geometry(g, w, h, ctx, font_size);
+        length = r.rx;
+        texel = std::max(texel_w / r.rx, texel_h / r.ry);
+    }
+    // Positions as normalize_stops makes them; a run of stops without one is
+    // spread evenly, so only its two ends need placing.
+    double previous = 0;
+    size_t from = 0;
+    for (size_t i = 0; i < g.stops.size(); ++i) {
+        const GradientStop& s = g.stops[i];
+        const bool end = i + 1 == g.stops.size();
+        if (!s.has_position && i > 0 && !end) continue;
+        double at = s.has_position ? s.position : i > 0 ? 1 : 0;
+        if (s.length >= 0) at = resolve_length(g.lengths[static_cast<size_t>(s.length)], ctx, font_size, length).pixels;
+        if (s.has_position && s.is_px) at /= length;
+        if (i > 0) {
+            at = std::max(at, previous);
+            if (at - previous < 2 * texel * static_cast<double>(i - from)) return true;
+        }
+        previous = at;
+        from = i;
+    }
+    return false;
+}
+
 }   // namespace
 
-int background_texture_detail(const std::vector<BackgroundLayer>& layers) {
+int image_texture_side(double width, double height) {
+    constexpr double kSide = 4096, kTexels = 4096.0 * 2304.0;
+    if (std::min(width, kSide) * std::min(height, kSide) <= kTexels) return static_cast<int>(kSide);
+    return static_cast<int>(std::sqrt(kTexels));
+}
+
+int background_texture_side(const std::vector<BackgroundLayer>& layers, double width, double height,
+                            int smooth_side, const LayoutContext& ctx, double font_size) {
+    constexpr int kSharpSide = 1024;
+    if (std::max(width, height) <= smooth_side) return smooth_side;   // a texel per pixel either way
+    int side = smooth_side;
     for (const BackgroundLayer& l : layers) {
-        // An image carries whatever detail it carries.
-        if (!l.is_gradient || l.image || !l.url.empty()) return 0;
-        // A tiled layer repeats its picture across the box, so the texture
-        // needs the resolution of the whole strip, not of one tile.
-        if (l.repeat_x || l.repeat_y) {
-            if (!iequals(trim(l.size_x), "auto") || !iequals(trim(l.size_y), "auto")) return 0;
+        const double area_w = l.area_w > 0 ? l.area_w : width, area_h = l.area_h > 0 ? l.area_h : height;
+        if (l.is_gradient) {
+            // A conic gradient closes on itself and a repeating one starts
+            // over: steps both. A tiled layer repeats its picture across the
+            // box, so its texels are those of the whole strip, not one tile.
+            const bool tiled = (l.repeat_x || l.repeat_y) &&
+                               (!iequals(trim(l.size_x), "auto") || !iequals(trim(l.size_y), "auto"));
+            if (tiled || l.gradient.repeating || l.gradient.kind == Gradient::Kind::Conic)
+                side = std::max(side, kSharpSide);
+            if (side < kSharpSide) {
+                const TileSize tile = tile_size(l, area_w, area_h, ctx, font_size);
+                const auto texel = [&](double extent) { return extent > smooth_side ? extent / smooth_side : 0; };
+                if (has_sharp_step(l.gradient, tile.width, tile.height, texel(width), texel(height), ctx, font_size))
+                    side = kSharpSide;
+            }
+            continue;
         }
-        const Gradient& g = l.gradient;
-        if (g.repeating) return 0;
-        // A conic gradient always closes on itself, and any two stops sharing a
-        // position are a hard band boundary. Both are discontinuities, and a
-        // discontinuity is exactly the thing a coarse texture turns to mush.
-        if (g.kind == Gradient::Kind::Conic) return 0;
-        for (size_t i = 1; i < g.stops.size(); ++i) {
-            if (!g.stops[i].has_position || !g.stops[i - 1].has_position) continue;
-            if (g.stops[i].is_px != g.stops[i - 1].is_px) continue;
-            if (std::fabs(g.stops[i].position - g.stops[i - 1].position) < 1e-6) return 0;
-        }
+        side = std::max(side, kSharpSide);
+        if (!l.image) continue;
+        // As many texels as the image has pixels for the box, and no more.
+        const TileSize tile = tile_size(l, area_w, area_h, ctx, font_size);
+        const double density = std::max(l.image->width / tile.width, l.image->height / tile.height);
+        side = std::max(side, static_cast<int>(std::min(1.0, density) * std::ceil(std::max(width, height))));
     }
-    return layers.empty() ? 0 : kSmoothGradientTexels;
+    return std::min(side, image_texture_side(width, height));
 }
 
 bool background_size_independent(const std::vector<BackgroundLayer>& layers) {
@@ -1332,42 +1418,9 @@ std::shared_ptr<const BackgroundPlan> prepare_background(
         // A fixed layer measures against the viewport rather than the box.
         const double width = l.area_w > 0 ? l.area_w : outer_width;
         const double height = l.area_h > 0 ? l.area_h : outer_height;
-        t.tw = width;
-        t.th = height;
-        const bool cover = iequals(l.size_x, "cover");
-        const bool contain = iequals(l.size_x, "contain");
-        const bool auto_x = iequals(l.size_x, "auto") || cover || contain;
-        const bool auto_y = iequals(l.size_y, "auto");
-        if (t.image) {
-            // CSS Backgrounds L3 s3.9, the half a gradient never reaches: an
-            // image has a size of its own, so `auto` is that size, `cover` and
-            // `contain` scale it to the area keeping its aspect ratio, and one
-            // explicit axis sets the other from the same ratio.
-            const double iw = std::max(1, t.image->width);
-            const double ih = std::max(1, t.image->height);
-            if (cover || contain) {
-                const double sx_scale = width / iw, sy_scale = height / ih;
-                const double scale = cover ? std::max(sx_scale, sy_scale)
-                                           : std::min(sx_scale, sy_scale);
-                t.tw = iw * scale;
-                t.th = ih * scale;
-            } else if (auto_x && auto_y) {
-                t.tw = iw;
-                t.th = ih;
-            } else if (auto_x) {
-                t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-                t.tw = t.th * (iw / ih);
-            } else if (auto_y) {
-                t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-                t.th = t.tw * (ih / iw);
-            } else {
-                t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-                t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-            }
-        } else {
-        if (!auto_x) t.tw = std::max(1e-6, resolve_size_component(l.size_x, width, ctx, font_size));
-        if (!auto_y) t.th = std::max(1e-6, resolve_size_component(l.size_y, height, ctx, font_size));
-        }
+        const TileSize size = tile_size(l, width, height, ctx, font_size);
+        t.tw = size.width;
+        t.th = size.height;
         t.ox = resolve_position(l.pos_x, width, t.tw, true, ctx, font_size) + l.shift_x;
         t.oy = resolve_position(l.pos_y, height, t.th, false, ctx, font_size) + l.shift_y;
         t.repeat_x = l.repeat_x;

@@ -2,6 +2,7 @@
 #include "weva/software_renderer.h"
 #include "weva_c.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -291,4 +292,45 @@ void test_empty_clip_path_paints_nothing() {
     weva_element_set_attribute(p.doc, a, "style", "width:40px;height:40px;background:#f00;clip-path:circle(0)");
     p.render();
     CHECK(p.near(20, 20, 255, 255, 255));
+}
+
+// A background wider than 1024 pixels keeps the detail its images and its
+// gradient steps have; one with none to keep stays small.
+void test_wide_backgrounds_stay_sharp() {
+    const Page p("<style>div,img{position:absolute;left:0;width:1280px;height:20px}</style>"
+                 "<div style='top:0;background:linear-gradient(90deg,#0f0 72%,#222 0)'></div>"
+                 "<div style='top:20px;background:linear-gradient(90deg,#0f0 641.25px,#222 50%)'></div>"
+                 "<div style='top:80px;width:1600px;background:url(quad.png)'></div>"
+                 "<div style='top:100px;width:1595px;border:1px solid transparent;border-left-width:4px;height:18px;"
+                 "border-image-source:url(quad.png);border-image-slice:1'></div>",
+                 1600, 130);
+    CHECK(p.near(920, 10, 0, 255, 0) && p.near(923, 10, 34, 34, 34));
+    CHECK(p.near(640, 30, 0, 255, 0) && p.near(641, 30, 34, 34, 34));
+    CHECK(p.near(3, 100, 255, 0, 0) && p.near(4, 100, 255, 255, 255));
+    CHECK(p.near(1598, 100, 255, 255, 255) && p.near(1599, 100, 0, 255, 0));
+    for (int x : {0, 700, 1598}) {
+        CHECK(p.near(x, 80, 255, 0, 0) && p.near(x + 1, 80, 0, 255, 0));
+        CHECK(p.near(x, 81, 0, 0, 255) && p.near(x + 1, 81, 255, 255, 255));
+    }
+    const auto widest = [](const Page& page) {
+        size_t count = 0;
+        int side = 0;
+        const weva_texture* textures = weva_document_textures(page.doc, &count);
+        for (size_t i = 0; i < count; ++i) side = std::max(side, textures[i].width);
+        return side;
+    };
+    CHECK(widest(p) == 1600);
+    const auto gradient = [&](const std::string& stops) {
+        return widest(Page("<div style='height:20px;background:" + stops + "'></div>", 1600, 20));
+    };
+    CHECK(gradient("linear-gradient(90deg,#0f0 10px,#222 90%)") == 512);
+    CHECK(gradient("linear-gradient(90deg,#0f0,#222 30%,#00f 30%,#fff)") == 1024);
+    CHECK(gradient("linear-gradient(90deg,#0f0 50%,#222,#00f 800px)") == 1024);
+    CHECK(gradient("linear-gradient(90deg,#0f0 800px,#222 802px)") == 1024);
+    CHECK(gradient("radial-gradient(circle at 0 50%,#0f0 900px,#222 901px)") == 1024);
+    CHECK(gradient("linear-gradient(#0f0 9px,#222 11px)") == 512);   // the 20 pixels it runs along are all there
+    const Page stretched("<img src=quad.png style='display:block;width:1600px;height:20px'>", 1600, 20);
+    CHECK(widest(stretched) == 1024);
+    const Page huge("<div style='width:9000px;height:9000px;background:url(quad.png)'></div>", 1600, 20);
+    CHECK(widest(huge) > 2048 && widest(huge) <= 4096);
 }

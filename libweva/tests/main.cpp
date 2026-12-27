@@ -317,6 +317,7 @@
     X(test_color_filters_on_every_paint_path) \
     X(test_color_filters_on_color_glyphs) \
     X(test_gradient_stop_units) \
+    X(test_wide_backgrounds_stay_sharp) \
     X(test_blurred_text_shadow_color) \
     X(test_empty_clip_path_paints_nothing) \
     X(test_column_rules_between_filled_columns) \

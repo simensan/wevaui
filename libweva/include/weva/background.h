@@ -32,7 +32,7 @@
 
 namespace weva {
 
-// See background_texture_detail(). Measured, not guessed: the corpus was
+// See background_texture_side(). Measured, not guessed: the corpus was
 // rendered at 1024, 512, 256, 128 and 64 and compared channel by channel
 // against the 1024 renders.
 //
@@ -137,8 +137,12 @@ BlendMode blend_mode_from_keyword(std::string_view raw);
 std::vector<BackgroundLayer> resolve_background_layers(const ComputedStyle* style,
                                                        const LinearColor& current_color);
 
-// The texture side a SMOOTH background can be rasterized at without losing
-// anything, or 0 for "as many texels as the box has pixels".
+// The most texels a side an image may take in a box of this size: 4096, which
+// every GPU this targets can sample, and no more altogether than a 4K screen.
+int image_texture_side(double width, double height);
+
+// The most texels a side these layers need in a box of this size. `smooth_side`
+// is what a SMOOTH background can be rasterized at without losing anything.
 //
 // A gradient with no discontinuity in it is a slowly varying function, and the
 // bilinear filter that samples the texture reconstructs it from far fewer texels
@@ -149,8 +153,10 @@ std::vector<BackgroundLayer> resolve_background_layers(const ComputedStyle* styl
 //
 // A discontinuity is the thing this must not touch: a conic gradient closes on
 // itself, two stops at one position are a hard band, and a repeating layer's
-// tiles have edges where they meet. Those all return 0 and keep every texel.
-int background_texture_detail(const std::vector<BackgroundLayer>& layers);
+// tiles have edges where they meet. Those get up to 1024, and an image as many
+// as its own pixels fill, up to image_texture_side().
+int background_texture_side(const std::vector<BackgroundLayer>& layers, double width, double height,
+                            int smooth_side, const LayoutContext& ctx, double font_size);
 
 // Whether these layers rasterize to the SAME texels at any box size, given the
 // same texture size -- because every coordinate in them is a fraction of the

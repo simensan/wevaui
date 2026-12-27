@@ -2901,10 +2901,9 @@ bool paint_layered_background(const std::vector<BackgroundLayer>& layers, const 
     // fewer. WEVA_SMOOTH_TEXELS overrides the cap, for calibrating it.
     static const int smooth_cap = [] {
         const char* e = std::getenv("WEVA_SMOOTH_TEXELS");
-        return e ? std::atoi(e) : kSmoothGradientTexels;
+        return e ? std::max(1, std::atoi(e)) : kSmoothGradientTexels;
     }();
-    const int detail = background_texture_detail(layers) ? smooth_cap : 0;
-    const double cap = detail > 0 ? static_cast<double>(detail) : 1024.0;
+    const double cap = background_texture_side(layers, area.width, area.height, smooth_cap, ctx, font_size);
     const int tex_w = static_cast<int>(std::min(cap, std::ceil(area.width)));
     const int tex_h = static_cast<int>(std::min(cap, std::ceil(area.height)));
     // Rasterizing is a texel per pixel of the box, so an unchanged background
@@ -3032,8 +3031,9 @@ bool paint_border_image(const Box& b, const Rect& border_box, const LayoutContex
         return false;
     }
 
-    const int tex_w = static_cast<int>(std::min(1024.0, std::ceil(border_box.width)));
-    const int tex_h = static_cast<int>(std::min(1024.0, std::ceil(border_box.height)));
+    const double cap = image_texture_side(border_box.width, border_box.height);
+    const int tex_w = static_cast<int>(std::min(cap, std::ceil(border_box.width)));
+    const int tex_h = static_cast<int>(std::min(cap, std::ceil(border_box.height)));
 
     // Cached, like a rasterized background and for the same reason, which
     // measurement made unarguable: twelve 9-sliced panels on a page with an

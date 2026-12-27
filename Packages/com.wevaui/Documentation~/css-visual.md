@@ -34,7 +34,9 @@ through the shared background rasterizer.
 Decoded image/background layers use area filtering when shrinking and bilinear
 filtering when enlarging, in premultiplied sRGB. Transparent source colors do
 not bleed into visible edges. `image-rendering` is not implemented; border-image
-slices still use nearest sampling.
+slices still use nearest sampling. An image is as sharp as its source on a box of
+up to 4096 pixels a side (3072 when both sides are that large); a gradient's hard
+edges are up to a pixel or two soft on a box wider than 1024.
 
 ## Borders
 

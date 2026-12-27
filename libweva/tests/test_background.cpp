@@ -1510,7 +1510,7 @@ void test_paint_gradient_backgrounds_and_canvas() {
     // A texel per pixel, up to the cap the layer's content earns. Both of
     // these gradients are smooth -- no conic, no repeated stop position -- so
     // both take the smooth cap, which the 1000x600 canvas hits and the 40x40
-    // box is well under. See background_texture_detail().
+    // box is well under. See background_texture_side().
     bool has_canvas_tex = false, has_small_tex = false;
     for (const auto& kv : backend.textures) {
         if (kv.second.x == kSmoothGradientTexels && kv.second.y == kSmoothGradientTexels) {
