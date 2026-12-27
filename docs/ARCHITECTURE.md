@@ -161,12 +161,20 @@ prevented.
 | Text shadow blur | The texture stops growing once neighbouring texels differ by less than a level, at most 2048 a side |
 | Background and image textures | A box is painted into one texture of at most a texel per pixel: up to 1024 a side for gradients, and for images as many as the source fills, up to 4096 a side and 9.4 million in all |
 | Column rules | One between each two columns with content, however large `column-count` is |
+| Grid lines | Line numbers and spans stop at 10000, the range css-grid-1 asks for, and so do tracks from `repeat()` |
+| Columns | 10000 per multi-column container |
 | Host lengths | Binding values 64 MiB, assets and image files 512 MiB |
 
 Shrink-to-fit probes are remembered per `(element, style)` for one layout pass,
-and a stretched grid item is not re-laid out at the height it already has
-unless its subtree reads a definite height. Without either, nested
-inline-blocks cost 3^depth layouts, and nested grids cost 2^depth.
+and a stretched item is not re-laid out at the height it already has unless
+something in it asked for a definite height and got none. Flex, grid and table
+containers still measure their items before laying them out at their final size,
+which would cost 2^depth or 3^depth layouts. So from the fifth layout of a
+container in one pass on, `BlockLayout::layout_content` saves the boxes below it
+under its size constraints, and puts them back when the same constraints
+return. A nested container then has about one layout per level above it. Saved
+boxes stop at 65536 per pass. Sizes that never repeat stop at 50000 layouts;
+past that, a container keeps the contents of its last layout.
 
 Cold paint runs its independent rows on up to four threads: gradient and image
 backgrounds, both blur passes and their conversions, rounded-corner coverage

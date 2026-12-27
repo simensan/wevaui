@@ -25,10 +25,10 @@ namespace weva {
 
 struct BoxModelResolved {
     ResolvedSides padding, border, margin;
-    ResolvedLength width, height, minimum, maximum;
+    ResolvedLength width, minimum, maximum;
     PositionType position = PositionType::Static;
     double ratio = 0;
-    bool has_ratio = false, border_box = false;
+    bool has_ratio = false, border_box = false, auto_height = false;
 };
 
 struct BoxModelMemo {
@@ -46,6 +46,7 @@ struct BoxModelMemo {
     int64_t version = -1;
     unsigned next = 0;
     unsigned next_height = 0;
+    int8_t reads_parent_height = -1;   // whether a height is a percentage; -1 until asked
 };
 
 namespace {
@@ -125,6 +126,8 @@ std::string_view get(const ComputedStyle* s, int id) {
 
 // Resolved at static-init. The registry is a function-local static,
 // so it is constructed on first use and these cannot outrun it.
+const int kId_grid_template_columns = CssPropertyRegistry::instance().id_of("grid-template-columns");
+const int kId_grid_template_rows = CssPropertyRegistry::instance().id_of("grid-template-rows");
 const int kId_clear = CssPropertyRegistry::instance().id_of("clear");
 const int kId_contain = CssPropertyRegistry::instance().id_of("contain");
 const int kId_container_type = CssPropertyRegistry::instance().id_of("container-type");
@@ -134,12 +137,6 @@ const int kId_contain_intrinsic_width = CssPropertyRegistry::instance().id_of("c
 const int kId_content_visibility = CssPropertyRegistry::instance().id_of("content-visibility");
 const int kId_float = CssPropertyRegistry::instance().id_of("float");
 const int kId_height = CssPropertyRegistry::instance().id_of("height");
-const int kId_display = CssPropertyRegistry::instance().id_of("display");
-const int kId_grid_template_rows = CssPropertyRegistry::instance().id_of("grid-template-rows");
-const int kId_flex_direction = CssPropertyRegistry::instance().id_of("flex-direction");
-const int kId_flex_basis = CssPropertyRegistry::instance().id_of("flex-basis");
-const int kId_row_gap = CssPropertyRegistry::instance().id_of("row-gap");
-const int kId_inset = CssPropertyRegistry::instance().id_of("inset");
 const int kId_aspect_ratio = CssPropertyRegistry::instance().id_of("aspect-ratio");
 const int kId_position = CssPropertyRegistry::instance().id_of("position");
 const int kId_left = CssPropertyRegistry::instance().id_of("left");
@@ -168,61 +165,126 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
-// The content height of a box, or absent when it has no definite height yet.
-// A percentage height needs this from its parent (CSS 2.1 §10.5).
-std::optional<double> definite_content_height(const BoxTree& tree, BoxId id) {
-    if (id == kNoBox) return std::nullopt;
-    const Box& p = tree[id];
-    if (p.height <= 0) return std::nullopt;
-    const double h = p.height - p.padding_top - p.padding_bottom - p.border_top - p.border_bottom;
-    return h > 0 ? h : 0.0;
+bool has_percentage(std::string_view raw) { return raw.find('%') != std::string_view::npos; }
+
+double vertical_frame(const Box& b) {
+    return b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
+}
+
+const BoxModelMemo::HeightEntry& resolved_heights(BoxTree* tree, BoxId id, const LayoutContext& ctx,
+                                                  double font_size, BoxModelMemo::HeightEntry* uncached);
+
+// CSS Sizing L3 §5.2: a minimum larger than the maximum wins. The bounds
+// share height's box-sizing basis, so a content-box one gets the frame added;
+// a border-box one cannot make the content box negative.
+double bounded_height(const Box& box, const BoxModelMemo::HeightEntry& heights, double height) {
+    const double frame = vertical_frame(box);
+    const double added = heights.border_box ? 0 : frame;
+    if (heights.maximum.kind == LengthKind::Length) height = std::min(height, heights.maximum.pixels + added);
+    if (heights.minimum.kind == LengthKind::Length) height = std::max(height, heights.minimum.pixels + added);
+    return std::max(height, frame);
+}
+
+// The height the box's own style gives without its contents: a length, or the
+// width through the aspect ratio (css-sizing-4 §4.2). The ratio relates the
+// boxes that box-sizing names (§5.1): a 288px-wide 3/4 portrait with a 1px
+// border is 383.33 tall under content-box and 384 under border-box.
+std::optional<double> height_from_style(const Box& box, const BoxModelMemo::HeightEntry& heights) {
+    const double frame = vertical_frame(box);
+    if (heights.height.kind == LengthKind::Length)
+        return bounded_height(box, heights, heights.height.pixels + (heights.border_box ? 0 : frame));
+    if (!heights.has_ratio || heights.ratio <= 0 || box.width <= 0) return std::nullopt;
+    if (heights.border_box) return bounded_height(box, heights, box.width / heights.ratio);
+    const double w_frame = box.padding_left + box.padding_right + box.border_left + box.border_right;
+    return bounded_height(box, heights, std::max(0.0, box.width - w_frame) / heights.ratio + frame);
+}
+
+// The content height of a box when it is definite: known, or imposed, before
+// its contents are laid out.
+std::optional<double> definite_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
+    const Box& b = (*tree)[id];
+    if (b.definite_height) return std::max(0.0, b.content_height());
+    if (!b.style || b.cross_size_imposed) return std::nullopt;
+    double ratio = 0;
+    if (!try_resolve_aspect_ratio(b.style, &ratio)) return std::nullopt;
+    BoxModelMemo::HeightEntry uncached;
+    const ComputedStyle* parent_style = b.parent == kNoBox ? nullptr : (*tree)[b.parent].style;
+    const auto& heights = resolved_heights(tree, id, ctx, font_size_px(b.style, parent_style, ctx), &uncached);
+    const std::optional<double> height = height_from_style(b, heights);
+    if (!height) return std::nullopt;
+    return std::max(0.0, *height - vertical_frame(b));
+}
+
+// What a percentage height on a child of `parent` resolves against (CSS 2.1
+// §10.5). Lines, inlines and anonymous blocks in between are not containing
+// blocks. A grid item's is its area, which the grid knows only at the end.
+std::optional<double> percentage_height_basis(BoxTree* tree, BoxId parent, const LayoutContext& ctx) {
+    if (parent == kNoBox) return std::nullopt;
+    if ((*tree)[parent].display == DisplayKind::Grid || (*tree)[parent].display == DisplayKind::InlineGrid)
+        return std::nullopt;
+    while ((*tree)[parent].kind != BoxKind::Block && (*tree)[parent].parent != kNoBox)
+        parent = (*tree)[parent].parent;
+    const std::optional<double> basis = definite_content_height(tree, parent, ctx);
+    if (!basis) (*tree)[parent].height_missed = true;
+    return basis;
+}
+
+// height, min-height and max-height, with the ratio that stands in for an
+// auto height. An out-of-flow box's containing block is not known here, so its
+// percentages get no basis rather than the wrong one: positioning has it.
+const BoxModelMemo::HeightEntry& resolved_heights(BoxTree* tree, BoxId id, const LayoutContext& ctx,
+                                                  double font_size, BoxModelMemo::HeightEntry* uncached) {
+    const Box& box = (*tree)[id];
+    const ComputedStyle* style = box.style;
+    auto* memo = style->box_model_memo.get();
+    if (memo && memo->version != style->version()) memo = nullptr;
+    int8_t reads_parent = memo ? memo->reads_parent_height : -1;
+    if (reads_parent < 0) {
+        reads_parent = has_percentage(get(style, kId_height)) || has_percentage(get(style, kId_min_height)) ||
+                       has_percentage(get(style, kId_max_height));
+        if (memo) memo->reads_parent_height = reads_parent;
+    }
+    std::optional<double> basis;
+    if (reads_parent && !is_out_of_flow(box)) basis = percentage_height_basis(tree, box.parent, ctx);
+    const std::array<double, 8> key{font_size, basis ? 1.0 : 0.0, basis.value_or(0),
+        ctx.viewport_width_px, ctx.viewport_height_px, ctx.root_font_size_px,
+        ctx.root_line_height_px, ctx.dpi_pixels_per_inch};
+    BoxModelMemo::HeightEntry* resolved = uncached;
+    if (memo) {
+        for (auto& entry : memo->heights)
+            if (entry.valid && entry.key == key) return entry;
+        resolved = &memo->heights[memo->next_height++ % 2];
+    }
+    resolved->height = resolve_length(style, kId_height, ctx, font_size, basis);
+    resolved->minimum = resolve_length(style, kId_min_height, ctx, font_size, basis);
+    resolved->maximum = resolve_length(style, kId_max_height, ctx, font_size, basis);
+    resolved->border_box = is_border_box(style);
+    resolved->ratio = 0;
+    resolved->has_ratio = try_resolve_aspect_ratio(style, &resolved->ratio);
+    resolved->key = key;
+    resolved->valid = true;
+    return *resolved;
+}
+
+// An authored height that needs no contents goes onto the box before they are
+// laid out, so that percentages inside find it.
+void stamp_definite_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size) {
+    Box& box = (*tree)[id];
+    BoxModelMemo::HeightEntry uncached;
+    const auto& heights = resolved_heights(tree, id, ctx, font_size, &uncached);
+    box.definite_height = heights.height.kind == LengthKind::Length;
+    if (box.definite_height) box.height = *height_from_style(box, heights);
 }
 
 } // namespace
 
-// Whether laying out `id`'s subtree against a DEFINITE height could differ
-// from the layout it got with that height left auto, when the two heights
-// are equal. The auto layout already produced exactly that height, so only
-// content that reads the height as definite can move: a percentage (or
-// `fr`) against it, a column flex line, an aspect ratio, an out-of-flow
-// box. Conservative: anything it does not recognise as inert is sensitive.
-bool subtree_reads_definite_height(const BoxTree& tree, BoxId id) {
-    const auto container_sensitive = [](const ComputedStyle* st) {
-        const std::string_view rows = get(st, kId_grid_template_rows);
-        if (rows.find('%') != std::string_view::npos || rows.find("fr") != std::string_view::npos)
-            return true;
-        const std::string_view display = get(st, kId_display);
-        if (display.find("flex") != std::string_view::npos &&
-            get(st, kId_flex_direction).find("column") != std::string_view::npos) return true;
-        return false;
-    };
-    const Box& root = tree[id];
-    if (!root.style || container_sensitive(root.style)) return true;
-    // The query never changes the tree: parent links provide the return path
-    // without allocating a traversal stack or consuming recursive stack space.
-    BoxId current = root.first_child;
-    while (current != kNoBox) {
-        const Box& b = tree[current];
-        if (b.style) {
-            if (container_sensitive(b.style)) return true;
-            if (b.position == PositionType::Absolute || b.position == PositionType::Fixed ||
-                b.position == PositionType::Sticky) return true;
-            for (int property : {kId_height, kId_min_height, kId_max_height, kId_top, kId_bottom,
-                                 kId_flex_basis, kId_row_gap, kId_inset}) {
-                if (get(b.style, property).find('%') != std::string_view::npos) return true;
-            }
-            const std::string_view ratio = get(b.style, kId_aspect_ratio);
-            if (!ratio.empty() && ratio != "auto") return true;
-        }
-        if (b.first_child != kNoBox) {
-            current = b.first_child;
-        } else {
-            while (current != id && tree[current].next_sibling == kNoBox)
-                current = tree[current].parent;
-            current = current == id ? kNoBox : tree[current].next_sibling;
-        }
-    }
-    return false;
+double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
+                              double content) {
+    const Box& box = (*tree)[id];
+    if (!box.style) return content;
+    BoxModelMemo::HeightEntry uncached;
+    const double frame = vertical_frame(box);
+    return bounded_height(box, resolved_heights(tree, id, ctx, font_size, &uncached), content + frame) - frame;
 }
 
 ResolvedSides resolve_box_sides_px(const ComputedStyle* style, std::string_view shorthand,
@@ -363,6 +425,7 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
             memo.version = style->version();
             for (auto& entry : memo.entries) entry.valid = false;
             for (auto& entry : memo.heights) entry.valid = false;
+            memo.reads_parent_height = -1;
         }
         const std::array<double, 8> key{width, fs, lh, ctx.viewport_width_px,
             ctx.viewport_height_px, ctx.root_font_size_px, ctx.root_line_height_px,
@@ -385,7 +448,8 @@ static const BoxModelResolved& resolved_box_model(const ComputedStyle* style,
     result->margin.left_raw = result->margin.left_raw == "auto" ? "auto" : "0";
     result->margin.right_raw = result->margin.right_raw == "auto" ? "auto" : "0";
     result->width = resolve_length(style, kId_width, ctx, fs, width, lh);
-    result->height = resolve_length(style, kId_height, ctx, fs, std::nullopt, lh);
+    const std::string_view height = get(style, kId_height);
+    result->auto_height = height.empty() || height == "auto";
     result->minimum = resolve_length(style, kId_min_width, ctx, fs, width, lh);
     result->maximum = resolve_length(style, kId_max_width, ctx, fs, width, lh);
     static const int position = CssPropertyRegistry::instance().id_of("position");
@@ -440,8 +504,6 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     const bool border_box = inputs.border_box;
     const double width_frame =
         box.padding_left + box.padding_right + box.border_left + box.border_right;
-    const double height_frame =
-        box.padding_top + box.padding_bottom + box.border_top + box.border_bottom;
     // A collapsed table's authored frame is not its used frame: padding is
     // ignored and winning shared borders contribute half widths. Defer that
     // floor until layout_table resolves the grid, retaining the requested width.
@@ -451,30 +513,27 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     const double width_floor = collapsed_table ? 0.0 : width_frame;
 
     const auto& width_r = inputs.width;
-    // The height is resolved WITHOUT a basis here, so a percentage surfaces as
-    // Percent and is handled separately below — its basis is the parent's
-    // height, not the containing block's width.
-    const auto& height_r = inputs.height;
 
     double avail = containing_block_width - (box.margin_left + box.margin_right);
     if (avail < 0) avail = 0;
+
+    if (inputs.auto_height) box.definite_height = false;
+    else stamp_definite_height(tree, id, ctx, fs);
 
     bool width_is_auto = width_r.kind == LengthKind::Auto;
     double resolved_width;
 
     const double aspect_ratio = inputs.ratio;
     const bool has_ratio = inputs.has_ratio;
-    const bool height_is_definite = height_r.kind == LengthKind::Length;
 
-    if (width_is_auto && has_ratio && height_is_definite && height_r.pixels > 0) {
+    if (width_is_auto && has_ratio && box.definite_height && box.height > 0) {
         // CSS Sizing L4 §5: with one of the two auto, the ratio derives the
         // other. The opposite direction (height from width) belongs to the
         // block-size finalisation, not here. The ratio relates the boxes that
         // box-sizing names (§5.1): under content-box the authored content
         // height gives a content width and the frame goes on top.
-        resolved_width = height_r.pixels * aspect_ratio;
-        if (!border_box) resolved_width += width_frame;
-        if (resolved_width < 0) resolved_width = 0;
+        resolved_width = border_box ? box.height * aspect_ratio
+                                    : std::max(0.0, box.content_height()) * aspect_ratio + width_frame;
         width_is_auto = false;
     } else if (width_is_auto) {
         // An auto width fills the available space. Inline-blocks shrink to fit
@@ -535,22 +594,6 @@ double apply_box_model(BoxTree* tree, BoxId id, double containing_block_width,
     // An intrinsic keyword as min-width / max-width is applied by
     // shrink_to_fit, which has the probes; layout_block routes there.
     box.width = resolved_width;
-
-    // Stamp a definite height early so descendants resolving a percentage
-    // height against this box see the right basis. Without it they resolve
-    // against zero, because the height is not otherwise known until the
-    // block size is finalised.
-    if (height_r.kind == LengthKind::Length) {
-        double h = height_r.pixels;
-        if (!border_box) h += height_frame;
-        box.height = h < 0 ? 0 : h;
-    } else if (height_r.kind == LengthKind::Percent) {
-        if (const std::optional<double> basis = definite_content_height(*tree, box.parent)) {
-            double h = *basis * height_r.percent * 0.01;
-            if (!border_box) h += height_frame;
-            box.height = h < 0 ? 0 : h;
-        }
-    }
 
     // CSS 2.1 §10.3.3 auto-margin centring. Excluded for:
     //   - floats, where §9.5.1 makes an auto margin zero;
@@ -803,88 +846,42 @@ bool parent_bottom_open(const Box& b) {
 //
 // A height imposed by an enclosing flex line counts, because that one IS
 // already stamped.
-double definite_flow_content_height(const BoxTree& tree, const Box& b, const LayoutContext& ctx,
-                                    double font_size) {
+double definite_flow_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx) {
+    const Box& b = (*tree)[id];
     if (b.cross_size_imposed) return b.content_height();
-    if (!b.style) return -1;
-    const std::string_view raw = get(b.style, kId_height);
-    if (raw.empty() || raw == "auto") {
-        // css-sizing-4 §4.2: an auto height derived from aspect-ratio and a
-        // known width IS definite. A square `display: flex; align-items:
-        // center` portrait centres its glyph in Chrome and the reference;
-        // treating the height as content-derived left the glyph at the top.
-        double ratio = 0;
-        if (try_resolve_aspect_ratio(b.style, &ratio) && ratio > 0 && b.width > 0) {
-            // The ratio relates the boxes box-sizing names (css-sizing-4
-            // §5.1): border box to border box, or content box to content box.
-            if (is_border_box(b.style)) {
-                const double frame =
-                    b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
-                return std::max(0.0, b.width / ratio - frame);
-            }
-            const double w_frame =
-                b.padding_left + b.padding_right + b.border_left + b.border_right;
-            return std::max(0.0, (b.width - w_frame) / ratio);
-        }
-        return -1;
-    }
-    const ResolvedLength r = resolve_length(b.style, kId_height, ctx, font_size, std::nullopt);
-    if (r.kind == LengthKind::Percent) {
-        // CSS 2.1 §10.5: a percentage against an indefinite parent computes to
-        // auto. Reading the box's own (not yet computed) height here handed a
-        // `height: 100%` flex container a definite height of zero, and the
-        // line took it. Only when the parent is definite has apply_box_model
-        // already stamped the resolved height onto the box.
-        if (!definite_content_height(tree, b.parent)) return -1;
-        return b.content_height();
-    }
-    if (r.kind != LengthKind::Length) return -1;
-    return b.content_height();
+    return definite_content_height(tree, id, ctx).value_or(-1);
 }
 
-bool parent_height_auto(const Box& b, const LayoutContext& ctx, double font_size) {
+// Whether nothing but the contents gives this box a height, so that the last
+// child's margin can go through its bottom edge. A percentage without a
+// definite basis counts as auto.
+bool parent_height_auto(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size) {
+    const Box& b = (*tree)[id];
     if (!b.style) return true;
-    const auto blocks = [&](std::string_view property, bool percent_must_be_positive) {
-        const std::string_view raw = get(b.style, property);
-        if (raw.empty() || raw == "auto") return false;
-        const ResolvedLength r = resolve_length(b.style, property, ctx, font_size, std::nullopt);
-        if (r.kind == LengthKind::Length && r.pixels > 0) return true;
-        if (r.kind == LengthKind::Percent && (!percent_must_be_positive || r.percent > 0)) {
-            return true;
-        }
-        return false;
-    };
-    if (blocks("height", false)) return false;
-    if (blocks("min-height", true)) return false;
-    return true;
+    if (b.definite_height || b.cross_size_imposed) return false;
+    const std::string_view raw = get(b.style, kId_min_height);
+    if (raw.empty() || raw == "auto" || raw == "0") return true;
+    BoxModelMemo::HeightEntry uncached;
+    const ResolvedLength& min = resolved_heights(tree, id, ctx, font_size, &uncached).minimum;
+    return min.kind != LengthKind::Length || min.pixels <= 0;
 }
 
-bool is_self_collapsing(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
-                        double font_size) {
+bool is_self_collapsing(const BoxTree& tree, BoxId id) {
     const Box& b = tree[id];
     // A deferred grid owns nonempty in-flow children in the retained arena.
     // Its empty proxy vector is not evidence of an empty/self-collapsing box.
     if (b.retained_from != kNoBox) return false;
     if (b.padding_top > 0 || b.padding_bottom > 0) return false;
     if (b.border_top > 0 || b.border_bottom > 0) return false;
-    if (b.style) {
-        const auto has_size = [&](std::string_view property) {
-            const std::string_view raw = get(b.style, property);
-            if (raw.empty() || raw == "auto" || raw == "0") return false;
-            const ResolvedLength r =
-                resolve_length(b.style, property, ctx, font_size, std::nullopt);
-            if (r.kind == LengthKind::Length && r.pixels > 0) return true;
-            return r.kind == LengthKind::Percent && r.percent > 0;
-        };
-        if (has_size("height") || has_size("min-height")) return false;
-    }
+    // Already laid out, so this is what height, min-height and the ratio gave.
+    if (b.height > 0) return false;
     // Empty descendants can collapse through their parent as well. A footer
     // containing only an empty paragraph must not trap its margin inside an
     // otherwise auto-height section.
     if (establishes_new_bfc(b)) return false;
     for (BoxId c : tree.children(id)) {
         if (tree[c].kind == BoxKind::Block && !participates_in_flow(tree[c])) continue;
-        if (tree[c].kind == BoxKind::Block && is_self_collapsing(tree, c, ctx, font_size)) continue;
+        if (tree[c].kind == BoxKind::Block && is_self_collapsing(tree, c)) continue;
         return false;
     }
     return true;
@@ -1239,9 +1236,8 @@ bool size_replaced_box(Box& b, const DecodedImage& image, const LayoutContext& c
     const double width_frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
     const double height_frame = b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
     const ResolvedLength w = resolve_length(b.style, kId_width, ctx, font_size, std::nullopt);
-    const ResolvedLength h = resolve_length(b.style, kId_height, ctx, font_size, std::nullopt);
     const bool have_w = w.kind == LengthKind::Length || w.kind == LengthKind::Percent;
-    const bool have_h = h.kind == LengthKind::Length;
+    const bool have_h = b.definite_height;
     // Keep the content contribution independent of later flexed sizes. An
     // image has no child boxes for min-/max-content measurement to walk.
     b.intrinsic_width = have_h ? std::max(0.0, b.height - height_frame) * iw / ih : iw;
@@ -1300,8 +1296,8 @@ bool BlockLayout::has_intrinsic_width_keyword(BoxId id) const {
            is_intrinsic_keyword(get(style, kId_max_width));
 }
 
-double BlockLayout::shrink_to_fit(BoxId id, double available_width,
-                                  const ComputedStyle* parent_style) {
+double BlockLayout::shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,
+                                  double inset) {
     // A vertical float or inline-block hugs its content on its own axes:
     // the orthogonal layout fits it against the block size available to it
     // and its physical width is its content's block size.
@@ -1356,6 +1352,16 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width,
         return fs;
     }
 
+    // The aspect ratio gives the width of a definite height, contents or not.
+    // apply_box_model has already worked it out.
+    double ratio = 0;
+    if ((*tree_)[id].definite_height && w.kind == LengthKind::Auto && !bound_keyword &&
+        pick == IntrinsicPick::Fit && try_resolve_aspect_ratio(style, &ratio) && ratio > 0 &&
+        !replaced_image((*tree_)[id], ctx_)) {
+        layout_content(id, fs, available_width, parent_style);
+        return fs;
+    }
+
     // A replaced element does not shrink to fit its contents; it has none.
     // CSS 2.2 §10.3.2: an `auto` width on a replaced element with an
     // intrinsic width IS that width, and an `auto` height follows from the
@@ -1377,17 +1383,17 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width,
     const Box& b = (*tree_)[id];
     const double frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
     const double margin_x = b.margin_left + b.margin_right;
-    double avail = available_width - margin_x;
+    double avail = available_width - inset - margin_x;
     if (avail < 0) avail = 0;
 
     const Element* element = b.element;
+    const double definite = b.definite_height ? b.height : -1;
     ProbeResult probe;
     const ProbeResult* known = nullptr;
     if (b.element) {
         const auto found = probes_.find({b.element, style});
         if (found != probes_.end() && found->second.font_size == fs &&
-            found->second.frame == frame && found->second.imposed == b.cross_size_imposed &&
-            (!found->second.reads_height || found->second.height == b.height))
+            found->second.frame == frame && found->second.height == definite)
             known = &found->second;
     }
     if (known) {
@@ -1395,12 +1401,7 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width,
     } else {
         probe.font_size = fs;
         probe.frame = frame;
-        probe.height = b.height;
-        probe.imposed = b.cross_size_imposed;
-        // definite_content_height reads ANY positive height as definite, a
-        // stale auto height included, so the probes depend on the height
-        // exactly when something in the subtree reads one.
-        probe.reads_height = b.element && subtree_reads_definite_height(*tree_, id);
+        probe.height = definite;
         relayout_content_at(id, 1e6, fs, parent_style);
         probe.max_content = max_content_width(*tree_, id, &ctx_);
     }
@@ -1505,8 +1506,6 @@ double BlockLayout::shrink_to_fit(BoxId id, double available_width,
 }
 
 void BlockLayout::relayout_at(BoxId id, double width) {
-    // Only the width is imposed here; the height is recomputed from it.
-    (*tree_)[id].cross_size_imposed = false;
     const BoxId parent = (*tree_)[id].parent;
     const ComputedStyle* parent_style = parent == kNoBox ? nullptr : (*tree_)[parent].style;
     if (vertical_mode_of((*tree_)[id].style) != VerticalMode::None) {
@@ -1514,10 +1513,17 @@ void BlockLayout::relayout_at(BoxId id, double width) {
         return;
     }
     const double fs = font_size_px((*tree_)[id].style, parent_style, ctx_);
+    // Only the width is imposed here; the height is recomputed from it, so an
+    // authored one replaces what an earlier relayout_at_size imposed.
+    if ((*tree_)[id].cross_size_imposed) {
+        (*tree_)[id].cross_size_imposed = false;
+        if ((*tree_)[id].style) stamp_definite_height(tree_, id, ctx_, fs);
+        else (*tree_)[id].definite_height = false;
+    }
     relayout_content_at(id, width, fs, parent_style);
 }
 
-void BlockLayout::relayout_at_size(BoxId id, double width, double height) {
+void BlockLayout::relayout_at_size(BoxId id, double width, double height, bool definite) {
     const BoxId parent = (*tree_)[id].parent;
     const ComputedStyle* parent_style = parent == kNoBox ? nullptr : (*tree_)[parent].style;
     if (vertical_mode_of((*tree_)[id].style) != VerticalMode::None) {
@@ -1527,6 +1533,7 @@ void BlockLayout::relayout_at_size(BoxId id, double width, double height) {
     const double fs = font_size_px((*tree_)[id].style, parent_style, ctx_);
     (*tree_)[id].height = height;
     (*tree_)[id].cross_size_imposed = true;
+    (*tree_)[id].definite_height = definite;
     relayout_content_at(id, width, fs, parent_style);
     (*tree_)[id].height = height;
 }
@@ -1540,8 +1547,7 @@ void BlockLayout::relayout_content_at(BoxId id, double width, double font_size,
         // Flex/grid can impose a new width after initial image measurement.
         // There is no text content to reflow, but an auto height follows the
         // intrinsic ratio unless the parent also imposed the height.
-        const ResolvedLength h = resolve_length(b.style, kId_height, ctx_, font_size, std::nullopt);
-        if (!b.cross_size_imposed && h.kind == LengthKind::Auto && b.intrinsic_width > 0)
+        if (!b.cross_size_imposed && !b.definite_height && b.intrinsic_width > 0)
             b.height = b.content_width() * b.intrinsic_height / b.intrinsic_width +
                        b.padding_top + b.padding_bottom + b.border_top + b.border_bottom;
         return;
@@ -1584,16 +1590,14 @@ void BlockLayout::layout_orthogonal(BoxId id, const ComputedStyle* parent_style,
             : resolve_fixed_containing_block(*tree_, id, ctx_);
         if (cb.box != kNoBox && !cb.is_viewport && cb.height > 0) available = cb.height;
     } else if (parent != kNoBox && (*tree_)[parent].style) {
-        const Box& p = (*tree_)[parent];
-        const BoxId grandparent = p.parent;
-        const ComputedStyle* gp_style = grandparent == kNoBox ? nullptr : (*tree_)[grandparent].style;
-        const double pfs = font_size_px(p.style, gp_style, ctx_);
-        const double definite = definite_flow_content_height(*tree_, p, ctx_, pfs);
+        const double definite = definite_flow_content_height(tree_, parent, ctx_);
         if (definite >= 0) available = definite;
+        else (*tree_)[parent].height_missed = true;
     }
 
     if (!orthogonal_) orthogonal_ = std::make_unique<OrthogonalFlowStyles>();
     orthogonal_->rotate(tree_, id, mode);
+    in_orthogonal_flow_ = true;
     (*tree_)[id].orthogonal_root = true;
     if (imposed_width && imposed_height) {
         // Both axes from outside, as a flex line stretches an item: the
@@ -1601,7 +1605,7 @@ void BlockLayout::layout_orthogonal(BoxId id, const ComputedStyle* parent_style,
         // rotated inline size.
         const double fs = apply_box_model(tree_, id, available, parent_style, ctx_);
         (*tree_)[id].height = *imposed_width;
-        (*tree_)[id].cross_size_imposed = true;
+        (*tree_)[id].cross_size_imposed = (*tree_)[id].definite_height = true;
         relayout_content_at(id, *imposed_height, fs, parent_style);
         (*tree_)[id].height = *imposed_width;
     } else {
@@ -1611,6 +1615,8 @@ void BlockLayout::layout_orthogonal(BoxId id, const ComputedStyle* parent_style,
     }
     transpose_orthogonal_flow(tree_, id, mode);
     orthogonal_->restore(tree_, id);
+    in_orthogonal_flow_ = false;
+    contents_moved();
 }
 
 void BlockLayout::layout_root(BoxId root, double viewport_width, double viewport_height) {
@@ -1624,6 +1630,7 @@ void BlockLayout::layout_root(BoxId root, double viewport_width, double viewport
     // the chain has no starting point and body falls through to content height.
     // finalize_block_size collapses the root back to its content afterwards.
     b.height = viewport_height;
+    b.definite_height = true;
     layout_content(root, ctx_.root_font_size_px, viewport_width, nullptr);
 }
 
@@ -1651,6 +1658,7 @@ void BlockLayout::layout_block(BoxId id, double available_width,
         fs = apply_box_model(tree_, id, available_width, parent_style, ctx_);
     } else {
         (*tree_)[id].width = available_width;
+        (*tree_)[id].definite_height = false;
         fs = ctx_.root_font_size_px;
     }
 
@@ -1735,8 +1743,144 @@ bool BlockLayout::tree_has_anchored_boxes() {
     return anchored_ == 1;
 }
 
+namespace {
+constexpr int kLayoutsBeforeSaving = 4;
+// About 60 MB. Past it, and for sizes that never repeat, the work is bounded
+// instead: a box that has been laid out already keeps that layout.
+constexpr size_t kMaxSavedBoxes = 1 << 16;
+constexpr int kMaxRepeatedLayouts = 50000;
+} // namespace
+
+bool BlockLayout::saves_layouts(BoxId id) {
+    const Box& box = (*tree_)[id];
+    // Rotated boxes are turned back afterwards, a retained subtree is not in
+    // this tree, and a list of lines is cheap to lay out again.
+    if (!box.style || box.contains_inlines || in_orthogonal_flow_ || reuse_) return false;
+    switch (box.display) {
+        case DisplayKind::Flex:
+        case DisplayKind::InlineFlex:
+        case DisplayKind::Grid:
+        case DisplayKind::InlineGrid:
+        case DisplayKind::Table:
+        case DisplayKind::InlineTable:
+            break;
+        // A block beside a float is measured before it is narrowed.
+        case DisplayKind::Block:
+        case DisplayKind::FlowRoot:
+            if (current_floats_ && current_floats_->count() && establishes_new_bfc(box)) break;
+            return false;
+        default:
+            return false;
+    }
+    if (static_cast<size_t>(id) >= layout_counts_.size()) layout_counts_.resize(tree_->size(), 0);
+    if (layout_counts_[id] < kLayoutsBeforeSaving) {
+        ++layout_counts_[id];
+        return false;
+    }
+    // A subgrid's tracks come from its parent's.
+    return get(box.style, kId_grid_template_columns).find("subgrid") == std::string_view::npos &&
+           get(box.style, kId_grid_template_rows).find("subgrid") == std::string_view::npos;
+}
+
+void BlockLayout::drop_saved_layouts() {
+    contents_moved();
+    saved_layouts_of_.clear();
+    saved_layouts_.clear();
+    saved_boxes_ = 0;
+}
+
+void BlockLayout::save_layout(BoxId id, const SavedLayout::Input& input) {
+    if (saved_boxes_ >= kMaxSavedBoxes) return;
+    const BoxTree& tree = *tree_;
+    SavedLayout saved;
+    saved.input = input;
+    saved.boxes.emplace_back(id, tree[id]);
+    BoxId at = tree[id].first_child;
+    while (at != kNoBox) {
+        saved.boxes.emplace_back(at, tree[at]);
+        const int nested = static_cast<size_t>(at) < laid_out_as_.size() ? laid_out_as_[at] : -1;
+        if (nested >= 0) saved.nested.push_back(nested);
+        else if (tree[at].first_child != kNoBox) {
+            at = tree[at].first_child;
+            continue;
+        }
+        while (at != id && tree[at].next_sibling == kNoBox) at = tree[at].parent;
+        at = at == id ? kNoBox : tree[at].next_sibling;
+    }
+    saved_boxes_ += saved.boxes.size();
+    if (static_cast<size_t>(id) >= laid_out_as_.size()) laid_out_as_.resize(tree.size(), -1);
+    laid_out_as_[id] = static_cast<int>(saved_layouts_.size());
+    saved_layouts_of_[id].push_back(laid_out_as_[id]);
+    saved_layouts_.push_back(std::move(saved));
+}
+
+void BlockLayout::restore_contents(int index) {
+    const SavedLayout& saved = saved_layouts_[index];
+    // Lines that go out of use have to be loose, not just out of the list: the
+    // inline items may bring them back.
+    for (size_t i = 1; i < saved.boxes.size(); ++i) tree_->clear_children(saved.boxes[i].first);
+    for (size_t i = 1; i < saved.boxes.size(); ++i) {
+        const BoxId id = saved.boxes[i].first;
+        (*tree_)[id] = saved.boxes[i].second;
+        if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+    }
+    for (const int nested : saved.nested) restore_contents(nested);
+    laid_out_as_[saved.boxes[0].first] = index;
+}
+
 void BlockLayout::layout_content(BoxId id, double font_size, double containing_block_width,
                                  const ComputedStyle* parent_style) {
+    if (!saves_layouts(id)) {
+        if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+        layout_content_uncached(id, font_size, containing_block_width, parent_style);
+        return;
+    }
+    BoxModelMemo::HeightEntry uncached;
+    const auto& heights = resolved_heights(tree_, id, ctx_, font_size, &uncached);
+    Box& box = (*tree_)[id];
+    const SavedLayout::Input input{
+        box.width, box.cross_size_imposed || box.definite_height ? box.height : -1,
+        box.cross_size_imposed ? 1.0 : 0.0, box.definite_height ? 1.0 : 0.0, font_size,
+        box.padding_top, box.padding_right, box.padding_bottom, box.padding_left,
+        box.border_top, box.border_right, box.border_bottom, box.border_left,
+        // The basis of its own percentage heights, if it has any.
+        heights.key[1], heights.key[2]};
+    for (const int index : saved_layouts_of_[id]) {
+        if (saved_layouts_[index].input != input) continue;
+        if (static_cast<size_t>(id) >= laid_out_as_.size() || laid_out_as_[id] != index) {
+            tree_->clear_children(id);
+            restore_contents(index);
+        }
+        // Where the box is belongs to its parent.
+        Box restored = saved_layouts_[index].boxes[0].second;
+        restored.parent = box.parent;
+        restored.next_sibling = box.next_sibling;
+        restored.prev_sibling = box.prev_sibling;
+        restored.x = box.x;
+        restored.y = box.y;
+        restored.margin_top = box.margin_top;
+        restored.margin_right = box.margin_right;
+        restored.margin_bottom = box.margin_bottom;
+        restored.margin_left = box.margin_left;
+        restored.offset_top = box.offset_top;
+        restored.offset_right = box.offset_right;
+        restored.offset_bottom = box.offset_bottom;
+        restored.offset_left = box.offset_left;
+        restored.height_missed |= box.height_missed;
+        restored.parent_layout_input = box.parent_layout_input;
+        restored.parent_inline_contribution_independent = box.parent_inline_contribution_independent;
+        restored.parent_row_intrinsics_independent = box.parent_row_intrinsics_independent;
+        box = std::move(restored);
+        return;
+    }
+    if (++repeated_layouts_ > kMaxRepeatedLayouts) return;
+    if (static_cast<size_t>(id) < laid_out_as_.size()) laid_out_as_[id] = -1;
+    layout_content_uncached(id, font_size, containing_block_width, parent_style);
+    save_layout(id, input);
+}
+
+void BlockLayout::layout_content_uncached(BoxId id, double font_size, double containing_block_width,
+                                          const ComputedStyle* parent_style) {
     // Both are the CALLER's context; children resolve against this box's own
     // style and content width instead. Kept in the signature to mirror the
     // reference, where the float and inline paths still need them.
@@ -1778,13 +1922,13 @@ void BlockLayout::layout_content(BoxId id, double font_size, double containing_b
     // bookkeeping below is safe rather than an omission.
     if ((*tree_)[id].is_multicol) {
         const double h = layout_multicol(tree_, id, content_w, font_size, ctx_, this);
+        contents_moved();
         finalize_block_size(id, font_size, top_inner + h);
         return;
     }
     if ((*tree_)[id].display == DisplayKind::Grid ||
         (*tree_)[id].display == DisplayKind::InlineGrid) {
-        const double definite_h =
-            definite_flow_content_height(*tree_, (*tree_)[id], ctx_, font_size);
+        const double definite_h = definite_flow_content_height(tree_, id, ctx_);
         const double h = layout_grid(tree_, id, content_w, definite_h, ctx_, this);
         finalize_block_size(id, font_size, top_inner + h);
         return;
@@ -1803,8 +1947,7 @@ void BlockLayout::layout_content(BoxId id, double font_size, double containing_b
         (*tree_)[id].display == DisplayKind::InlineFlex) {
         // A definite content height lets the cross axis centre against the
         // container; a negative one means "content-derived".
-        const double definite_h =
-            definite_flow_content_height(*tree_, (*tree_)[id], ctx_, font_size);
+        const double definite_h = definite_flow_content_height(tree_, id, ctx_);
         const double h = layout_flex(tree_, id, content_w, definite_h, ctx_, this);
         finalize_block_size(id, font_size, top_inner + h);
         return;
@@ -1839,7 +1982,7 @@ void BlockLayout::layout_content(BoxId id, double font_size, double containing_b
     const bool parent_participates = own_style && participates_in_flow((*tree_)[id]);
     const bool top_open = parent_participates && !item_context && parent_top_open((*tree_)[id]);
     const bool bottom_open = parent_participates && !item_context && parent_bottom_open((*tree_)[id]) &&
-                             parent_height_auto((*tree_)[id], ctx_, font_size);
+                             parent_height_auto(tree_, id, ctx_, font_size);
 
     double cursor = top_inner;
 
@@ -1953,7 +2096,7 @@ void BlockLayout::layout_content(BoxId id, double font_size, double containing_b
 
         // A self-collapsing block adds BOTH its margins to the active chain and
         // contributes no height, so the chain passes straight through it.
-        if (is_self_collapsing(*tree_, cid, ctx_, font_size)) {
+        if (is_self_collapsing(*tree_, cid)) {
             c.x = left_inner + resolve_block_inline_offset(c, content_w, get(own_style, kId_direction) == "rtl");
             c.y = chain_attaches_to_parent_top ? cursor : cursor + chain_max_pos + chain_min_neg;
             if (child_bottom > chain_max_pos) chain_max_pos = child_bottom;
@@ -2094,84 +2237,17 @@ void BlockLayout::finalize_block_size(BoxId id, double font_size, double content
         // The synthetic root was seeded with the viewport height so percentage
         // heights had a basis; now that its children are placed it must
         // collapse back to their actual bottom, or a two-div page would report
-        // the full viewport height. An anonymous wrapper keeps a height that
-        // was already stamped for it.
-        if (box.parent == kNoBox || box.height == 0) {
-            box.height = content_bottom_y + box.padding_bottom + box.border_bottom;
-        }
+        // the full viewport height.
+        box.height = content_bottom_y + box.padding_bottom + box.border_bottom;
         return;
     }
 
-    // CSS 2.1 §10.5: a percentage height resolves only against a containing
-    // block with a DEFINITE height; an indefinite parent makes it compute to
-    // auto. An out-of-flow box's containing block is not known here at all, so
-    // it gets no basis rather than the wrong one.
-    const bool needs_basis = box.style->get(kId_height).find('%') != std::string_view::npos;
-    const std::optional<double> basis = !needs_basis || is_out_of_flow(box) ?
-        std::nullopt : definite_content_height(*tree_, box.parent);
-    const std::array<double, 8> height_key{font_size, basis ? 1.0 : 0.0, basis.value_or(0),
-        ctx_.viewport_width_px, ctx_.viewport_height_px, ctx_.root_font_size_px,
-        ctx_.root_line_height_px, ctx_.dpi_pixels_per_inch};
     BoxModelMemo::HeightEntry uncached;
-    auto* resolved = &uncached;
-    auto* memo = box.style->box_model_memo.get();
-    if (memo && memo->version == box.style->version()) {
-        for (auto& entry : memo->heights)
-            if (entry.valid && entry.key == height_key) { resolved = &entry; break; }
-        if (resolved == &uncached) {
-            resolved = &memo->heights[memo->next_height++ % 2];
-            resolved->valid = false;
-        }
-    }
-    if (!resolved->valid) {
-        resolved->height = resolve_length(box.style, kId_height, ctx_, font_size, basis);
-        resolved->minimum = resolve_length(box.style, kId_min_height, ctx_, font_size, std::nullopt);
-        resolved->maximum = resolve_length(box.style, kId_max_height, ctx_, font_size, std::nullopt);
-        resolved->border_box = is_border_box(box.style);
-        resolved->ratio = 0;
-        resolved->has_ratio = try_resolve_aspect_ratio(box.style, &resolved->ratio);
-        resolved->key = height_key;
-        resolved->valid = true;
-    }
-    const auto& height_r = resolved->height;
-    const bool border_box = resolved->border_box;
-    const double frame =
-        box.padding_top + box.padding_bottom + box.border_top + box.border_bottom;
-
-    double computed;
-    const double aspect_ratio = resolved->ratio;
-    if (height_r.kind == LengthKind::Length) {
-        computed = border_box ? std::max(height_r.pixels, frame) : height_r.pixels + frame;
-    } else if (resolved->has_ratio && aspect_ratio > 0 &&
-               box.width > 0) {
-        // Width set, height auto: the ratio derives the height, between the
-        // boxes box-sizing names (css-sizing-4 §5.1). A 288px-wide 3/4
-        // portrait with a 1px border is 383.33 tall under content-box (286
-        // of content → 381.33, plus the border) and 384 under border-box;
-        // Chrome and the reference both say so.
-        if (border_box) {
-            computed = box.width / aspect_ratio;
-        } else {
-            const double w_frame =
-                box.padding_left + box.padding_right + box.border_left + box.border_right;
-            computed = std::max(0.0, box.width - w_frame) / aspect_ratio + frame;
-        }
-    } else {
-        computed = content_bottom_y + box.padding_bottom + box.border_bottom;
-    }
-
-    // min-/max-height share height's box-sizing basis, so a content-box bound
-    // needs the frame added before it is compared with the border-box value.
-    const auto& min_r = resolved->minimum;
-    const auto& max_r = resolved->maximum;
-    if (min_r.kind == LengthKind::Length) {
-        const double px = border_box ? min_r.pixels : min_r.pixels + frame;
-        if (computed < px) computed = px;
-    }
-    if (max_r.kind == LengthKind::Length) {
-        const double px = border_box ? max_r.pixels : max_r.pixels + frame;
-        if (computed > px) computed = px;
-    }
+    const auto& heights = resolved_heights(tree_, id, ctx_, font_size, &uncached);
+    const double frame = vertical_frame(box);
+    const std::optional<double> styled = height_from_style(box, heights);
+    const double computed = styled ? *styled
+        : bounded_height(box, heights, content_bottom_y + box.padding_bottom + box.border_bottom);
     box.height = computed;
 
     // A <button> vertically centres a single line of content inside an explicit

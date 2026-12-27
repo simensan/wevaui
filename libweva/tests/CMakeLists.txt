@@ -44,6 +44,7 @@ add_executable(weva_tests
     test_inline_layout.cpp
     test_positioning.cpp
     test_flex.cpp
+    test_layout_boxes.cpp
     test_grid.cpp
     test_containment.cpp
     test_multicol.cpp

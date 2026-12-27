@@ -295,6 +295,9 @@ double layout_multicol(BoxTree* tree, BoxId container, double content_width, dou
         }
     }
     if (count <= 0) count = 1;
+    // Paint walks the columns, and any more than this are under a pixel wide.
+    constexpr int kMaxColumns = 10000;
+    count = std::min(count, kMaxColumns);
 
     // Chrome allocates column widths in 1/64 CSS-pixel units, but rounds
     // each origin from the ideal stride. Rounding the stride first would

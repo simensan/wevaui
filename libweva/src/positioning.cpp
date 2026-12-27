@@ -8,6 +8,7 @@
 #include "weva/inline_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -42,6 +43,11 @@ void promoted_inline_rect(const BoxTree& tree, BoxId id,
 namespace {
 
 const int kId_height = CssPropertyRegistry::instance().id_of("height");
+const int kId_width = CssPropertyRegistry::instance().id_of("width");
+const int kId_min_width = CssPropertyRegistry::instance().id_of("min-width");
+const int kId_max_width = CssPropertyRegistry::instance().id_of("max-width");
+const int kId_min_height = CssPropertyRegistry::instance().id_of("min-height");
+const int kId_max_height = CssPropertyRegistry::instance().id_of("max-height");
 // run_positioning visits every box in the tree, and these are read on each
 // visit -- by name, which hashed the name and probed the registry index every
 // time. Resolved once for the program instead; the registry keeps an id stable
@@ -69,10 +75,6 @@ const int kId_scale = CssPropertyRegistry::instance().id_of("scale");
 const int kId_box_shadow = CssPropertyRegistry::instance().id_of("box-shadow");
 const int kId_text_shadow = CssPropertyRegistry::instance().id_of("text-shadow");
 
-
-std::string_view get(const ComputedStyle* s, std::string_view property) {
-    return s ? s->get(property) : std::string_view();
-}
 
 std::string_view get(const ComputedStyle* s, int id) {
     return s ? s->get(id) : std::string_view();
@@ -166,15 +168,17 @@ std::optional<double> resolve_offset(const ComputedStyle* style, int property,
     return std::nullopt;
 }
 
-bool has_explicit_size(const ComputedStyle* style, std::string_view property) {
+bool has_explicit_size(const ComputedStyle* style, int property) {
     const std::string_view raw = get(style, property);
     return !raw.empty() && !iequals(raw, "auto");
 }
 
-// Intrinsic sizes have a used size after layout. With both insets specified,
-// auto margins distribute the remaining space for those sizes too.
-bool has_used_size(const ComputedStyle* style, std::string_view property) {
-    return has_explicit_size(style, property);
+// What decides how a box's contents are laid out across: its edges, and its
+// width last.
+std::array<double, 12> horizontal_inputs(const Box& b) {
+    return {b.margin_top, b.margin_right, b.margin_bottom, b.margin_left,
+            b.padding_top, b.padding_right, b.padding_bottom, b.padding_left,
+            b.border_left + b.border_right, b.border_top + b.border_bottom, 0, b.width};
 }
 
 } // namespace
@@ -204,8 +208,7 @@ bool compute_insets_replace_layout(const ComputedStyle* style, const LayoutConte
     // container, which inside a grid that measures its items is many times a
     // pass. Looking the six properties up by name cost match3 a fifth of its
     // layout.
-    static const int kIds[6] = {kId_left, kId_right, kId_top, kId_bottom,
-                                CssPropertyRegistry::instance().id_of("width"), kId_height};
+    static const int kIds[6] = {kId_left, kId_right, kId_top, kId_bottom, kId_width, kId_height};
     std::string_view raw[6];
     const auto declared = [&](int i) { return !raw[i].empty() && !iequals(raw[i], "auto"); };
     // A declared inset can still fail to resolve, so declarations bound the
@@ -481,96 +484,130 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
     // what the ordinary length path just resolved. One cold call rather than a
     // test per property -- see the note on apply_anchor_overrides.
     bool anchor_width_auto = false;
-    if (apply_anchor_overrides(tree, id, cb, &anchor_width_auto) && block) {
-        block->relayout_at(id, (*tree)[id].width);
+    const bool anchored_width = apply_anchor_overrides(tree, id, cb, &anchor_width_auto);
+    if (anchored_width && block) {
+        if ((*tree)[id].cross_size_imposed) block->relayout_at_size(id, (*tree)[id].width, (*tree)[id].height);
+        else block->relayout_at(id, (*tree)[id].width);
     }
-
 
     const bool horiz_pinned = (*tree)[id].offset_left.has_value() && (*tree)[id].offset_right.has_value();
     const bool vert_pinned = (*tree)[id].offset_top.has_value() && (*tree)[id].offset_bottom.has_value();
+    const bool auto_width = !has_explicit_size(style, kId_width) || anchor_width_auto;
+    const bool auto_height = !has_explicit_size(style, kId_height);
+
+    // Where the margin box would have been in flow. The margins themselves
+    // are resolved again below.
+    double parent_x = 0, parent_y = 0;
+    if (parent != kNoBox) absolute_position(*tree, parent, &parent_x, &parent_y);
+    const double static_x = parent_x + (*tree)[id].x - (*tree)[id].margin_left;
+    const double static_y = parent_y + (*tree)[id].y - (*tree)[id].margin_top;
 
     // Both edges pinned and no explicit size: the box stretches between them.
-    const bool stretch_w = horiz_pinned && (!has_explicit_size(style, "width") || anchor_width_auto);
-    const bool stretch_h = vert_pinned && !has_explicit_size(style, "height");
-
-    // CSS 2.1 §10.3.7: an auto width with at most one horizontal edge set is
-    // shrink-to-fit. Block layout sized the box against its containing block
-    // as if it were in flow, which left `position: absolute; left: 0` labels
-    // the full width of the page.
-    if (block && !horiz_pinned && (!has_explicit_size(style, "width") || anchor_width_auto)) {
-        const double avail = std::max(
-            0.0, cb.width - (*tree)[id].margin_left - (*tree)[id].margin_right);
-        block->shrink_to_fit(id, avail, ps);
+    // Block layout sized it against its parent as if it were in flow, and may
+    // not have laid out its contents at all.
+    const bool stretch_w = horiz_pinned && auto_width;
+    // With a ratio the width decides the height.
+    double ratio = 0;
+    const bool has_ratio = (auto_height ? vert_pinned : auto_width) &&
+                           try_resolve_aspect_ratio(style, &ratio) && ratio > 0;
+    const bool stretch_h = vert_pinned && auto_height && !(has_ratio && (stretch_w || !auto_width));
+    const double laid_out_width = (*tree)[id].width;
+    bool stale = block && block->defers_to_positioning(id);
+    if (block && (auto_width ? !horiz_pinned : block->has_intrinsic_width_keyword(id))) {
+        // CSS 2.1 §10.3.7: shrink-to-fit in what the given insets leave, or
+        // else the static position. A grid's own static position is its whole
+        // padding box.
+        const Box& b = (*tree)[id];
+        const bool in_grid = parent != kNoBox && ((*tree)[parent].display == DisplayKind::Grid ||
+                                                  (*tree)[parent].display == DisplayKind::InlineGrid);
+        const double inset = b.offset_left || b.offset_right
+            ? b.offset_left.value_or(0) + b.offset_right.value_or(0)
+            : in_grid ? 0 : static_x - cb.x;
+        block->shrink_to_fit(id, cb.width, ps, inset);
+        stale = false;
+    } else if (block && !anchored_width &&
+               (parent == kNoBox || (*tree)[parent].content_width() != cb.width)) {
+        // Percentages of the containing block, not of the parent.
+        const Box& b = (*tree)[id];
+        const std::array<double, 12> before = horizontal_inputs(b);
+        apply_box_model(tree, id, cb.width, ps, ctx);
+        if (stretch_w) {
+            const std::array<double, 12> after = horizontal_inputs(b);
+            stale = stale || !std::equal(before.begin(), before.end() - 1, after.begin());
+        } else if (before != horizontal_inputs(b)) {
+            block->layout_block(id, cb.width, ps);
+        }
     }
-    const double pinned_w =
-        stretch_w ? std::max(0.0, cb.width - *(*tree)[id].offset_left - *(*tree)[id].offset_right -
-                                      (*tree)[id].margin_left - (*tree)[id].margin_right)
-                  : (*tree)[id].width;
-    const double pinned_h =
-        stretch_h ? std::max(0.0, cb.height - *(*tree)[id].offset_top - *(*tree)[id].offset_bottom -
-                                      (*tree)[id].margin_top - (*tree)[id].margin_bottom)
-                  : (*tree)[id].height;
-
-    if (stretch_h && block) {
-        // Block layout sized the children against the PROVISIONAL width, and
-        // knew nothing of this height at all. Both are imposed here in one
-        // pass, and the height is marked imposed so the auto-height rule does
-        // not collapse it back — which is what a `position: fixed; inset: 0;
-        // display: flex` overlay needs before its justify-content has anything
-        // to centre in.
-        (*tree)[id].width = pinned_w;
-        block->relayout_at_size(id, pinned_w, pinned_h);
-    } else if (stretch_w && block && std::fabs((*tree)[id].width - pinned_w) > 1e-9) {
-        // Width only: without a content relayout the children keep the wider
-        // provisional measure and overflow the box.
-        block->relayout_at(id, pinned_w);
+    const auto bounded = [&](double size, int minimum, int maximum, double basis, double frame) {
+        if (!style->contains(minimum) && !style->contains(maximum)) return std::max(size, frame);
+        const double added = is_border_box(style) ? 0 : frame;
+        const ResolvedLength max = resolve_length(style, maximum, ctx, fs, basis);
+        const ResolvedLength min = resolve_length(style, minimum, ctx, fs, basis);
+        if (max.kind == LengthKind::Length) size = std::min(size, max.pixels + added);
+        if (min.kind == LengthKind::Length) size = std::max(size, min.pixels + added);
+        return std::max(size, frame);
+    };
+    double width = (*tree)[id].width;
+    if (stretch_w) {
+        const Box& b = (*tree)[id];
+        width = bounded(cb.width - *b.offset_left - *b.offset_right - b.margin_left - b.margin_right,
+                        kId_min_width, kId_max_width, cb.width,
+                        b.padding_left + b.padding_right + b.border_left + b.border_right);
+        stale = block && (stale || std::fabs(laid_out_width - width) > 1e-9);
     }
-    if (stretch_w) (*tree)[id].width = pinned_w;
-    if (stretch_h) (*tree)[id].height = pinned_h;
+
+    // The height an authored length, a percentage of the containing block or
+    // both insets give. Only here is the containing block's height known, so
+    // the contents were laid out without a percentage.
+    const Box& sized = (*tree)[id];
+    const double frame = sized.padding_top + sized.padding_bottom + sized.border_top + sized.border_bottom;
+    std::optional<double> given;
+    if (stretch_h) {
+        given = cb.height - *sized.offset_top - *sized.offset_bottom - sized.margin_top - sized.margin_bottom;
+    } else if (!auto_height) {
+        const ResolvedLength r = resolve_length(style, kId_height, ctx, fs, cb.height);
+        if (r.kind == LengthKind::Length) given = r.pixels + (is_border_box(style) ? 0 : frame);
+    }
+    if (!given && stale) {
+        block->relayout_at(id, width);
+        stale = false;
+    }
+    const double height = bounded(given.value_or((*tree)[id].height), kId_min_height, kId_max_height,
+                                  cb.height, frame);
+    if (given && auto_width && !stretch_w) {
+        const Box& b = (*tree)[id];
+        const double w_frame = b.padding_left + b.padding_right + b.border_left + b.border_right;
+        if (has_ratio && is_border_box(style)) width = height * ratio;
+        else if (has_ratio) width = (height - frame) * ratio + w_frame;
+        else if (b.intrinsic_height > 0) width = (height - frame) * b.intrinsic_width / b.intrinsic_height + w_frame;
+        width = bounded(width, kId_min_width, kId_max_width, cb.width, w_frame);
+    }
+    const Box& laid_out = (*tree)[id];
+    if (block && (stale || height != laid_out.height || width != laid_out.width ||
+                  (given && !laid_out.definite_height && laid_out.height_missed)))
+        block->relayout_at_size(id, width, height, given.has_value());
 
     // Safe from here: nothing below creates a box.
     Box& box = (*tree)[id];
+    box.width = width;
+    box.height = height;
+    if (given) box.definite_height = true;
 
-    // An explicit percentage height could not be resolved during block layout,
-    // which does not know the containing block top-down. This is the first
-    // point at which it can be.
-    if (has_explicit_size(style, "height") && cb.height > 0) {
-        const ResolvedLength r = resolve_length(style, kId_height, ctx, fs, cb.height);
-        if (r.kind == LengthKind::Length) {
-            const double frame =
-                box.padding_top + box.padding_bottom + box.border_top + box.border_bottom;
-            // CSS Box Sizing L3 §4.1, the same floor block layout applies: a
-            // border box can never be shorter than its own padding and border,
-            // because the CONTENT box is what is floored at zero. Missing here,
-            // an absolutely positioned CSS triangle -- `height: 0` with a 10px
-            // bottom border, under the `* { box-sizing: border-box }` that
-            // opens most stylesheets -- came out zero tall and drew nothing,
-            // while the same element in flow was already correct.
-            const double h = is_border_box(style) ? std::max(r.pixels, frame) : r.pixels + frame;
-            box.height = std::max(0.0, h);
-        }
-    }
-
-    // CSS 2.1 §10.3.7 / §10.6.4: with BOTH offsets on an axis pinned, a
-    // definite size, and BOTH margins auto, the slack is split evenly — the box
-    // centres. This is what makes `inset: 0; margin: auto` centre a dialog.
+    // CSS 2.1 §10.3.7 / §10.6.4: with BOTH offsets on an axis pinned, what the
+    // box does not fill goes to its auto margins, half each when both are
+    // auto. This is what makes `inset: 0; margin: auto` centre a dialog.
     double extra_left = 0, extra_top = 0;
     const BoxSideValues mar = box_sides(style, kId_margin);
-    if (horiz_pinned && iequals(mar.left, "auto") && iequals(mar.right, "auto") &&
-        has_used_size(style, "width")) {
+    if (horiz_pinned && iequals(mar.left, "auto")) {
         const double slack = cb.width - *box.offset_left - *box.offset_right -
                              box.margin_left - box.margin_right - box.width;
-        if (slack > 0) extra_left = slack * 0.5;
+        if (slack > 0) extra_left = iequals(mar.right, "auto") ? slack * 0.5 : slack;
     }
-    if (vert_pinned && iequals(mar.top, "auto") && iequals(mar.bottom, "auto") &&
-        has_used_size(style, "height")) {
+    if (vert_pinned && iequals(mar.top, "auto")) {
         const double slack = cb.height - *box.offset_top - *box.offset_bottom -
                              box.margin_top - box.margin_bottom - box.height;
-        extra_top = slack * 0.5;
+        extra_top = iequals(mar.bottom, "auto") ? slack * 0.5 : slack;
     }
-
-    double parent_x = 0, parent_y = 0;
-    if (parent != kNoBox) absolute_position(*tree, parent, &parent_x, &parent_y);
 
     double abs_x, abs_y;
     if (box.offset_left) {
@@ -581,14 +618,14 @@ void apply_absolute(BoxTree* tree, BoxId id, const ContainingBlock& cb,
         // Neither edge given: the box stays at its STATIC position — where it
         // would have been in flow — rather than snapping to the containing
         // block's edge.
-        abs_x = parent_x + box.x;
+        abs_x = static_x + box.margin_left;
     }
     if (box.offset_top) {
         abs_y = cb.y + *box.offset_top + box.margin_top + extra_top;
     } else if (box.offset_bottom) {
         abs_y = cb.y + cb.height - *box.offset_bottom - box.margin_bottom - box.height;
     } else {
-        abs_y = parent_y + box.y;
+        abs_y = static_y + box.margin_top;
     }
 
     // Boxes are stored local to their parent, so the absolute origin is
@@ -640,11 +677,13 @@ void run_recursive(BoxTree* tree, BoxId id, const LayoutContext& ctx, BlockLayou
 } // namespace
 
 void position_descendants(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockLayout* block) {
+    if (block) block->drop_saved_layouts();
     for (BoxId c : tree->children(root)) run_recursive(tree, c, ctx, block);
 }
 
 void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx, BlockLayout* block) {
     stamp_offsets(tree, root, ctx);
+    if (block) block->drop_saved_layouts();
     // The registry is built lazily inside the walk, but it must be built as a
     // WHOLE when it is: an `anchor-name` can be declared on an element that
     // comes after the one referring to it, so no partial, as-you-go collection

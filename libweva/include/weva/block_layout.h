@@ -6,6 +6,7 @@
 #include "weva/inline_layout.h"
 #include "weva/writing_mode.h"
 
+#include <algorithm>
 #include <map>
 #include <array>
 #include <memory>
@@ -103,6 +104,10 @@ double collapse_margins(double a, double b);
 bool participates_in_flow(const Box& b);
 bool is_out_of_flow(const Box& b);
 
+// `content`, a content-box height, within the box's own min- and max-height.
+double bounded_content_height(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size,
+                              double content);
+
 // CSS 2.1 §9.4.1: overflow other than visible, a display that is flow-root /
 // flex / grid / inline-block / table-ish, an absolute or fixed position, or a
 // float. A BFC root's own margins never collapse with its in-flow children.
@@ -113,13 +118,12 @@ bool establishes_new_bfc(const Box& b);
 // does NOT close the top; it only blocks bottom collapsing.
 bool parent_top_open(const Box& b);
 bool parent_bottom_open(const Box& b);
-bool parent_height_auto(const Box& b, const LayoutContext& ctx, double font_size);
+bool parent_height_auto(BoxTree* tree, BoxId id, const LayoutContext& ctx, double font_size);
 
 // A block with no padding, border, height, min-height or in-flow content: its
 // own top and bottom margins collapse with each other and it contributes no
 // height to the flow.
-bool is_self_collapsing(const BoxTree& tree, BoxId id, const LayoutContext& ctx,
-                        double font_size);
+bool is_self_collapsing(const BoxTree& tree, BoxId id);
 
 // ---- Floats (CSS 2.1 §9.5) -----------------------------------------------
 
@@ -195,12 +199,6 @@ public:
 // boxes, keeping identities and tree links. On failure leave the tree intact.
 bool prepare_block_tree_reflow(BoxTree* tree, BoxId root);
 
-// Whether laying out `id`'s subtree against a definite height could differ
-// from laying it out against an auto one of the same value: a percentage or
-// `fr` against it, a column flex line, an aspect ratio, an out-of-flow box.
-// Conservative, and O(subtree).
-bool subtree_reads_definite_height(const BoxTree& tree, BoxId id);
-
 class BlockLayout {
 public:
     // `metrics` may be null, in which case a container of inline content
@@ -224,13 +222,16 @@ public:
     // Re-lays a box's content with BOTH axes imposed from outside — what a flex
     // line does to a stretched item. The height survives the re-layout, which
     // relayout_at alone does not guarantee: the auto-height rule would collapse
-    // it back to the content.
-    void relayout_at_size(BoxId id, double width, double height);
+    // it back to the content. `definite` is whether percentage heights inside
+    // may resolve against it: not for an item of an auto-height column.
+    void relayout_at_size(BoxId id, double width, double height, bool definite = true);
 
     // CSS 2.1 §10.3.5. Used by floats, inline-block atoms and grid items that
     // are not stretched, all of which hug their content rather than filling
-    // their containing block. Returns the box's font size.
-    double shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style);
+    // their containing block. Returns the box's font size. An out-of-flow box
+    // has `inset` less to fill, but the same width for its percentages.
+    double shrink_to_fit(BoxId id, double available_width, const ComputedStyle* parent_style,
+                         double inset = 0);
     // CSS Sizing L3 §5: a `width` of min-content, max-content, fit-content or
     // fit-content(<length>), which shrink_to_fit reads off the style and
     // sizes by the same two probes a float uses. False for any other width.
@@ -239,6 +240,8 @@ public:
 private:
     void layout_content(BoxId id, double font_size, double containing_block_width,
                         const ComputedStyle* parent_style);
+    void layout_content_uncached(BoxId id, double font_size, double containing_block_width,
+                                 const ComputedStyle* parent_style);
     void finalize_block_size(BoxId id, double font_size, double content_bottom_y);
     void layout_float_box(BoxId id, double containing_block_width);
     void relayout_content_at(BoxId id, double width, double font_size,
@@ -271,6 +274,10 @@ public:
     bool defers_to_positioning_before_box_model(BoxId id, double available_width,
                                                 const ComputedStyle* parent_style);
 
+    // Positioning stamps offsets on boxes and moves them, which the layouts
+    // saved before it do not have.
+    void drop_saved_layouts();
+
 private:
     bool tree_has_anchored_boxes();
 
@@ -284,7 +291,8 @@ private:
     // per level, so twelve nested inline-blocks took 0.8 s and sixteen did
     // not finish. The probes are a function of the subtree alone -- they
     // run at fixed widths -- given the same font size, frame and height,
-    // which the entry records; a mismatch probes again.
+    // which the entry records; a mismatch probes again. Only a definite
+    // height counts: the one an earlier layout left differs every time.
     struct ProbeKey {
         const Element* element;
         const ComputedStyle* style;
@@ -296,14 +304,38 @@ private:
         }
     };
     struct ProbeResult {
-        double font_size = 0, frame = 0, height = 0;
-        bool imposed = false;
+        double font_size = 0, frame = 0;
+        double height = -1;                      // definite, or -1
         bool has_min_content = false;            // populated only when needed
-        bool reads_height = false;                 // height is part of the key
         double max_content = 0, min_content = 0;   // content box, before the frame
     };
     std::unordered_map<ProbeKey, ProbeResult, ProbeKeyHash> probes_;
+    // The layouts of a container's contents, once a pass has asked for a few.
+    // Flex, grid and tables measure an item before they lay it out at its
+    // final size, so each nested one doubles the layouts of what is inside.
+    struct SavedLayout {
+        // Everything outside the box that its contents depend on.
+        using Input = std::array<double, 15>;
+        Input input;
+        // The box, then all below it, except below the containers in `nested`,
+        // which are saved layouts themselves.
+        std::vector<std::pair<BoxId, Box>> boxes;
+        std::vector<int> nested;
+    };
+    bool saves_layouts(BoxId id);
+    // Boxes were moved after they had been laid out, so they are no longer in
+    // the state of any saved layout.
+    void contents_moved() { std::fill(laid_out_as_.begin(), laid_out_as_.end(), -1); }
+    void save_layout(BoxId id, const SavedLayout::Input& input);
+    void restore_contents(int index);
+    std::vector<uint8_t> layout_counts_;     // per box, up to kLayoutsBeforeSaving
+    std::vector<SavedLayout> saved_layouts_;
+    std::unordered_map<BoxId, std::vector<int>> saved_layouts_of_;
+    std::vector<int> laid_out_as_;           // per box: the saved layout its contents are in, or -1
+    size_t saved_boxes_ = 0;
+    int repeated_layouts_ = 0;
     std::unique_ptr<OrthogonalFlowStyles> orthogonal_;
+    bool in_orthogonal_flow_ = false;
     LayoutContext ctx_;
     const FontMetrics* metrics_ = nullptr;
     LayoutReuse* reuse_ = nullptr;
