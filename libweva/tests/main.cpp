@@ -396,6 +396,7 @@
     X(test_abi_scopes) \
     X(test_abi_nesting) \
     X(test_abi_style_elements_and_component_styles) \
+    X(test_abi_style_elements_follow_the_markup) \
     X(test_abi_textarea_newlines) \
     X(test_abi_textarea_line_keys) \
     X(test_abi_textarea_caret) \

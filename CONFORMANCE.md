@@ -186,7 +186,7 @@ Set automatically by the `ComponentExpander` — authors should not write these.
 
 ### Deliberately omitted
 
-`@page`, `@property`, `@charset`, `@namespace`. Inline `<style>` blocks are parsed by HTML but not wired into the cascade in v1.
+`@page`, `@property`, `@charset`, `@namespace`. Inline `<style>` blocks are author sheets after the host's, for as long as they are in the document.
 
 ---
 

@@ -2555,6 +2555,9 @@ struct weva_document {
     // more than an inline style moved (`local_inline_style`): a text edit or
     // a class no `+`/`~` selector reads sets that flag and not this one.
     bool sibling_scope_dirty = true;
+    // A `<style>` in the markup came, went or changed: the next update reads
+    // them all again.
+    bool inline_sheets_dirty = false;
     // True while weva_element_set_text replaces a label whose text stays
     // selector-equivalent (empty stays empty, text stays text): the text-node
     // mutations it makes cannot change what any selector matches.
@@ -4258,6 +4261,7 @@ void weva_document_destroy(weva_document_t doc) {
     delete doc;
 }
 
+static bool holds_inline_sheet(const Node& node);
 static void collect_inline_sheets(weva_document* doc);
 static void take_component_sheets(weva_document* doc, std::vector<ComponentStylesheet>* sheets);
 static void rebuild_engine_sheets(weva_document* doc);
@@ -4305,6 +4309,12 @@ weva_status weva_document_load_html(weva_document_t doc, const char* html, size_
             if (found != inputs.end()) found->second = found->second && local_class;
             else if (inputs.size() < 64) inputs.emplace_back(element, local_class);
             else doc->selector_state_dirty = true;
+            const bool sheet_changed = element->tag_name() == "style" && (mutation.name.empty() || mutation.name == "media");
+            const bool moved = mutation.kind == MutationKind::ChildAdded || mutation.kind == MutationKind::ChildRemoved;
+            if (sheet_changed || (moved && mutation.related && holds_inline_sheet(*mutation.related))) {
+                doc->inline_sheets_dirty = true;
+                doc->pending = worst(doc->pending, Invalidation::Boxes);
+            }
         }
         const bool local_style = mutation.name == "style" && !doc->styles.engine.has_style_attribute_selectors();
         // Text changing inside an element that stays non-empty is invisible to
@@ -4574,7 +4584,17 @@ static std::string ascii_lower(std::string_view v) {
 }
 }  // extern "C++"
 
+// Whether collect_inline_sheets would read a `<style>` in this subtree.
+static bool holds_inline_sheet(const Node& node) {
+    if (!node.is_element()) return false;
+    const auto& e = static_cast<const Element&>(node);
+    if (e.tag_name() == "template") return false;
+    if (e.tag_name() == "style") return !e.has_attribute(kComponentScopeAttribute);
+    return std::any_of(e.children().begin(), e.children().end(), [](const Ref<Node>& c) { return holds_inline_sheet(*c); });
+}
+
 static void collect_inline_sheets(weva_document* doc) {
+    doc->inline_sheets_dirty = false;
     doc->inline_sheets.clear();
     if (!doc->doc) return;
     const MediaContext media = doc->styles.engine.media_context();
@@ -4907,6 +4927,10 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                                    double input_seconds, bool publish_paint) {
     if (!doc) return WEVA_ERR_INVALID_ARGUMENT;
     if (!doc->doc) return WEVA_ERR_NOT_FOUND;
+    if (doc->inline_sheets_dirty) {
+        collect_inline_sheets(doc);
+        rebuild_engine_sheets(doc);
+    }
 
     // WEVA_STAGE_LOG breaks an update into its four stages. A whole-update
     // number says a change is slow; it does not say which half to look at, and
@@ -8745,7 +8769,8 @@ void weva_internal_forget_subtree(weva_document* doc, const Element& e) {
 
 // Parses a fragment and hands back the nodes to put in the document. The
 // parser builds a whole document, html and body included, so the fragment is
-// what ends up under the body it made.
+// what ends up under the body it made, after a leading `<style>` or `<link>`,
+// which it puts in the head.
 // A C++ helper inside the extern "C" region: MSVC (C4190) otherwise gives
 // it C linkage and a C++ return type at once.
 extern "C++" {
@@ -8768,25 +8793,26 @@ static std::vector<Ref<Node>> parse_fragment(weva_document* doc, const char* htm
         take_component_sheets(doc, &component_css);
         rebuild_engine_sheets(doc);
     }
-    Node* body = nullptr;
+    std::vector<Node*> parents;
     for (const Ref<Node>& top : parsed->children()) {
         if (top->node_type() != NodeType::Element) continue;
         const Element& e = static_cast<const Element&>(*top);
         if (e.tag_name() != "html") continue;
         for (const Ref<Node>& c : e.children()) {
-            if (c->node_type() == NodeType::Element &&
-                static_cast<const Element&>(*c).tag_name() == "body") {
-                body = c.get();
-            }
+            if (c->node_type() != NodeType::Element) continue;
+            const std::string_view tag = static_cast<const Element&>(*c).tag_name();
+            if (tag == "head" || tag == "body") parents.push_back(c.get());
         }
     }
-    Node* from = body ? body : static_cast<Node*>(parsed.get());
-    // Copied out before detaching: removing a child mutates the vector the
-    // loop would otherwise be walking.
-    std::vector<Ref<Node>> taken(from->children().begin(), from->children().end());
-    for (const Ref<Node>& c : taken) {
-        from->remove_child(c.get());
-        out.push_back(c);
+    if (parents.empty()) parents.push_back(parsed.get());
+    for (Node* from : parents) {
+        // Copied out before detaching: removing a child mutates the vector
+        // the loop would otherwise be walking.
+        const std::vector<Ref<Node>> taken(from->children().begin(), from->children().end());
+        for (const Ref<Node>& c : taken) {
+            from->remove_child(c.get());
+            out.push_back(c);
+        }
     }
     return out;
 }
