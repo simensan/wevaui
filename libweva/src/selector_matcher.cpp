@@ -74,27 +74,41 @@ const Element* as_element(const Node* n) {
 }
 const Element* parent_element(const Element& e) { return as_element(e.parent()); }
 
-const Element* prev_element_sibling(const Element& e) {
-    const Node* p = e.parent();
-    if (!p) return nullptr;
-    const Element* prev = nullptr;
-    for (const auto& c : p->children()) {
-        if (c.get() == &e) return prev;
-        if (c->is_element()) prev = static_cast<const Element*>(c.get());
-    }
-    return nullptr;
+// Where an element sits in its parent's child list, once somebody had to look.
+// A walk along siblings carries it, so that only its first step searches.
+constexpr std::size_t kUnknownIndex = static_cast<std::size_t>(-1);
+struct Position {
+    const Element* element = nullptr;
+    std::size_t index = kUnknownIndex;
+};
+
+std::size_t index_in_parent(const Position& at) {
+    if (at.index != kUnknownIndex) return at.index;
+    const auto& siblings = at.element->parent()->children();
+    std::size_t i = 0;
+    while (siblings[i].get() != at.element) ++i;
+    return i;
 }
 
-const Element* next_element_sibling(const Element& e) {
-    const Node* p = e.parent();
-    if (!p) return nullptr;
-    bool seen = false;
-    for (const auto& c : p->children()) {
-        if (seen && c->is_element()) return static_cast<const Element*>(c.get());
-        if (c.get() == &e) seen = true;
-    }
-    return nullptr;
+Position previous_element(const Position& at) {
+    const Node* p = at.element->parent();
+    if (!p) return {};
+    for (std::size_t i = index_in_parent(at); i-- > 0;)
+        if (const Element* e = as_element(p->children()[i].get())) return {e, i};
+    return {};
 }
+
+Position next_element(const Position& at) {
+    const Node* p = at.element->parent();
+    if (!p) return {};
+    for (std::size_t i = index_in_parent(at) + 1; i < p->children().size(); ++i)
+        if (const Element* e = as_element(p->children()[i].get())) return {e, i};
+    return {};
+}
+
+const Element* prev_element_sibling(const Element& e) { return previous_element({&e}).element; }
+
+const Element* next_element_sibling(const Element& e) { return next_element({&e}).element; }
 
 // 1-based, counting elements only.
 int child_index(const Element& e) {
@@ -376,6 +390,15 @@ bool match_compound(const CompoundSelector& c, const Element& e,
 
 // Right-to-left walk: the rightmost compound is the subject, then each
 // combinator steps outward through parents / previous siblings.
+//
+// ` ` and `~` can stop at several elements, and the nearest one that matches
+// its compound may still fail the rest: `.a > .b .c` with nested .b. The walk
+// then resumes at the next candidate of the last such combinator. One resume
+// point per kind is enough. When the ancestors for one ` ` run out, those for
+// an earlier ` ` (further right) are a shorter list of the same and cannot do
+// better; the same holds for `~` until the walk leaves that sibling list. So
+// the work stays proportional to the elements in reach, not to their
+// combinations.
 bool match_sequence(const CompoundSequence& seq, const Element& e,
                     const ElementStateProvider& st, const Element* scope,
                     bool allow_pseudo_on_subject) {
@@ -383,44 +406,43 @@ bool match_sequence(const CompoundSequence& seq, const Element& e,
     std::size_t i = seq.compounds.size() - 1;
     if (!match_compound(seq.compounds[i], e, st, scope, allow_pseudo_on_subject)) return false;
 
-    const Element* current = &e;
+    struct Resume {
+        Position at;
+        std::size_t compound = 0;
+    };
+    Resume ancestor, sibling;
+    Position current{&e};
     while (i > 0) {
-        const Combinator comb = seq.combinators[i - 1];
-        const CompoundSelector& prev = seq.compounds[i - 1];
+        const Combinator comb = seq.combinators[--i];
         switch (comb) {
-            case Combinator::Descendant: {
-                bool found = false;
-                for (const Element* p = parent_element(*current); p; p = parent_element(*p)) {
-                    if (match_compound(prev, *p, st, scope)) { current = p; found = true; break; }
-                }
-                if (!found) return false;
+            case Combinator::Descendant:
+            case Combinator::Child:
+                current = {parent_element(*current.element)};
                 break;
-            }
-            case Combinator::Child: {
-                const Element* p = parent_element(*current);
-                if (!p || !match_compound(prev, *p, st, scope)) return false;
-                current = p;
+            case Combinator::AdjacentSibling:
+            case Combinator::GeneralSibling:
+                current = previous_element(current);
                 break;
-            }
-            case Combinator::AdjacentSibling: {
-                const Element* s = prev_element_sibling(*current);
-                if (!s || !match_compound(prev, *s, st, scope)) return false;
-                current = s;
-                break;
-            }
-            case Combinator::GeneralSibling: {
-                bool found = false;
-                for (const Element* s = prev_element_sibling(*current); s;
-                     s = prev_element_sibling(*s)) {
-                    if (match_compound(prev, *s, st, scope)) { current = s; found = true; break; }
-                }
-                if (!found) return false;
-                break;
-            }
             case Combinator::None:
                 return false;
         }
-        --i;
+        if (comb == Combinator::Descendant) {
+            ancestor = {current, i};
+            sibling = {};
+        } else if (comb == Combinator::GeneralSibling) {
+            sibling = {current, i};
+        }
+        while (!current.element || !match_compound(seq.compounds[i], *current.element, st, scope)) {
+            if (sibling.at.element) {
+                current = sibling.at = previous_element(sibling.at);
+                i = sibling.compound;
+            } else if (ancestor.at.element) {
+                current = ancestor.at = {parent_element(*ancestor.at.element)};
+                i = ancestor.compound;
+            } else {
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -465,9 +487,8 @@ bool match_has_chain_forward(const CompoundSequence& seq, std::size_t index,
             return s && match_has_chain_forward(seq, index + 1, *s, st, scope);
         }
         case Combinator::GeneralSibling:
-            for (const Element* s = next_element_sibling(current); s;
-                 s = next_element_sibling(*s)) {
-                if (match_has_chain_forward(seq, index + 1, *s, st, scope)) return true;
+            for (Position s = next_element({&current}); s.element; s = next_element(s)) {
+                if (match_has_chain_forward(seq, index + 1, *s.element, st, scope)) return true;
             }
             return false;
         case Combinator::None:
@@ -497,9 +518,8 @@ bool match_has(const std::vector<std::unique_ptr<CompoundSequence>>& list,
                 break;
             }
             case Combinator::GeneralSibling:
-                for (const Element* s = next_element_sibling(subject); s;
-                     s = next_element_sibling(*s)) {
-                    if (match_has_chain_forward(*seq, 1, *s, st, scope)) return true;
+                for (Position s = next_element({&subject}); s.element; s = next_element(s)) {
+                    if (match_has_chain_forward(*seq, 1, *s.element, st, scope)) return true;
                 }
                 break;
             case Combinator::None:
