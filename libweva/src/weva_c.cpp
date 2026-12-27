@@ -1,4 +1,6 @@
+#include "collecting_backend.h"
 #include "diagnostic_cycles.h"
+#include "host_backends.h"
 #include "weva/image_store.h"
 #include "weva/css_number.h"
 #include "weva/layout_dump.h"
@@ -122,496 +124,6 @@ BufferedUpdateTrace* buffered_update_trace() {
     thread_local std::unique_ptr<BufferedUpdateTrace> trace(new BufferedUpdateTrace);
     return trace.get();
 }
-
-// Collects the draw list instead of rasterizing it, so the host's own renderer
-// issues the draws. This is the backend the ABI implies: the core still does
-// every bit of the tessellation, and what crosses the boundary is triangles.
-class CollectingBackend : public RenderInterface, public PaintReuse {
-public:
-    struct Draw {
-        uint64_t version = 0;
-        std::vector<Vertex> vertices;
-        std::vector<uint32_t> indices;
-        uint64_t texture = 0;
-        std::optional<Recti> scissor;
-        int32_t kind = WEVA_DRAW_GEOMETRY;
-        BackdropEffect backdrop;
-        RoundedRect rounded_rect;
-        int32_t blend = WEVA_BLEND_NORMAL;
-        float group_opacity = 1;
-        // Opacity folded into the colours (fold_opacity_groups), and the
-        // alphas as painted, kept while it is not 1.
-        float folded = 1;
-        std::vector<float> own_alpha;
-        // BEGIN_OPACITY_GROUP only: the content its last answer was for.
-        uint64_t checked = 0;
-        bool apart = false;
-        // Not published: the boundary of a folded group.
-        bool omitted = false;
-    };
-
-    void begin_frame() {
-        if (!retired_textures_.empty()) retired_textures_.clear();
-        previous_draws_.swap(draws);
-        draws.clear();
-        previous_ranges_.swap(ranges_);
-        ranges_.assign(input_versions_.size(), Range{});
-        geometry_.clear();
-        next_ = 1;
-        reused_boxes = 0;
-    }
-
-    // Input versions are propagated from the lifecycle's changed style/box
-    // origins. Ancestors depend on child paint; descendants depend on parent
-    // opacity, transforms, clips and inherited values.
-    void prepare_reuse(const BoxTree& tree, TextureCache* textures,
-                       const std::vector<BoxId>& changed, bool reset,
-                       const IncrementalLayout& layout, bool subtree_layout) {
-        tree_ = &tree;
-        texture_cache_ = textures;
-        ++input_serial_;
-        track_inputs_.assign(tree.size(), false);
-        for (BoxId id : layout.paint_candidates())
-            if (tree.valid(id)) track_inputs_[id] = true;
-        if (reset) {
-            input_versions_.assign(tree.size(), input_serial_);
-            previous_ranges_.clear();
-            ranges_.clear();
-            boundary_inputs_.clear();
-        } else {
-            input_versions_.resize(tree.size(), input_serial_);
-            // Retained layout children keep their own input versions. Their
-            // incoming position/effects/clip are validated when paint reaches
-            // the boundary. Actual style and scroll inputs below still
-            // invalidate descendants normally.
-            if (subtree_layout) for (BoxId id : layout.replaced()) {
-                invalidate_subtree(id, &layout.retained());
-                for (BoxId p = tree[id].parent; p != kNoBox; p = tree[p].parent)
-                    input_versions_[p] = input_serial_;
-            }
-            for (BoxId id : changed) {
-                invalidate_subtree(id);
-                for (BoxId p = tree[id].parent; p != kNoBox; p = tree[p].parent)
-                    input_versions_[p] = input_serial_;
-            }
-        }
-    }
-
-    void begin_glyphs(const GlyphAtlas& atlas) override {
-        same_glyph_slots_ = prepared_atlas_ == &atlas &&
-                            prepared_slot_version_ == atlas.slot_version();
-        // Recorded quads carry slot coordinates. Once the slots have moved
-        // they are wrong whatever id the host gives the next upload, and a
-        // pass calls this a second time when the atlas starts over under it.
-        if (!same_glyph_slots_) glyph_slots_moved_ = true;
-        prepared_atlas_ = &atlas;
-        prepared_slot_version_ = atlas.slot_version();
-    }
-    bool reuse_glyphs(BoxId id) const override {
-        if (!same_glyph_slots_ || static_cast<size_t>(id) >= previous_ranges_.size()) return false;
-        const Range& r = previous_ranges_[id];
-        return r.version && r.version == input_versions_[id];
-    }
-    void begin_paint(TextureHandle atlas) override {
-        // A new glyph is uploaded as a new texture, and the slots already
-        // handed out stay where they are: the same draws, naming the new one.
-        same_atlas_ = (atlas.id == atlas_id_ || (atlas.id && atlas_id_)) && !glyph_slots_moved_;
-        glyph_slots_moved_ = false;
-        replaced_atlas_id_ = atlas.id == atlas_id_ ? 0 : atlas_id_;
-        atlas_id_ = atlas.id;
-    }
-    bool tracks_inputs(BoxId id) const override {
-        return static_cast<size_t>(id) < track_inputs_.size() && track_inputs_[id];
-    }
-    bool replay(BoxId id, const PaintReplayInputs& inputs) override {
-        auto entry = boundary_inputs_.try_emplace(id, inputs);
-        if (entry.second || !(entry.first->second == inputs)) {
-            static const bool log = std::getenv("WEVA_REUSE_LOG") != nullptr;
-            if (log) {
-                const auto& old = entry.first->second;
-                const auto same_field = [&](auto field) {
-                    PaintReplayInputs a, b;
-                    a.*field = old.*field;
-                    b.*field = inputs.*field;
-                    return a == b;
-                };
-                const auto* element = (*tree_)[id].element;
-                const auto classes = element ? element->get_attribute("class") : std::string_view();
-                std::fprintf(stderr, "  paint boundary: box=%u class='%.*s' fresh=%d "
-                    "position=(%.17g,%.17g)->(%.17g,%.17g) opacity=%d transform=%d "
-                    "scissor=%d clip=%d filter=%d overflow=%d cb=%u/%u->%u/%u canvas=%u->%u\n", static_cast<unsigned>(id),
-                    static_cast<int>(classes.size()), classes.data(), entry.second,
-                    old.x, old.y, inputs.x, inputs.y, old.opacity != inputs.opacity,
-                    old.transformed != inputs.transformed || (old.transformed && old.xform != inputs.xform),
-                    !same_field(&PaintReplayInputs::scissor), !same_field(&PaintReplayInputs::clip),
-                    !same_field(&PaintReplayInputs::filter), !same_field(&PaintReplayInputs::overflow),
-                    static_cast<unsigned>(old.absolute_cb), static_cast<unsigned>(old.fixed_cb),
-                    static_cast<unsigned>(inputs.absolute_cb), static_cast<unsigned>(inputs.fixed_cb),
-                    static_cast<unsigned>(old.canvas_owner),
-                    static_cast<unsigned>(inputs.canvas_owner));
-            }
-            invalidate_subtree(id);
-            entry.first->second = inputs;
-        }
-        return replay(id);
-    }
-    bool replay(BoxId id) override {
-        if (!same_atlas_ || static_cast<size_t>(id) >= previous_ranges_.size()) return false;
-        const Range& r = previous_ranges_[id];
-        if (!r.version || r.version != input_versions_[id]) return false;
-        // A transient texture may have been released since the last frame.
-        // Check before moving anything, so a miss has no observable output.
-        for (size_t i = r.begin; i < r.end; ++i) {
-            const uint64_t tex = previous_draws_[i].texture;
-            if (tex && tex != replaced_atlas_id_ && textures.find(tex) == textures.end()) return false;
-        }
-        const size_t start = draws.size();
-        for (size_t i = r.begin; i < r.end; ++i) {
-            Draw& kept = previous_draws_[i];
-            if (kept.texture && kept.texture == replaced_atlas_id_) {
-                kept.texture = atlas_id_;
-                kept.version = next_draw_version_++;
-            }
-            if (texture_cache_) texture_cache_->retain(TextureHandle{kept.texture});
-            draws.push_back(std::move(previous_draws_[i]));
-        }
-        relocate_ranges(id, r.begin, start);
-        ++reused_boxes;
-        return true;
-    }
-    void begin_box(BoxId id) override {
-        ranges_[id] = Range{draws.size(), draws.size(), input_versions_[id]};
-    }
-    void end_box(BoxId id) override { ranges_[id].end = draws.size(); }
-    size_t reused_boxes = 0;
-
-    GeometryHandle compile_geometry(const std::vector<Vertex>& v,
-                                    const std::vector<uint32_t>& i) override {
-        const GeometryHandle h{next_++};
-        geometry_[h.id] = {v, i};
-        return h;
-    }
-    // Delegates, so the two entry points cannot drift apart: what a draw
-    // looks like is decided in one place, below.
-    void render_geometry(GeometryHandle g, Vec2 t, TextureHandle tex) override {
-        auto it = geometry_.find(g.id);
-        if (it == geometry_.end()) return;
-        render_mesh(it->second.first, it->second.second, t, tex);
-    }
-    void release_geometry(GeometryHandle g) override { geometry_.erase(g.id); }
-
-    // The whole of what render_geometry does, minus the map.
-    void render_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices, Vec2 t,
-                     TextureHandle tex) override {
-        Draw d;
-        d.vertices = std::move(vertices);
-        d.indices = std::move(indices);
-        // Baked in here rather than passed through, as render_geometry does:
-        // the ABI hands over geometry that is ready to upload.
-        if (t.x != 0 || t.y != 0) {
-            for (Vertex& v : d.vertices) {
-                v.position.x += t.x;
-                v.position.y += t.y;
-            }
-        }
-        if (scissor_ && !inside_scissor(d.vertices)) {
-            Mesh clipped;
-            clip_triangles(d.vertices, d.indices,
-                           Rect(scissor_->x, scissor_->y, scissor_->width, scissor_->height),
-                           &clipped);
-            if (clipped.empty()) return;
-            d.vertices = std::move(clipped.vertices);
-            d.indices = std::move(clipped.indices);
-        }
-        d.texture = tex.id;
-        d.scissor = scissor_;
-        d.blend = blend_;
-        d.version = next_draw_version_++;
-        draws.push_back(std::move(d));
-    }
-
-    void render_rounded_rect(const RoundedRect& shape, const std::vector<Vertex>& v,
-                             const std::vector<uint32_t>& i) override {
-        render_rounded_rect_owned(shape, v, i);
-    }
-    void render_rounded_rect_owned(const RoundedRect& shape, std::vector<Vertex> v,
-                                   std::vector<uint32_t> i) override {
-        // The tessellation still travels, so a host that does not know this
-        // kind uploads it and draws the same shape.
-        Draw d;
-        d.kind = WEVA_DRAW_ROUNDED_RECT;
-        d.rounded_rect = shape;
-        d.vertices = std::move(v);
-        d.indices = std::move(i);
-        d.blend = blend_;
-        if (scissor_) {
-            // Only a shape that actually CROSSES the scissor needs cutting. A
-            // scissor is in force for very nearly every box -- the viewport is
-            // one -- so clipping unconditionally would downgrade every shape to
-            // triangles and the description would never survive to a host.
-            const double sx0 = scissor_->x, sy0 = scissor_->y;
-            const double sx1 = sx0 + scissor_->width, sy1 = sy0 + scissor_->height;
-            // A pixel of slack for the coverage ramp the tessellation carries.
-            const bool inside = shape.x - 1 >= sx0 && shape.y - 1 >= sy0 &&
-                                shape.x + shape.width + 1 <= sx1 &&
-                                shape.y + shape.height + 1 <= sy1;
-            if (!inside) {
-                Mesh clipped;
-                clip_triangles(d.vertices, d.indices, Rect(sx0, sy0, scissor_->width,
-                                                           scissor_->height), &clipped);
-                if (clipped.empty()) return;
-                d.vertices = std::move(clipped.vertices);
-                d.indices = std::move(clipped.indices);
-                // Cut triangles no longer match the description, so the host
-                // must use them rather than the shape.
-                d.kind = WEVA_DRAW_GEOMETRY;
-            }
-        }
-        d.scissor = scissor_;
-        d.version = next_draw_version_++;
-        draws.push_back(std::move(d));
-    }
-
-    // A group costs the host a surface the size of the page. Shapes that do
-    // not touch each other look the same with the opacity in their own
-    // colours, so such a group is published without its boundaries.
-    void fold_opacity_groups() {
-        open_groups_.clear();
-        factors_.assign(draws.size(), 1);
-        bool any = false;
-        for (size_t i = 0; i < draws.size(); ++i) {
-            Draw& d = draws[i];
-            any = any || d.folded != 1;
-            if (d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP) {
-                d.omitted = false;
-                open_groups_.push_back(i);
-            } else if (d.kind == WEVA_DRAW_END_OPACITY_GROUP) {
-                d.omitted = false;
-                if (open_groups_.empty()) continue;
-                const size_t begin = open_groups_.back();
-                open_groups_.pop_back();
-                if (!shapes_are_apart(begin, i)) continue;
-                draws[begin].omitted = d.omitted = any = true;
-                for (size_t k = begin + 1; k < i; ++k) factors_[k] *= draws[begin].group_opacity;
-            }
-        }
-        if (!any) return;
-        for (size_t i = 0; i < draws.size(); ++i) {
-            Draw& d = draws[i];
-            if (d.folded == factors_[i] || d.kind == WEVA_DRAW_BEGIN_OPACITY_GROUP ||
-                d.kind == WEVA_DRAW_END_OPACITY_GROUP) continue;
-            if (d.own_alpha.empty()) {
-                d.own_alpha.reserve(d.vertices.size() + 1);
-                for (const Vertex& v : d.vertices) d.own_alpha.push_back(v.color.a);
-                d.own_alpha.push_back(d.rounded_rect.color.a);
-            }
-            d.folded = factors_[i];
-            for (size_t k = 0; k < d.vertices.size(); ++k) d.vertices[k].color.a = d.own_alpha[k] * d.folded;
-            d.rounded_rect.color.a = d.own_alpha.back() * d.folded;
-            if (d.folded == 1) d.own_alpha.clear();
-            d.version = next_draw_version_++;
-        }
-    }
-
-    void begin_opacity_group(float opacity) override {
-        Draw d;
-        d.kind = WEVA_DRAW_BEGIN_OPACITY_GROUP;
-        d.group_opacity = opacity;
-        d.version = next_draw_version_++;
-        draws.push_back(std::move(d));
-    }
-    void end_opacity_group() override {
-        Draw d;
-        d.kind = WEVA_DRAW_END_OPACITY_GROUP;
-        d.version = next_draw_version_++;
-        draws.push_back(std::move(d));
-    }
-
-    void filter_backdrop(const std::vector<Vertex>& v, const std::vector<uint32_t>& i,
-                         const BackdropEffect& effect) override {
-        Draw d;
-        d.kind = WEVA_DRAW_BACKDROP_FILTER;
-        d.vertices = v;
-        d.indices = i;
-        d.backdrop = effect;
-        // Clipped into the shape the same way geometry is, so a host that
-        // cannot scissor still confines the effect correctly.
-        if (scissor_ && !inside_scissor(d.vertices)) {
-            Mesh clipped;
-            clip_triangles(d.vertices, d.indices,
-                           Rect(scissor_->x, scissor_->y, scissor_->width, scissor_->height),
-                           &clipped);
-            if (clipped.empty()) return;
-            d.vertices = std::move(clipped.vertices);
-            d.indices = std::move(clipped.indices);
-        }
-        d.scissor = scissor_;
-        d.version = next_draw_version_++;
-        draws.push_back(std::move(d));
-    }
-
-    TextureHandle load_texture(std::string_view, Vec2i* out_size) override {
-        if (out_size) *out_size = {0, 0};
-        return {};
-    }
-    TextureHandle generate_texture(const std::vector<uint8_t>& rgba, Vec2i size) override {
-        if (size.x <= 0 || size.y <= 0) return {};
-        // Texture ids are never reused within a document: the host caches
-        // uploads by id across frames, and the atlas outlives any one frame.
-        // Geometry ids restart with every frame; textures must not.
-        const TextureHandle h{next_texture_++};
-        textures[h.id] = {rgba, size};
-        return h;
-    }
-    // The host reads pixels only after the update returns, so an id can be
-    // issued before its pixels exist. See RenderInterface::reserve_texture.
-    TextureHandle reserve_texture(Vec2i size) override {
-        if (size.x <= 0 || size.y <= 0) return {};
-        const TextureHandle h{next_texture_++};
-        textures[h.id] = {std::vector<uint8_t>(), size};
-        return h;
-    }
-    void fill_texture(TextureHandle t, std::vector<uint8_t>&& rgba) override {
-        const auto it = textures.find(t.id);
-        if (it == textures.end()) return;
-        // The host reads width * height texels whatever the job produced.
-        const Vec2i size = it->second.second;
-        rgba.resize(static_cast<size_t>(size.x) * size.y * 4, 0);
-        it->second.first = std::move(rgba);
-    }
-    void release_texture(TextureHandle t) override {
-        if (defer_releases) {
-            // Published pixels stay readable until the next update. Held
-            // like the texture a backend swap retires, freed at begin_frame.
-            auto node = textures.extract(t.id);
-            if (!node.empty()) retired_textures_.insert(std::move(node));
-            return;
-        }
-        textures.erase(t.id);
-    }
-    // Set around releases made BETWEEN updates, by entry points the host
-    // may call while still reading the last frame's weva_texture views.
-    bool defer_releases = false;
-    // C ABI pixel views remain valid until the next update, including across
-    // repeated renderer registrations. Transfer nodes without copying pixels
-    // before the old renderer releases its handles; begin_frame retires them.
-    void retain_published_textures() { retired_textures_.merge(textures); }
-    void set_blend_mode(BlendMode mode) override { blend_ = static_cast<int32_t>(mode); }
-    void set_scissor(const Recti* r) override {
-        if (r) scissor_ = *r;
-        else scissor_.reset();
-    }
-
-    std::vector<Draw> draws;
-    std::map<uint64_t, std::pair<std::vector<uint8_t>, Vec2i>> textures;
-
-private:
-    decltype(textures) retired_textures_;
-    struct Range { size_t begin = 0, end = 0; uint64_t version = 0; };
-    const BoxTree* tree_ = nullptr;
-    TextureCache* texture_cache_ = nullptr;
-    uint64_t input_serial_ = 0, atlas_id_ = 0, replaced_atlas_id_ = 0;
-    uint64_t next_draw_version_ = 1;
-    bool same_atlas_ = false;
-    const GlyphAtlas* prepared_atlas_ = nullptr;
-    uint64_t prepared_slot_version_ = 0;
-    bool same_glyph_slots_ = false;
-    bool glyph_slots_moved_ = false;
-    std::vector<uint64_t> input_versions_;
-    std::vector<bool> track_inputs_;
-    std::unordered_map<BoxId, PaintReplayInputs> boundary_inputs_;
-    std::vector<Range> ranges_, previous_ranges_;
-    std::vector<Draw> previous_draws_;
-    std::vector<size_t> open_groups_;
-    std::vector<float> factors_;
-    struct Shape { float x0, y0, x1, y1; };
-    std::vector<Shape> shapes_;
-
-    // Whether nothing drawn between two group boundaries covers anything else
-    // drawn there. Only shapes that say so cheaply are read: described boxes
-    // and lists of quads, which is what fills, images and glyph runs are.
-    bool shapes_are_apart(size_t begin, size_t end) {
-        uint64_t content = 1469598103934665603ull;
-        for (size_t i = begin + 1; i < end; ++i) content = (content ^ draws[i].version) * 1099511628211ull;
-        Draw& group = draws[begin];
-        if (group.checked == content) return group.apart;
-        group.checked = content;
-        group.apart = false;
-        constexpr size_t kMostShapes = 256;
-        shapes_.clear();
-        for (size_t i = begin + 1; i < end; ++i) {
-            const Draw& d = draws[i];
-            if (d.omitted) continue;
-            if (d.blend != WEVA_BLEND_NORMAL) return false;
-            const bool described = d.kind == WEVA_DRAW_ROUNDED_RECT;
-            if (!described && d.kind != WEVA_DRAW_GEOMETRY) return false;
-            const size_t n = d.vertices.size(), quads = n / 4;
-            if (!described && (n % 4 || d.indices.size() != quads * 6)) return false;
-            if (shapes_.size() + (described ? 1 : quads) > kMostShapes) return false;
-            const size_t per_shape = described ? n : 4;
-            for (size_t v = 0; v < n; v += per_shape) {
-                if (!described) {
-                    const uint32_t* index = &d.indices[v / 4 * 6];
-                    for (size_t k = 0; k < 6; ++k) if (index[k] < v || index[k] >= v + 4) return false;
-                }
-                Shape s{d.vertices[v].position.x, d.vertices[v].position.y,
-                        d.vertices[v].position.x, d.vertices[v].position.y};
-                for (size_t k = v + 1; k < v + per_shape; ++k) {
-                    const Vec2 p = d.vertices[k].position;
-                    s.x0 = std::min(s.x0, p.x); s.x1 = std::max(s.x1, p.x);
-                    s.y0 = std::min(s.y0, p.y); s.y1 = std::max(s.y1, p.y);
-                }
-                shapes_.push_back(s);
-            }
-        }
-        std::sort(shapes_.begin(), shapes_.end(), [](const Shape& a, const Shape& b) { return a.x0 < b.x0; });
-        // Less than a hundredth of a pixel is rounding, not an overlap.
-        constexpr float kTouching = 0.01f;
-        for (size_t i = 0; i < shapes_.size(); ++i) {
-            const Shape& a = shapes_[i];
-            for (size_t k = i + 1; k < shapes_.size() && shapes_[k].x0 < a.x1 - kTouching; ++k) {
-                if (shapes_[k].y0 < a.y1 - kTouching && a.y0 < shapes_[k].y1 - kTouching) return false;
-            }
-        }
-        return group.apart = true;
-    }
-    void invalidate_subtree(BoxId id, const std::vector<BoxId>* retained = nullptr) {
-        if (retained && std::find(retained->begin(), retained->end(), id) != retained->end()) return;
-        input_versions_[id] = input_serial_;
-        for (BoxId c : tree_->children(id)) invalidate_subtree(c, retained);
-    }
-    void relocate_ranges(BoxId id, size_t old_start, size_t new_start) {
-        if (static_cast<size_t>(id) < previous_ranges_.size()) {
-            const Range& old = previous_ranges_[id];
-            if (old.version) ranges_[id] = {old.begin - old_start + new_start,
-                                           old.end - old_start + new_start, old.version};
-        }
-        for (BoxId c : tree_->children(id)) relocate_ranges(c, old_start, new_start);
-    }
-    // True when every vertex is within the scissor, so clipping would return
-    // the triangles unchanged. The margin covers the coverage ramp a feathered
-    // edge carries past its nominal bounds.
-    bool inside_scissor(const std::vector<Vertex>& v) const {
-        if (!scissor_) return true;
-        const float x0 = static_cast<float>(scissor_->x) - 1;
-        const float y0 = static_cast<float>(scissor_->y) - 1;
-        const float x1 = static_cast<float>(scissor_->x + scissor_->width) + 1;
-        const float y1 = static_cast<float>(scissor_->y + scissor_->height) + 1;
-        for (const Vertex& vert : v) {
-            if (vert.position.x < x0 || vert.position.x > x1 || vert.position.y < y0 ||
-                vert.position.y > y1) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    std::map<uint64_t, std::pair<std::vector<Vertex>, std::vector<uint32_t>>> geometry_;
-    uint64_t next_ = 1;
-    uint64_t next_texture_ = 1;
-    std::optional<Recti> scissor_;
-    int32_t blend_ = WEVA_BLEND_NORMAL;
-};
 
 // Which elements are hovered, pressed and focused.
 //
@@ -1950,424 +1462,6 @@ struct StyleMap : StyleProvider {
     }
 };
 
-
-// ---- Host backend adapters ----------------------------------------------
-//
-// Each forwards to a C function-pointer table, and each falls back to the
-// built-in behaviour when the host left a function null. That is what lets a
-// host adopt the tables incrementally: a partially filled table degrades
-// rather than crashing, which is the same contract the optional methods on the
-// C++ interface already have.
-
-class HostRenderBackend : public RenderInterface {
-public:
-    bool unsupported_opacity_group = false;
-    HostRenderBackend(const weva_render_backend& table, RenderInterface* fallback)
-        : t_(table), fallback_(fallback) {}
-
-    void begin_opacity_group(float opacity) override {
-        if (t_.begin_opacity_group && t_.end_opacity_group) t_.begin_opacity_group(t_.user_data, opacity);
-        else unsupported_opacity_group = true;
-    }
-    void end_opacity_group() override {
-        if (t_.begin_opacity_group && t_.end_opacity_group) t_.end_opacity_group(t_.user_data);
-    }
-
-    GeometryHandle compile_geometry(const std::vector<Vertex>& v,
-                                    const std::vector<uint32_t>& i) override {
-        if (!t_.compile_geometry) return fallback_->compile_geometry(v, i);
-        // Vertex and weva_vertex are the same eight floats in the same order,
-        // which is what lets the host read the buffer with no conversion pass.
-        static_assert(sizeof(Vertex) == sizeof(weva_vertex), "vertex layout must match the ABI");
-        return GeometryHandle{t_.compile_geometry(t_.user_data,
-                                                  reinterpret_cast<const weva_vertex*>(v.data()),
-                                                  v.size(), i.data(), i.size())};
-    }
-    void render_geometry(GeometryHandle g, Vec2 tr, TextureHandle tex) override {
-        if (!t_.render_geometry) { fallback_->render_geometry(g, tr, tex); return; }
-        t_.render_geometry(t_.user_data, g.id, tr.x, tr.y, tex.id);
-    }
-    void release_geometry(GeometryHandle g) override {
-        if (!t_.release_geometry) { fallback_->release_geometry(g); return; }
-        t_.release_geometry(t_.user_data, g.id);
-    }
-    TextureHandle load_texture(std::string_view path, Vec2i* out_size) override {
-        if (!t_.load_texture) return fallback_->load_texture(path, out_size);
-        const std::string p(path);
-        int32_t w = 0, h = 0;
-        const uint64_t id = t_.load_texture(t_.user_data, p.c_str(), &w, &h);
-        if (out_size) *out_size = {w, h};
-        return TextureHandle{id};
-    }
-    TextureHandle generate_texture(const std::vector<uint8_t>& rgba, Vec2i size) override {
-        if (!t_.generate_texture) return fallback_->generate_texture(rgba, size);
-        return TextureHandle{t_.generate_texture(t_.user_data, rgba.data(), size.x, size.y)};
-    }
-    void release_texture(TextureHandle t) override {
-        if (!t_.release_texture) { fallback_->release_texture(t); return; }
-        t_.release_texture(t_.user_data, t.id);
-    }
-    void set_scissor(const Recti* r) override {
-        if (!t_.set_scissor) { fallback_->set_scissor(r); return; }
-        if (r) t_.set_scissor(t_.user_data, 1, r->x, r->y, r->width, r->height);
-        else t_.set_scissor(t_.user_data, 0, 0, 0, 0, 0);
-    }
-
-private:
-    weva_render_backend t_;
-    RenderInterface* fallback_;
-};
-
-class HostFontBackend : public FontInterface {
-    struct ProfileBucket { double ms = 0; size_t calls = 0, hits = 0; };
-    struct ProfileScope {
-        using Clock = std::chrono::steady_clock;
-        ProfileBucket* bucket;
-        Clock::time_point start;
-        ProfileScope(ProfileBucket& b, bool enabled) : bucket(enabled ? &b : nullptr) {
-            if (bucket) { ++bucket->calls; start = Clock::now(); }
-        }
-        ~ProfileScope() {
-            if (bucket) bucket->ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-        }
-        void hit() { if (bucket) ++bucket->hits; }
-    };
-public:
-    HostFontBackend(const weva_font_backend& table, FontInterface* fallback)
-        : t_(table), fallback_(fallback) {}
-    ~HostFontBackend() override { log_shape_cache("destroy"); }
-    // weva_document_set_font_leading_rounding: a synthetic face compared with
-    // the oracle's arithmetic keeps its fractional half-leading.
-    bool rounds_line_leading() const override { return rounds_leading_; }
-    void set_rounds_leading(bool rounds) { rounds_leading_ = rounds; }
-    bool rounds_leading_ = true;
-
-    void set_glyph_preparer(weva_prepare_glyphs_fn prepare) { prepare_glyphs_ = prepare; }
-    bool prepares_glyphs() const override { return prepare_glyphs_ != nullptr; }
-    void prepare_glyphs(const GlyphRasterRequest* requests, size_t count) override {
-        if (!prepare_glyphs_ || preparation_status != WEVA_OK) return;
-        std::array<weva_glyph_request, 256> batch{};
-        for (size_t start = 0; start < count; start += batch.size()) {
-            const size_t size = std::min(batch.size(), count - start);
-            for (size_t i = 0; i < size; ++i) {
-                const auto& request = requests[start + i];
-                batch[i] = {request.face.id, request.glyph, request.px};
-            }
-            preparation_status = prepare_glyphs_(t_.user_data, batch.data(), size);
-            if (preparation_status != WEVA_OK) return;
-        }
-    }
-    weva_status preparation_status = WEVA_OK;
-
-    void profile_lap(const char* stage) {
-        if (!profile_enabled_) return;
-        static constexpr const char* names[] = {"face", "glyph-index", "glyph-metrics", "raster", "variant", "shape"};
-        for (size_t i = 0; i < 6; ++i) {
-            auto& b = profile_[i];
-            if (b.calls) std::fprintf(stderr, "    font part: %s %-13s %.3f ms; %zu calls, %zu cache hits\n",
-                stage, names[i], b.ms, b.calls, b.hits);
-            b = {};
-        }
-    }
-
-    bool set_shaper(weva_shape_glyphs_fn shape) {
-        if (shape == positioned_shape_) return false;
-        positioned_shape_ = shape;
-        log_shape_cache("before_shaper_reset");
-        newest_shape_ = oldest_shape_ = nullptr;
-        shaped_.clear();
-        shaped_bytes_ = 0;
-        log_shape_cache("after_shaper_reset");
-        return true;
-    }
-
-    FaceHandle load_face(const std::vector<uint8_t>& ttf, int index) override {
-        if (!t_.load_face) return fallback_->load_face(ttf, index);
-        return FaceHandle{t_.load_face(t_.user_data, ttf.data(), ttf.size(), index)};
-    }
-    bool face_metrics(FaceHandle face, double px, FaceMetrics* out) override {
-        if (!t_.face_metrics) return fallback_->face_metrics(face, px, out);
-        if (!out) return false;
-        ProfileScope profile(profile_[0], profile_enabled_);
-
-        // Memoised on (face, size), which is a handful of pairs for a whole
-        // page -- a document uses a few font sizes, not a few thousand.
-        //
-        // Layout asks constantly: line_height, ascent and descent are three
-        // separate entry points and each one calls this, so every box that
-        // needs a line height costs a round trip into the host. On
-        // layout-stress that is 6,926 boxes an update, every update, for a
-        // value that depends on nothing but the face and the size.
-        const uint64_t key = (face.id << 20) ^ static_cast<uint64_t>(px_key(px));
-        const auto hit = face_metrics_.find(key);
-        if (hit != face_metrics_.end() && hit->second.face == face.id &&
-            hit->second.px_key == px_key(px)) {
-            profile.hit();
-            *out = hit->second.metrics;
-            return hit->second.ok;
-        }
-
-        *out = {};
-        const int32_t ok = t_.face_metrics(t_.user_data, face.id, px, &out->ascent,
-                                           &out->descent, &out->line_gap);
-        out->units_per_em = px;
-        if (face_metrics_.size() >= kFaceMetricsCacheMax) face_metrics_.clear();
-        face_metrics_[key] = FaceEntry{face.id, px_key(px), *out, ok != 0};
-        return ok != 0;
-    }
-    bool glyph_index(FaceHandle face, uint32_t cp, uint32_t* out) override {
-        if (!t_.glyph_index) return fallback_->glyph_index(face, cp, out);
-        ProfileScope profile(profile_[1], profile_enabled_);
-        return t_.glyph_index(t_.user_data, face.id, cp, out) != 0;
-    }
-    bool glyph_metrics(FaceHandle face, uint32_t glyph, double px, GlyphMetrics* out) override {
-        if (!t_.glyph_metrics) return fallback_->glyph_metrics(face, glyph, px, out);
-        if (!out) return false;
-        ProfileScope profile(profile_[2], profile_enabled_);
-        *out = {};
-        return t_.glyph_metrics(t_.user_data, face.id, glyph, px, &out->advance,
-                                &out->bearing_x, &out->bearing_y, &out->width,
-                                &out->height) != 0;
-    }
-    bool rasterize(FaceHandle face, uint32_t glyph, double px, RenderMode mode,
-                   Bitmap* out) override {
-        if (!t_.rasterize) return fallback_->rasterize(face, glyph, px, mode, out);
-        // The table has no SDF entry point; a host wanting SDF supplies it
-        // through the alpha path with its own convention, so asking for SDF
-        // here is refused rather than silently answered with coverage.
-        if (mode != RenderMode::Alpha8 || !out) return false;
-        ProfileScope profile(profile_[3], profile_enabled_);
-        weva_glyph_bitmap bmp{};
-        if (!t_.rasterize(t_.user_data, face.id, glyph, px, &bmp)) return false;
-        out->width = bmp.width;
-        out->height = bmp.height;
-        const size_t n = static_cast<size_t>(std::max(0, bmp.width)) *
-                         static_cast<size_t>(std::max(0, bmp.height));
-        // Copied here, so the host's buffer need only live for the call.
-        out->data.assign(bmp.alpha, bmp.alpha ? bmp.alpha + n : bmp.alpha);
-        if (!bmp.alpha) out->data.assign(n, 0);
-        out->is_color = false;
-        out->rgba.clear();
-        if (bmp.rgba) {
-            out->is_color = true;
-            out->rgba.assign(bmp.rgba, bmp.rgba + 4 * n);
-            if (!bmp.alpha) {
-                for (size_t i = 0; i < n; ++i) out->data[i] = bmp.rgba[4 * i + 3];
-            }
-        }
-        return true;
-    }
-    FaceHandle variant(FaceHandle face, int weight, bool italic) override {
-        if (!t_.variant) return face;
-        ProfileScope profile(profile_[4], profile_enabled_);
-        const uint64_t v = t_.variant(t_.user_data, face.id, weight, italic ? 1 : 0);
-        return v ? FaceHandle{v} : face;
-    }
-    void shape(FaceHandle face, std::string_view utf8, double px,
-               std::vector<ShapedGlyph>* out) override {
-        if (!positioned_shape_ && !t_.shape) { fallback_->shape(face, utf8, px, out); return; }
-        if (!out) return;
-        ProfileScope profile(profile_[5], profile_enabled_);
-        out->clear();
-
-        // Memoised, because the same run is shaped over and over.
-        //
-        // Layout shapes it to measure, paint shapes it again to place the
-        // glyphs, and an ANIMATED page does both on every frame for text that
-        // has not changed. On the hud sample that was paint spending 1.5ms a
-        // frame inside shape() alone, plus whatever layout asked for.
-        //
-        // Every call also crosses the host boundary TWICE -- once to size the
-        // result, once to fill it -- and in the Godot host each of those
-        // builds a TextServer buffer and reads a Dictionary per glyph back
-        // out. That is the cost being avoided, not the arithmetic.
-        //
-        // Sound because a shaper is a pure function of (face, text, size): the
-        // face id identifies an immutable face, and nothing else in the call
-        // can change the answer.
-        const uint64_t key = shape_key(face.id, utf8, px);
-        const auto hit = shaped_.find(key);
-        if (hit != shaped_.end() && hit->second.px_key == px_key(px) &&
-            hit->second.face == face.id && hit->second.text == utf8) {
-            profile.hit();
-            touch_shape(hit->second);
-            *out = hit->second.glyphs;
-            return;
-        }
-        // Sized with one call, filled with a second — the same two-call shape
-        // the text accessor uses, so a host implements one pattern.
-        if (positioned_shape_) {
-            const size_t n = positioned_shape_(t_.user_data, face.id, utf8.data(), utf8.size(),
-                                                px, nullptr, 0);
-            if (n == 0) return;
-            std::vector<weva_shaped_glyph> glyphs(n);
-            const size_t got = positioned_shape_(t_.user_data, face.id, utf8.data(), utf8.size(),
-                                                  px, glyphs.data(), glyphs.size());
-            out->reserve(std::min(n, got));
-            for (size_t i = 0; i < std::min(n, got); ++i) {
-                const auto& src = glyphs[i];
-                ShapedGlyph g;
-                g.glyph = src.glyph;
-                g.cluster = src.cluster;
-                g.x_advance = src.x_advance;
-                g.y_advance = src.y_advance;
-                g.x_offset = src.x_offset;
-                g.y_offset = src.y_offset;
-                out->push_back(g);
-            }
-        } else {
-            const size_t n = t_.shape(t_.user_data, face.id, utf8.data(), utf8.size(), px, nullptr,
-                                      nullptr, nullptr, 0);
-            if (n == 0) return;
-            std::vector<uint32_t> glyphs(n), clusters(n);
-            std::vector<double> advances(n);
-            const size_t got = t_.shape(t_.user_data, face.id, utf8.data(), utf8.size(), px,
-                                        glyphs.data(), advances.data(), clusters.data(), n);
-            const size_t count = got < n ? got : n;
-            out->reserve(count);
-            for (size_t i = 0; i < count; ++i) {
-                ShapedGlyph g;
-                g.glyph = glyphs[i];
-                g.x_advance = advances[i];
-                g.cluster = clusters[i];
-                out->push_back(g);
-            }
-        }
-
-        // A changing counter/name must not flush the hot labels around it.
-        // References to unordered_map values survive rehash, so intrusive LRU
-        // links need no separate allocation or scan on a cache hit/insertion.
-        if (utf8.size() >= kShapeCacheBytes ||
-            out->size() > kShapeCacheBytes / sizeof(ShapedGlyph)) return;
-        const auto collision = shaped_.find(key);
-        if (collision != shaped_.end()) {
-            shaped_bytes_ -= shape_bytes(collision->second);
-            unlink_shape(collision->second);
-            shaped_.erase(collision);
-        }
-        Shaped entry;
-        entry.key = key;
-        entry.face = face.id;
-        entry.px_key = px_key(px);
-        entry.text.assign(utf8);
-        entry.glyphs = *out;
-        // A count limit alone lets long changing labels retain many megabytes.
-        // Oversized runs still shape correctly, but do not evict the entire
-        // working set just to retain a result larger than the payload budget.
-        if (entry.text.capacity() >= kShapeCacheBytes ||
-            entry.glyphs.capacity() > kShapeCacheBytes / sizeof(ShapedGlyph)) return;
-        const size_t bytes = shape_bytes(entry);
-        if (bytes > kShapeCacheBytes) return;
-        while (!shaped_.empty() && (shaped_.size() >= kShapeCacheMax ||
-               shaped_bytes_ > kShapeCacheBytes - bytes)) {
-            const bool log_eviction = memory_log_enabled_ && shape_insertions_ % 256 == 255;
-            if (log_eviction) log_shape_cache("before_lru_eviction");
-            const auto oldest_key = oldest_shape_->key;
-            shaped_bytes_ -= shape_bytes(*oldest_shape_);
-            unlink_shape(*oldest_shape_);
-            shaped_.erase(oldest_key);
-            if (log_eviction) log_shape_cache("after_lru_eviction");
-        }
-        auto inserted = shaped_.emplace(key, std::move(entry));
-        shaped_bytes_ += bytes;
-        touch_shape(inserted.first->second);
-        if (memory_log_enabled_ && ++shape_insertions_ % 256 == 0) log_shape_cache("checkpoint");
-    }
-
-private:
-    // Size is part of the key: the same word at 11px and 14px shapes to
-    // different advances, and folding them together would be a subtle,
-    // size-dependent wrongness rather than an obvious one.
-    static int64_t px_key(double px) { return static_cast<int64_t>(std::llround(px * 1024.0)); }
-
-    static uint64_t shape_key(uint64_t face, std::string_view text, double px) {
-        uint64_t h = 1469598103934665603ULL;
-        const auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
-        mix(face);
-        for (const char c : text) mix(static_cast<unsigned char>(c));
-        mix(static_cast<uint64_t>(px_key(px)));
-        return h;
-    }
-
-    struct Shaped {
-        uint64_t key = 0;
-        Shaped* newer = nullptr;
-        Shaped* older = nullptr;
-        uint64_t face = 0;
-        int64_t px_key = 0;
-        std::string text;
-        std::vector<ShapedGlyph> glyphs;
-    };
-    static constexpr size_t kShapeCacheMax = 4096;
-    // Per document payload bound; map nodes/buckets and allocator overhead are
-    // separately bounded by the entry limit. This is not a process-memory cap.
-    static constexpr size_t kShapeCacheBytes = 4 * 1024 * 1024;
-    static size_t shape_bytes(const Shaped& entry) {
-        return sizeof(Shaped) + entry.text.capacity() + 1 +
-               entry.glyphs.capacity() * sizeof(ShapedGlyph);
-    }
-    size_t shaped_bytes_ = 0;
-    std::unordered_map<uint64_t, Shaped> shaped_;
-    Shaped* newest_shape_ = nullptr;
-    Shaped* oldest_shape_ = nullptr;
-    size_t shape_insertions_ = 0; // Diagnostic cadence only, not a cache key.
-
-    void unlink_shape(Shaped& entry) {
-        if (entry.newer) entry.newer->older = entry.older;
-        else if (newest_shape_ == &entry) newest_shape_ = entry.older;
-        if (entry.older) entry.older->newer = entry.newer;
-        else if (oldest_shape_ == &entry) oldest_shape_ = entry.newer;
-        entry.newer = entry.older = nullptr;
-    }
-    void touch_shape(Shaped& entry) {
-        if (newest_shape_ == &entry) return;
-        unlink_shape(entry);
-        entry.older = newest_shape_;
-        if (newest_shape_) newest_shape_->newer = &entry;
-        else oldest_shape_ = &entry;
-        newest_shape_ = &entry;
-    }
-
-    // Explicit diagnostic only: never scan retained runs on ordinary frames.
-    // Capacities describe cache payload, not allocator commitment or RSS. String
-    // capacity includes inline storage; map nodes and allocator overhead are not
-    // included. Backend identity distinguishes concurrently live documents.
-    void log_shape_cache(const char* event) const {
-        if (!memory_log_enabled_) return;
-        size_t text_capacity = 0, glyph_capacity = 0;
-        for (const auto& item : shaped_) {
-            text_capacity += item.second.text.capacity() + 1;
-            glyph_capacity += item.second.glyphs.capacity() * sizeof(ShapedGlyph);
-        }
-        std::fprintf(stderr, "WEVA_SHAPE_CACHE {\"event\":\"%s\",\"backend\":\"%p\","
-            "\"entries\":%zu,\"text_capacity_bytes\":%zu,\"glyph_capacity_bytes\":%zu,"
-            "\"entry_storage_bytes\":%zu,\"bucket_count\":%zu}\n",
-            event, static_cast<const void*>(this), shaped_.size(), text_capacity,
-            glyph_capacity, shaped_.size() * sizeof(Shaped), shaped_.bucket_count());
-    }
-
-    struct FaceEntry {
-        uint64_t face = 0;
-        int64_t px_key = 0;
-        FaceMetrics metrics;
-        bool ok = false;
-    };
-    // Small on purpose: a page's distinct (face, size) pairs number in the
-    // tens. If this ever fills, something is generating sizes rather than
-    // using them.
-    static constexpr size_t kFaceMetricsCacheMax = 512;
-    std::unordered_map<uint64_t, FaceEntry> face_metrics_;
-
-private:
-    weva_font_backend t_;
-    const bool profile_enabled_ = std::getenv("WEVA_STAGE_LOG") != nullptr;
-    const bool memory_log_enabled_ = std::getenv("WEVA_FONT_CACHE_LOG") != nullptr;
-    ProfileBucket profile_[6];
-    weva_shape_glyphs_fn positioned_shape_ = nullptr;
-    weva_prepare_glyphs_fn prepare_glyphs_ = nullptr;
-    FontInterface* fallback_;
-};
-
 } // namespace
 
 // Numeric handles are never recycled within a document. Empty pages can be
@@ -3600,6 +2694,19 @@ size_t text_boundary(std::string_view text, int offset) {
     size_t at = static_cast<size_t>(std::clamp(offset, 0, static_cast<int>(text.size())));
     while (at > 0 && at < text.size() && (static_cast<unsigned char>(text[at]) & 0xc0) == 0x80) --at;
     return at;
+}
+
+// The shape of every text answer: as much as fits, whole characters only and
+// always terminated, and the length of the whole, so a host sizes with one call
+// and fills with a second.
+size_t copy_out(std::string_view text, char* buffer, size_t capacity) {
+    if (buffer && capacity) {
+        const size_t n = text_boundary(text, static_cast<int>(std::min(text.size(), capacity - 1)));
+        // An empty view's data() may be null, which memcpy does not take.
+        if (n) std::memcpy(buffer, text.data(), n);
+        buffer[n] = '\0';
+    }
+    return text.size();
 }
 
 void note_value_change(weva_document* doc, Element& e, std::string_view value, bool input = true) {
@@ -6055,15 +5162,6 @@ static std::string cursor_keyword_at(weva_document* doc, double x, double y) {
 }
 }  // extern "C++"
 
-static size_t copy_out(const std::string& text, char* buffer, size_t capacity) {
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
-}
-
 } // namespace
 
 size_t weva_document_cursor_at(weva_document_t doc, double x, double y, char* buffer, size_t capacity) {
@@ -8093,12 +7191,7 @@ size_t weva_document_selected_text(weva_document_t doc, char* buffer, size_t cap
     if (sel.empty()) return 0;
     const std::string text = value.substr(static_cast<size_t>(sel.from),
                                           static_cast<size_t>(sel.to - sel.from));
-    if (buffer && capacity > 0) {
-        const size_t n = text.size() < capacity - 1 ? text.size() : capacity - 1;
-        if (n > 0) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 weva_status weva_element_selection(weva_document_t doc, weva_element_t element, int* out_start,
@@ -8186,14 +7279,7 @@ size_t weva_element_value(weva_document_t doc, weva_element_t element, char* buf
     } else {
         value = std::string(e->form_value());
     }
-    if (buffer && capacity > 0) {
-        const size_t n = value.size() < capacity - 1 ? value.size() : capacity - 1;
-        // Guarded: an absent attribute is an empty string_view whose data() is
-        // null, and memcpy from null is undefined even for zero bytes.
-        if (n > 0) std::memcpy(buffer, value.data(), n);
-        buffer[n] = '\0';
-    }
-    return value.size();
+    return copy_out(value, buffer, capacity);
 }
 
 uint64_t weva_element_form_version(weva_document_t doc, weva_element_t element) {
@@ -8317,12 +7403,7 @@ weva_status weva_element_set_custom_validity(weva_document_t doc, weva_element_t
 size_t weva_element_custom_validity(weva_document_t doc, weva_element_t element, char* buffer, size_t capacity) {
     const auto* control = doc ? doc->element_at(element) : nullptr;
     const auto message = supports_custom_validity(control) ? control->custom_validity() : std::string_view();
-    if (buffer && capacity) {
-        const auto n = text_boundary(message, static_cast<int>(std::min(message.size(), capacity - 1)));
-        if (n) std::memcpy(buffer, message.data(), n);
-        buffer[n] = 0;
-    }
-    return message.size();
+    return copy_out(message, buffer, capacity);
 }
 
 weva_status weva_element_validity(weva_document_t doc, weva_element_t element,
@@ -8583,12 +7664,7 @@ size_t weva_document_event_text(weva_document_t doc, char* buffer, size_t capaci
     if (buffer && capacity > 0) buffer[0] = '\0';
     if (!doc) return 0;
     const auto& text = doc->polled_event_text;
-    if (buffer && capacity > 0) {
-        const size_t count = text_boundary(text, static_cast<int>(std::min(text.size(), capacity - 1)));
-        std::memcpy(buffer, text.data(), count);
-        buffer[count] = 0;
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 int weva_element_contains(weva_document_t doc, weva_element_t ancestor,
@@ -9536,12 +8612,7 @@ size_t weva_element_dialog_return_value(weva_document_t doc, weva_element_t elem
         const auto it = doc->dialog_return_values.find(e);
         if (e && e->tag_name() == "dialog" && it != doc->dialog_return_values.end()) value = it->second;
     }
-    if (buffer && capacity) {
-        const size_t n = text_boundary(value, static_cast<int>(std::min(value.size(), capacity - 1)));
-        if (n) std::memcpy(buffer, value.data(), n);
-        buffer[n] = 0;
-    }
-    return value.size();
+    return copy_out(value, buffer, capacity);
 }
 
 weva_status weva_element_set_dialog_return_value(weva_document_t doc, weva_element_t element,
@@ -9626,12 +8697,7 @@ size_t weva_document_html_diagnostics(weva_document_t doc, char* buffer, size_t 
         if (!text.empty()) text += '\n';
         text += std::to_string(e.line) + ":" + std::to_string(e.column) + ": " + e.message;
     }
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 size_t weva_document_css_diagnostics(weva_document_t doc, char* buffer, size_t capacity) {
@@ -9651,12 +8717,7 @@ size_t weva_document_css_diagnostics(weva_document_t doc, char* buffer, size_t c
     report(doc->missing_imports);
     for (const auto* sheets : {&doc->inline_sheets, &doc->component_sheets})
         for (const auto& entry : *sheets) report(entry.missing_imports);
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 size_t weva_document_font_faces(weva_document_t doc, char* buffer, size_t capacity) {
@@ -9677,12 +8738,7 @@ size_t weva_document_font_faces(weva_document_t doc, char* buffer, size_t capaci
             else text += s;
         }
     }
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 size_t weva_document_missing_assets(weva_document_t doc, char* buffer, size_t capacity) {
@@ -9694,12 +8750,7 @@ size_t weva_document_missing_assets(weva_document_t doc, char* buffer, size_t ca
         if (!joined.empty()) joined += '\n';
         joined += m;
     }
-    if (buffer && capacity > 0) {
-        const size_t n = joined.size() < capacity - 1 ? joined.size() : capacity - 1;
-        if (n > 0) std::memcpy(buffer, joined.data(), n);
-        buffer[n] = '\0';
-    }
-    return joined.size();
+    return copy_out(joined, buffer, capacity);
 }
 
 weva_status weva_document_set_asset_reader(weva_document_t doc, weva_asset_reader reader,
@@ -9903,12 +8954,7 @@ size_t weva_element_style(weva_document_t doc, weva_element_t element, const cha
         const size_t colon = trimmed.find(':');
         if (colon == std::string_view::npos || declaration_property(trimmed) != wanted) continue;
         const std::string_view v = trim_decl(trimmed.substr(colon + 1));
-        if (buffer && capacity > 0) {
-            const size_t n = v.size() < capacity - 1 ? v.size() : capacity - 1;
-            if (n > 0) std::memcpy(buffer, v.data(), n);
-            buffer[n] = '\0';
-        }
-        return v.size();
+        return copy_out(v, buffer, capacity);
     }
     return 0;
 }
@@ -9928,12 +8974,7 @@ size_t weva_element_computed_style(weva_document_t doc, weva_element_t element,
     // value it is actually using -- which is what "computed" means and what a
     // script asking the question wants.
     const std::string_view value = style->get(id);
-    if (buffer && capacity > 0) {
-        const size_t n = value.size() < capacity - 1 ? value.size() : capacity - 1;
-        if (n > 0) std::memcpy(buffer, value.data(), n);
-        buffer[n] = '\0';
-    }
-    return value.size();
+    return copy_out(value, buffer, capacity);
 }
 
 size_t weva_element_model_path(weva_document_t doc, weva_element_t element, const char* path,
@@ -9979,12 +9020,7 @@ size_t weva_element_model_path(weva_document_t doc, weva_element_t element, cons
         resolved = list + "." + (index.empty() ? std::string("0") : index) + rest;
     }
 
-    if (buffer && capacity > 0) {
-        const size_t n = resolved.size() < capacity - 1 ? resolved.size() : capacity - 1;
-        if (n > 0) std::memcpy(buffer, resolved.data(), n);
-        buffer[n] = '\0';
-    }
-    return resolved.size();
+    return copy_out(resolved, buffer, capacity);
 }
 
 int weva_element_row(weva_document_t doc, weva_element_t element, int* out_index,
@@ -10001,11 +9037,7 @@ int weva_element_row(weva_document_t doc, weva_element_t element, int* out_index
             *out_index = raw.empty() ? 0 : std::atoi(raw.c_str());
         }
         const std::string_view key = candidate.get_attribute("data-weva-key");
-        if (key_buffer && key_capacity > 0) {
-            const size_t n_copy = key.size() < key_capacity - 1 ? key.size() : key_capacity - 1;
-            if (n_copy > 0) std::memcpy(key_buffer, key.data(), n_copy);
-            key_buffer[n_copy] = '\0';
-        }
+        copy_out(key, key_buffer, key_capacity);
         return 1;
     }
     return 0;
@@ -10023,12 +9055,7 @@ size_t weva_element_tag_name(weva_document_t doc, weva_element_t element, char* 
     const Element* e = doc->element_at(element);
     if (!e) return 0;
     const std::string& value = e->tag_name();
-    if (buffer && capacity > 0) {
-        const size_t n = value.size() < capacity - 1 ? value.size() : capacity - 1;
-        if (n > 0) std::memcpy(buffer, value.data(), n);
-        buffer[n] = '\0';
-    }
-    return value.size();
+    return copy_out(value, buffer, capacity);
 }
 
 size_t weva_element_attribute(weva_document_t doc, weva_element_t element, const char* name,
@@ -10039,14 +9066,7 @@ size_t weva_element_attribute(weva_document_t doc, weva_element_t element, const
     const Element* e = doc->element_at(element);
     if (!e) return 0;
     const std::string_view value = e->get_attribute(name);
-    if (buffer && capacity > 0) {
-        const size_t n = value.size() < capacity - 1 ? value.size() : capacity - 1;
-        // Guarded: an absent attribute is an empty string_view whose data() is
-        // null, and memcpy from null is undefined even for zero bytes.
-        if (n > 0) std::memcpy(buffer, value.data(), n);
-        buffer[n] = '\0';
-    }
-    return value.size();
+    return copy_out(value, buffer, capacity);
 }
 
 size_t weva_element_text(weva_document_t doc, weva_element_t element, char* buffer,
@@ -10073,14 +9093,7 @@ size_t weva_element_text(weva_document_t doc, weva_element_t element, char* buff
         }
     };
     Walk::go(*e, &text);
-    if (buffer && capacity > 0) {
-        const size_t n = text.size() < capacity - 1 ? text.size() : capacity - 1;
-        std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    // The length that WOULD have been written, so a host sizes with one call
-    // and fills with a second.
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 void weva_document_set_font_leading_rounding(weva_document_t doc, int rounds) {
@@ -10100,23 +9113,10 @@ size_t weva_document_layout_dump(weva_document_t doc, const char* source, char* 
     if (doc->tree.valid(doc->root)) collect_layout_dump(doc->tree, doc->root, 0, 0, 0, &boxes, &seen);
     const std::string text = layout_dump_json(source ? source : "", doc->config.viewport_width,
                                               doc->config.viewport_height, boxes);
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
+    return copy_out(text, buffer, capacity);
 }
 
 namespace {
-static size_t write_text_out(const std::string& text, char* buffer, size_t capacity) {
-    if (buffer && capacity) {
-        const size_t n = std::min(text.size(), capacity - 1);
-        if (n) std::memcpy(buffer, text.data(), n);
-        buffer[n] = '\0';
-    }
-    return text.size();
-}
 }  // namespace
 
 weva_element_t weva_element_parent(weva_document_t doc, weva_element_t element) {
@@ -10239,7 +9239,7 @@ size_t weva_element_matched_rules(weva_document_t doc, weva_element_t element, c
         text += '\t';
         text += applied[i] ? '1' : '0';
     }
-    return write_text_out(text, buffer, capacity);
+    return copy_out(text, buffer, capacity);
 }
 
 size_t weva_element_computed_style_all(weva_document_t doc, weva_element_t element, char* buffer,
@@ -10271,7 +9271,7 @@ size_t weva_element_computed_style_all(weva_document_t doc, weva_element_t eleme
         if (!text.empty()) text += '\n';
         text += custom.first + '\t' + custom.second;
     }
-    return write_text_out(text, buffer, capacity);
+    return copy_out(text, buffer, capacity);
 }
 
 size_t weva_document_font_family_names(weva_document_t doc, char* buffer, size_t capacity) {
@@ -10296,7 +9296,7 @@ size_t weva_document_font_family_names(weva_document_t doc, char* buffer, size_t
         if (!text.empty()) text += '\n';
         text += name;
     }
-    return write_text_out(text, buffer, capacity);
+    return copy_out(text, buffer, capacity);
 }
 
 } // extern "C"

@@ -380,6 +380,7 @@
     X(test_empty_clip_path_paints_nothing) \
     X(test_column_rules_between_filled_columns) \
     X(test_abi_version_and_lifecycle) \
+    X(test_abi_text_answers_end_on_a_character) \
     X(test_abi_stylesheet_replacement) \
     X(test_abi_field_selection_memory) \
     X(test_abi_selection_default_lifecycle) \

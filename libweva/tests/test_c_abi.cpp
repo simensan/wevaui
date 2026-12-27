@@ -1625,3 +1625,24 @@ void test_abi_tooling_surface() {
     CHECK(weva_element_computed_style_all(d, WEVA_ELEMENT_NONE, all.data(), all.size()) == 0);
     weva_document_destroy(d);
 }
+
+// A buffer too small gets whole characters and the full length.
+void test_abi_text_answers_end_on_a_character() {
+    weva_document_t d = weva_document_create(nullptr);
+    CHECK(load(d, "<p id=p title='a\xC3\xA9\xE2\x82\xAC'>a\xC3\xA9\xE2\x82\xAC</p>"
+                  "<input id=i value='a\xC3\xA9\xE2\x82\xAC'>") == WEVA_OK);
+    weva_document_update(d, 0);
+    const weva_element_t p = weva_document_query(d, "#p"), field = weva_document_query(d, "#i");
+    const char* expected[] = {"", "", "a", "a", "a\xC3\xA9", "a\xC3\xA9", "a\xC3\xA9",
+                              "a\xC3\xA9\xE2\x82\xAC"};
+    for (size_t capacity = 1; capacity < 8; ++capacity) {
+        char title[8] = "???????", text[8] = "???????", value[8] = "???????";
+        CHECK(weva_element_attribute(d, p, "title", title, capacity) == 6);
+        CHECK(weva_element_text(d, p, text, capacity) == 6);
+        CHECK(weva_element_value(d, field, value, capacity) == 6);
+        CHECK(std::string(title) == expected[capacity]);
+        CHECK(std::string(text) == expected[capacity]);
+        CHECK(std::string(value) == expected[capacity]);
+    }
+    weva_document_destroy(d);
+}

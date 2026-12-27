@@ -97,6 +97,7 @@ does not carry every dependency's notice. See [LICENSE.md](../LICENSE.md).
 |---|---|
 | Public native contract | `libweva/include/weva_c.h` |
 | Document orchestration, handles, host callbacks and interaction | `libweva/src/weva_c.cpp` |
+| Published draw list and its reuse; host callback adapters | `libweva/src/collecting_backend.h`, `libweva/src/host_backends.h` |
 | DOM, mutation notifications, form state | `dom.cpp`, `form_state.cpp`, `temporal_value.cpp` |
 | HTML tokens, normalization and tree construction | `html_tokenizer.cpp`, `html_parser.cpp`, `html_tables.cpp` |
 | CSS syntax and property registration | `css_tokenizer.cpp`, `css_parser.cpp`, `css_properties.cpp`, `generated/css_properties.inc` |
