@@ -115,7 +115,7 @@ See [receipt and host limits](docs/verification/opacity-groups-grid-20261203.jso
 This focused run does not replace the full integration checkpoint above.
 
 Whole-tree audit (2026-12-27): defects fixed in every part of the core and both hosts,
-with GCC, sanitizer, Chrome and Godot runs; nothing ran inside Unity. See the
+with GCC, sanitizer, MSVC, Chrome, Godot and Unity editor and player runs. See the
 [audit record](docs/verification/full-audit-20261227.md) for results, behavior changes
 and what is left open. It does not replace that checkpoint either.
 

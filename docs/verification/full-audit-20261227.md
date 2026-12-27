@@ -36,23 +36,26 @@ measurements: no host frame time was measured.
 ## Verification
 
 - GCC: 38 CTest entries pass, 5,071,714 checks. Clang with
-  AddressSanitizer and UndefinedBehaviorSanitizer: 40 entries pass. Both build
-  without a warning.
+  AddressSanitizer and UndefinedBehaviorSanitizer: 40 entries pass. MSVC 19.44:
+  38 entries pass. All three build without a warning.
 - Chrome layouts: samples, hand and harvest corpora within 1.5 px, none excused.
   Chrome behavior: 73 scripts pass, now compared with their recorded answers.
 - Small updates against full layouts: 4,763,735 checks over the samples, 0 failures.
-- `Tools/weva_fuzz`, new: 84,000 damaged pages without a failure on the final
-  code, and 37,000 under the sanitizers before the last layout changes.
+- `Tools/weva_fuzz`, new: 145,000 damaged pages without a failure, and 37,000 under
+  the sanitizers before the last layout changes.
 - Godot 4.7.2, stock Linux editor: 55 suites and 35,771 checks, and the opacity-group
   pictures. The patched editor, the export and the install gates were not run.
-- Unity: the managed code compiles for the runtime, editor and test assemblies, and
-  122 of its tests pass on .NET with stand-ins for the engine.
-  **Nothing ran inside Unity**, no Windows or player build was made, and the URP
-  changes were compiled only.
+- Unity 6000.4.1f1 on Windows, with a plugin built by MSVC: 297 EditMode tests pass
+  and two need input files; 12 PlayMode tests pass and two are manual. The render
+  tests pass, 12 of 12, in a built Mono player and in a stripped IL2CPP release
+  player. Layout inside the editor equals the core's for all 116 sample and hand
+  pages, and 47 sample pages were compared with Chrome by eye.
+- The samples drawn by the core before and after: 38 of 47 are the same picture. The
+  others follow Chrome now: glows and particles that animate, smooth
+  `border-image`, conic gradients with hard stops.
 
 This does not replace the full integration checkpoint of
-[2026-12-08](deep-cleanup-20261208.md): run `check.sh --release` and the Unity suites
-before a release.
+[2026-12-08](deep-cleanup-20261208.md): run `check.sh --release` before a release.
 
 ## What existing pages may notice
 
