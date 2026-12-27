@@ -23,7 +23,7 @@ constexpr const char* kComponentHostAttribute = "data-uui-host";
 // Rewrites a selector list (commas at the top level) into one selector per
 // output entry. `.a > .b` becomes `.a > .b[data-uui-scope="id"]`; `:host`
 // becomes `[data-uui-host="id"]`, `:host(.x)` `[data-uui-host="id"].x`, and
-// `:host(.a, .b)` two selectors. The scope attribute goes before the first
+// `:host(.a, .b)` `[data-uui-host="id"]:is(.a, .b)`. The scope attribute goes before the first
 // top-level pseudo of the rightmost compound (`a:hover` ->
 // `a[data-uui-scope="id"]:hover`) so it tests the element, not the pseudo.
 std::vector<std::string> scope_selector_list(std::string_view selector_list,

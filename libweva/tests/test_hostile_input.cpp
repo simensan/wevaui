@@ -255,6 +255,18 @@ void test_hostile_var_without_output() {
     }
 }
 
+// Thirty two-way `:host()` lists in one selector were 2^30 selectors.
+void test_hostile_host_lists() {
+    std::string html = "<template id=x><style>";
+    for (int i = 0; i < 30; ++i) html += ":host(.a,.b) ";
+    html += "{color:red} :host(.a,.b){color:lime}</style><p>t</p></template><x class=b></x><x></x>";
+    weva_document_t d = load("x{color:blue}", html);
+    CHECK(weva_document_update(d, 0) == WEVA_OK);
+    CHECK(computed(d, "x.b", "color") == "lime");
+    CHECK(computed(d, "x.b + x", "color") == "blue");
+    weva_document_destroy(d);
+}
+
 // A DEFLATE stream of long back-references stops at the caller's limit.
 void test_hostile_inflate_limit() {
     Bits b;

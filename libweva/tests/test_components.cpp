@@ -199,11 +199,9 @@ void test_component_scoped_styles() {
     CHECK(one(":host(.disabled)") == "[data-uui-host=\"card\"].disabled");
     CHECK(one(":host(:hover)") == "[data-uui-host=\"card\"]:hover");
     {
-        const std::vector<std::string> alts = scope_selector_list(":host(.a, .b)", id);
-        CHECK(alts.size() == 2 && alts[0] == "[data-uui-host=\"card\"].a" && alts[1] == "[data-uui-host=\"card\"].b");
-        const std::vector<std::string> deep = scope_selector_list(":host(.a, .b) > .item", id);
-        CHECK(deep.size() == 2 && deep[0] == "[data-uui-host=\"card\"].a > .item[data-uui-scope=\"card\"]");
-        CHECK(deep.size() == 2 && deep[1] == "[data-uui-host=\"card\"].b > .item[data-uui-scope=\"card\"]");
+        CHECK(one(":host(.a, .b)") == "[data-uui-host=\"card\"]:is(.a, .b)");
+        CHECK(one(":host(.a, .b) > .item") ==
+              "[data-uui-host=\"card\"]:is(.a, .b) > .item[data-uui-scope=\"card\"]");
     }
     CHECK(one("a::before") == "a[data-uui-scope=\"card\"]::before");
     CHECK(one("a:hover") == "a[data-uui-scope=\"card\"]:hover");
