@@ -248,7 +248,9 @@ every playing frame:
 * **Keyboard** — every key with modifiers, Tab / Shift+Tab focus order
   (wrapping inside the document by default; `doc.WrapTab = false` lets it
   leave and raises `doc.TabbedOut(backwards)`), held-key auto-repeat, the OS's
-  copy/paste/undo chords (Cmd on macOS, Ctrl elsewhere).
+  copy/paste/undo chords (Cmd on macOS, Ctrl elsewhere). Of several
+  documents, the one last focused or pressed has the keyboard, and the others
+  lose their focus.
 * **Touch** — a tap is a click; a drag past 8 px pans the nearest scroll
   container.
 * **Gamepad** — the d-pad and left stick move focus by geometry (Left/Right

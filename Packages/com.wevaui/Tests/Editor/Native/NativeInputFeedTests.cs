@@ -615,6 +615,92 @@ namespace Weva.Tests.EditorTests.Native
             Release(_keyboard.backspaceKey); Tick();
         }
 
+        // Two documents on one screen have one keyboard between them, as the
+        // frames of a page do: focus in one takes it from the other.
+        [Test]
+        public void OnlyTheDocumentThatWasFocusedLastTakesTheKeyboard()
+        {
+            Load("<input id=chat><button id=go>Go</button>", "#chat{position:absolute;left:0;top:0;width:100px;height:20px}");
+            using (var otherDoc = new NativeDocument(W, H))
+            using (var other = new NativeInputFeed(otherDoc) { HasFocus = () => true, Order = () => 1 })
+            {
+                otherDoc.LoadHtml("<input id=name><button id=ok>Ok</button><div id=panel></div>");
+                otherDoc.SetCss("html,body{margin:0;pointer-events:none}#name,#panel{pointer-events:auto;position:absolute;left:200px;top:0;width:100px;height:20px}#panel{top:100px}");
+                otherDoc.Update(0);
+                string Name() => otherDoc.ElementValue(otherDoc.Query("#name"));
+                void Both() { Tick(); other.Tick(W, H); }
+                void Click(Vector2 at) { Set(_mouse.position, at); Press(_mouse.leftButton); Both(); Release(_mouse.leftButton); Both(); }
+                void Type(char c) { InputSystem.QueueTextEvent(_keyboard, c); InputSystem.Update(); Both(); }
+
+                Click(Middle("#chat"));
+                Type('a');
+                Assert.That(Value("#chat"), Is.EqualTo("a"));
+                Assert.That(Name(), Is.Empty);
+
+                Click(Screen(250, 10));
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "the first field lost focus");
+                Type('b');
+                Assert.That(Value("#chat"), Is.EqualTo("a"), "only the second field takes the text");
+                Assert.That(Name(), Is.EqualTo("b"));
+                Press(_keyboard.backspaceKey); Both(); Release(_keyboard.backspaceKey); Both();
+                Assert.That(Value("#chat"), Is.EqualTo("a"), "and the keys");
+                Assert.That(Name(), Is.Empty);
+
+                // Focus set by the game moves the keyboard too.
+                _doc.SetFocus(_doc.Query("#chat"));
+                Type('c');
+                Assert.That(Value("#chat"), Is.EqualTo("ac"));
+                Assert.That(Name(), Is.Empty);
+                Assert.That(otherDoc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE));
+
+                // A press on a part of the other document that takes no focus.
+                Click(Screen(250, 110));
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "a press outside a focused field blurs it, across documents");
+
+                // With no field focused, Tab enters one document, not both.
+                Press(_keyboard.tabKey); Both(); Release(_keyboard.tabKey); Both();
+                bool first = _doc.Focus != WevaNative.WEVA_ELEMENT_NONE, second = otherDoc.Focus != WevaNative.WEVA_ELEMENT_NONE;
+                Assert.That(first ^ second, Is.True, "one focus on the screen");
+
+                // A document that gave the keyboard up does not hold it.
+                otherDoc.SetFocus(otherDoc.Query("#name")); Both();
+                other.AcceptsKeyboard = false;
+                Gamepad pad = InputSystem.AddDevice<Gamepad>();
+                Press(pad.dpad.down); Both(); Release(pad.dpad.down); Both();
+                Assert.That(_doc.Focus, Is.Not.EqualTo(WevaNative.WEVA_ELEMENT_NONE), "the pad reaches the document that takes keys");
+            }
+        }
+
+        [Test]
+        public void ImeStaysOnWhenTheKeyboardMovesBetweenDocuments()
+        {
+            // Whichever feed is read first, the one that lost the field must
+            // not turn the IME off after the other has turned it on.
+            Load("<input id=f>");
+            using (var otherDoc = new NativeDocument(W, H))
+            using (var other = new NativeInputFeed(otherDoc) { HasFocus = () => true })
+            {
+                otherDoc.LoadHtml("<input id=g>");
+                otherDoc.Update(0);
+                void Compose(string text, char? commit)
+                {
+                    if (commit != null) InputSystem.QueueTextEvent(_keyboard, commit.Value);
+                    var e = IMECompositionEvent.Create(_keyboard.deviceId, text, InputState.currentTime);
+                    InputSystem.QueueEvent(ref e);
+                    InputSystem.Update(); other.Tick(W, H); Tick();
+                }
+                _doc.SetFocus(_doc.Query("#f")); other.Tick(W, H); Tick();
+                Compose("\u304b", null);
+                otherDoc.SetFocus(otherDoc.Query("#g")); other.Tick(W, H); Tick();
+                Assert.That(_doc.Focus, Is.EqualTo(WevaNative.WEVA_ELEMENT_NONE));
+                other.Tick(W, H); Tick();
+                Compose("\u304d", null);
+                Compose("", '\u304d');
+                Assert.That(otherDoc.ElementValue(otherDoc.Query("#g")), Is.EqualTo("\u304d"), "the composition lands in the field with focus");
+                Assert.That(Value("#f"), Is.Empty);
+            }
+        }
+
         private const string Column =
             "<button id=a>A</button><button id=b>B</button><button id=c>C</button>";
         private const string ColumnCss = "button{display:block;width:100px;height:40px;margin:0}";

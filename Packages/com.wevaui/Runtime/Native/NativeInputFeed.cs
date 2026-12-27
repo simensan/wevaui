@@ -141,9 +141,42 @@ namespace Weva.Native
         // where one that paints later (a higher Order, or the same Order and
         // a later registration -- the paint order) accepts the pointer, the
         // one beneath treats the pointer as outside, the way a browser gives
-        // a click to the topmost hit. Only pointers are arbitrated: keys go
-        // to whichever document has focus.
+        // a click to the topmost hit.
         private static readonly List<NativeInputFeed> s_feeds = new List<NativeInputFeed>();
+
+        // The keyboard belongs to one document, the last that was focused or
+        // pressed, as it does to one frame of a page. While nothing in it has
+        // focus, keys go to every document.
+        private static NativeInputFeed s_keyboard;
+        private uint _focus = WevaNative.WEVA_ELEMENT_NONE;
+
+        private bool KeyboardIsElsewhere =>
+            s_keyboard != null && s_keyboard != this && s_keyboard.AcceptsKeyboard && s_keyboard._doc.IsAlive &&
+            s_keyboard._doc.Focus != WevaNative.WEVA_ELEMENT_NONE;
+
+        // The game may have moved focus as well as the player.
+        private void NoteFocus()
+        {
+            if (!_doc.IsAlive) return;
+            uint focus = _doc.Focus;
+            if (focus == _focus) return;
+            _focus = focus;
+            if (focus != WevaNative.WEVA_ELEMENT_NONE) TakeKeyboard();
+        }
+
+        private void TakeKeyboard()
+        {
+            NativeInputFeed previous = s_keyboard;
+            s_keyboard = this;
+            if (previous == null || previous == this || !previous._doc.IsAlive) return;
+            // Its IME goes off now: later, it would switch off this document's.
+            if (previous._composition.Length > 0) previous.CommitImeText();
+            if (previous._imeEnabled) previous._subscribed?.SetIMEEnabled(false);
+            previous._imeEnabled = false;
+            previous._imeTarget = WevaNative.WEVA_ELEMENT_NONE;
+            previous._doc.SetFocus(WevaNative.WEVA_ELEMENT_NONE);
+            previous._focus = WevaNative.WEVA_ELEMENT_NONE;
+        }
 
         /// <summary>The document's paint order (WevaDocument.SortingOrder): a higher one covers a lower one where it accepts the pointer.</summary>
         public Func<int> Order = () => 0;
@@ -187,6 +220,7 @@ namespace Weva.Native
         public void Dispose()
         {
             s_feeds.Remove(this);
+            if (s_keyboard == this) s_keyboard = null;
             SetRepeating(false);
             if (_subscribed != null)
             {
@@ -253,6 +287,7 @@ namespace Weva.Native
             // Whatever moved since the last update is where the pointer will
             // land: hit tests need this frame's geometry, not last frame's.
             _doc.UpdateGeometry();
+            for (int i = 0; i < s_feeds.Count; i++) s_feeds[i].NoteFocus();
 
             Keyboard keyboard = Keyboard.current;
             Mouse mouse = Mouse.current;
@@ -319,9 +354,14 @@ namespace Weva.Native
                     }
                     if (p != _pointer || buttons != _buttons || flicked != 0 || _pointerCleared)
                     {
-                        if ((flicked != 0 || (buttons != _buttons && buttons != 0)) && _doc.AcceptsPointer(p.x, p.y)) Consumed = true;
+                        bool press = (flicked != 0 || (buttons != _buttons && buttons != 0)) && _doc.AcceptsPointer(p.x, p.y);
                         if (flicked != 0) _doc.SetPointer(p.x, p.y, buttons ^ flicked, modifiers);
                         _doc.SetPointer(p.x, p.y, buttons, modifiers);
+                        if (press)
+                        {
+                            Consumed = true;
+                            TakeKeyboard();
+                        }
                         _pointer = p;
                         _buttons = buttons;
                         _pointerCleared = false;
@@ -329,14 +369,15 @@ namespace Weva.Native
                 }
             }
 
-            SetRepeating(focused && AcceptsKeyboard);
-            if (focused && AcceptsKeyboard)
+            bool keys = focused && AcceptsKeyboard && !KeyboardIsElsewhere;
+            SetRepeating(keys);
+            if (keys)
             {
                 if (FeedGamepad(Gamepad.current, keyboard, modifiers)) return;
             }
             else _heldDirection = -1;
 
-            if (keyboard == null || !AcceptsKeyboard || !focused)
+            if (keyboard == null || !keys)
             {
                 _typed.Clear();
                 return;
@@ -446,7 +487,11 @@ namespace Weva.Native
                 }
                 return;
             }
-            if (_composition.Length == 0) return;
+            if (_composition.Length > 0) CommitImeText();
+        }
+
+        private void CommitImeText()
+        {
             _composition = "";
             _doc.CommitComposition(_imeCommit.ToString());
             _imeCommit.Clear();
@@ -460,14 +505,9 @@ namespace Weva.Native
             bool want = target != WevaNative.WEVA_ELEMENT_NONE;
             if (want != _imeEnabled || target != _imeTarget)
             {
-                if (!want && _composition.Length > 0)
-                {
-                    // The field went away under an open composition: commit what
-                    // was delivered, as Godot's close_ime does.
-                    _composition = "";
-                    _doc.CommitComposition(_imeCommit.ToString());
-                    _imeCommit.Clear();
-                }
+                // The field went away under an open composition: commit what
+                // was delivered, as Godot's close_ime does.
+                if (!want && _composition.Length > 0) CommitImeText();
                 keyboard.SetIMEEnabled(want);
                 _imeEnabled = want;
                 _imeTarget = target;
@@ -653,9 +693,14 @@ namespace Weva.Native
                 if (!_touchPanning)
                 {
                     // A tap: press and release where the finger landed, this frame.
-                    if (_doc.AcceptsPointer(_touchStart.x, _touchStart.y)) Consumed = true;
+                    bool press = _doc.AcceptsPointer(_touchStart.x, _touchStart.y);
                     _doc.SetPointer(_touchStart.x, _touchStart.y, (uint)weva_pointer_button.WEVA_BUTTON_PRIMARY, modifiers);
                     _doc.SetPointer(_touchStart.x, _touchStart.y, 0, modifiers);
+                    if (press)
+                    {
+                        Consumed = true;
+                        TakeKeyboard();
+                    }
                 }
                 // The finger is gone: nothing is hovered, unlike a mouse that stays.
                 _doc.ClearPointer();
