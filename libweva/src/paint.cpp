@@ -3707,11 +3707,11 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         if (state.scissor) {
             const Recti& r = *state.scissor;
             if ((cx1 < r.x || cx0 > r.x + r.width || cy1 < r.y || cy0 > r.y + r.height) &&
-                !subtree_has_overflow_escape(tree, id, ctx)) return;
+                !subtree_has_overflow_escape(tree, id)) return;
         }
         for (const ClipNode* n = state.clip.get(); n; n = n->parent.get()) {
             if (!n->intersects_box(cx0, cy0, cx1, cy1) &&
-                (n->overflow_owner == kNoBox || !subtree_has_overflow_escape(tree, id, ctx))) return;
+                (n->overflow_owner == kNoBox || !subtree_has_overflow_escape(tree, id))) return;
         }
     }
 

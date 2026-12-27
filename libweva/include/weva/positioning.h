@@ -47,7 +47,10 @@ ContainingBlockKinds containing_block_kinds(const Box& b);
 // A positioned descendant escapes overflow between itself and its containing
 // block. The containing block itself, and its ancestors, still clip it.
 bool overflow_clip_applies(const BoxTree& tree, BoxId clip, BoxId containing_block);
-bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root, const LayoutContext& ctx);
+// Whether a clip around or inside this subtree leaves out some of its boxes, so
+// that the visual-overflow rectangle does not bound them. True as well when
+// compute_visual_overflow has not run.
+bool subtree_has_overflow_escape(const BoxTree& tree, BoxId root);
 
 // Where a box is DRAWN: the same sum with every ancestor's scroll offset taken
 // off. A host asking where an element is on screen wants this one; layout, which

@@ -153,13 +153,13 @@ struct Search {
         }
         const bool ignore = options.ignore_pointer_events ? false : (b.style ? ignores_pointer(b.style) : blocked);
         const bool clipped_self = overflow && overflow->any_outside;
-        if (clipped_self && !subtree_has_overflow_escape(tree, id, ctx)) return kNoBox;
+        if (clipped_self && !subtree_has_overflow_escape(tree, id)) return kNoBox;
         bool visit_children = !own_only;
         // Keep the clip's owner so a descendant positioned against an external
         // containing block can escape it. Ordinary offscreen branches still prune.
         if (clips_overflow(b)) {
             const bool outside = !rounded_box_contains(tree, id, ctx, bx, by, x, y, true);
-            if (outside && !subtree_has_overflow_escape(tree, id, ctx)) visit_children = false;
+            if (outside && !subtree_has_overflow_escape(tree, id)) visit_children = false;
             if (visit_children && (outside || b.scroll_x != 0 || b.scroll_y != 0))
                 overflow = std::make_shared<Overflow>(Overflow{id, outside, outside || clipped_self,
                     b.scroll_x, b.scroll_y, overflow});

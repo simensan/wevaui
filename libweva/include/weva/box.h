@@ -179,6 +179,20 @@ struct Box {
     //
     // Filled by a single bottom-up pass after layout (compute_visual_overflow).
     double vis_x0 = 0, vis_y0 = 0, vis_x1 = 0, vis_y1 = 0;
+    // Filled by the same pass, so that scrolling and culling ask one box
+    // instead of walking everything under it. Unset until that pass has run.
+    bool subtree_known = false;
+    // An absolute or fixed box here or below whose containing block is
+    // outside this subtree: a clip in between does not apply to it.
+    bool absolute_leaves = false, fixed_leaves = false;
+    // One of those has left a clip inside this subtree, so the rectangle
+    // above does not cover it.
+    bool clip_escaped = false;
+    // A sticky box here or below, or one that still carries an offset.
+    bool has_sticky = false;
+    // The furthest right and bottom border edge under this box, as
+    // scrollable_overflow counts them. Minus infinity when there is none.
+    double reach_x = 0, reach_y = 0;
     // Written by the sticky resolver on top of the natural origin. x/y stay at
     // the in-flow position so other passes still reason about static placement.
     double sticky_offset_x = 0, sticky_offset_y = 0;

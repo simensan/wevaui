@@ -55,6 +55,7 @@ struct Scroller {
 int walk(BoxTree* tree, BoxId id, double ax, double ay, const Scroller& scroller,
          const LayoutContext& ctx) {
     Box& b = (*tree)[id];
+    if (b.subtree_known && !b.has_sticky) return 0;
     int count = 0;
     b.sticky_offset_x = 0;
     b.sticky_offset_y = 0;

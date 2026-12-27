@@ -156,6 +156,7 @@ int main() {
         tree[child].width = tree[child].height = 40;
         tree[child].position = PositionType::Absolute;
         tree.append_child(root,child);
+        compute_visual_overflow(&tree,root);
         check(box_at_point(tree,root,1,1) == kNoBox,"rounded corner rejects captured absolute child");
         check(measure([&] {
             for (int i=0;i<100;++i) check(box_at_point(tree,root,1,1) == kNoBox,"rounded corner remains outside");

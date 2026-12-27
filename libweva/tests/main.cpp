@@ -228,6 +228,7 @@
     X(test_table_nested_stacking_order) \
     X(test_table_opacity_stacking) \
     X(test_positioned_overflow_containing_blocks) \
+    X(test_subtree_summaries_match_a_walk) \
     X(test_table_unequal_border_intersections) \
     X(test_table_collapsed_content_box_width) \
     X(test_table_border_spacing_and_auto_layout) \
