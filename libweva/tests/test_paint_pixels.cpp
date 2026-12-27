@@ -78,10 +78,18 @@ struct Page {
                 const weva_vertex& s = d.vertices[k];
                 v[k] = {{s.x, s.y}, {s.r, s.g, s.b, s.a}, {s.u, s.v}};
             }
+            const Recti scissor{d.scissor_x, d.scissor_y, d.scissor_width, d.scissor_height};
+            r.set_scissor(d.has_scissor ? &scissor : nullptr);
             r.render_mesh(std::move(v), std::vector<uint32_t>(d.indices, d.indices + d.index_count), {0, 0},
                           d.texture_id ? ids[d.texture_id] : TextureHandle{});
         }
         pixels = r.to_srgb_rgba();
+    }
+    // The id of the element at a point.
+    std::string hit(double x, double y) const {
+        char id[32] = "";
+        weva_element_attribute(doc, weva_document_element_at(doc, x, y), "id", id, sizeof id);
+        return id;
     }
     // The page is opaque, so the colour is all there is to a pixel.
     std::string at(int x, int y) const {
@@ -495,4 +503,206 @@ void test_background_position_offsets() {
     CHECK(q.near(88, 193, 255, 0, 0) && q.near(89, 193, 0, 255, 0) && q.near(88, 194, 0, 0, 255));
     CHECK(q.near(98, 200, 255, 0, 0) && q.near(98, 201, 0, 0, 255));
     CHECK(q.near(49, 278, 255, 0, 0) && q.near(49, 279, 0, 0, 255));
+}
+
+// CSS 2.1 Appendix E across ordinary wrappers: a positioned box belongs to the
+// stacking context, not to its parent. What is painted on top is also hit.
+void test_layers_leave_their_parents() {
+    Page p("<style>section{position:absolute;width:60px;height:60px;z-index:0}"
+                 "i{display:block;width:40px;height:40px;background:#00f}"
+                 "b{display:block;position:absolute;left:0;top:0;width:40px;height:40px;background:#f00}</style>"
+                 "<section style='left:0;top:0'><div><b id=b0 style='z-index:10'></b></div><i id=i0 style='position:relative'></i></section>"
+                 "<section style='left:60px;top:0'><div><b id=b1></b></div><i id=i1></i></section>"
+                 "<section style='left:120px;top:0'><div><b id=b2 style='z-index:1'></b></div><i id=i2 style='position:relative;z-index:2'></i></section>"
+                 "<section style='left:180px;top:0'><div><p style='margin:0'><b id=b3 style='z-index:3'></b></p></div><i id=i3 style='position:relative;z-index:2'></i></section>"
+                 "<section style='left:240px;top:0'><div style='position:relative;z-index:1'><b id=b4 style='z-index:100'></b></div><i id=i4 style='position:relative;z-index:2'></i></section>"
+                 "<section style='left:0;top:60px'><i id=i5><b id=b5 style='z-index:-1'></b></i></section>"
+                 "<section style='left:60px;top:60px'><i id=i6 style='isolation:isolate'><b id=b6 style='z-index:-1'></b></i></section>"
+                 "<section style='left:120px;top:60px'><i id=i7 style='isolation:isolate;background:#f00'></i><i id=i7b style='margin-top:-40px'></i></section>"
+                 "<section style='left:180px;top:60px'><i id=i8 style='background:#f00;transform:translate(0,40px)'></i><i id=i8b></i></section>"
+                 "<section style='left:240px;top:60px'><div style='display:flex'><i id=i9 style='z-index:1;background:#f00'></i></div><i id=i9b style='position:relative;margin-top:-40px'></i></section>"
+                 "<section style='left:0;top:120px'><div style='overflow:hidden;position:relative;height:20px'><b id=b10 style='z-index:9'></b></div><i id=i10 style='position:relative;margin-top:-20px'></i></section>"
+                 "<section style='left:60px;top:120px'><div><b id=b11 style='position:fixed;left:60px;top:120px'></b></div><i id=i11></i></section>"
+                 "<section style='left:120px;top:120px'><div><b id=b12 style='z-index:99999999999'></b></div><i id=i12 style='position:relative;z-index:5'></i></section>"
+                 "<section style='left:180px;top:120px'><div style='position:relative'><b id=b13></b><b id=b13b style='z-index:2;background:#0f0'></b></div><i id=i13 style='position:relative;z-index:1'></i></section>"
+                 "<section style='left:240px;top:120px'><div style='clip-path:inset(0)'><b id=b14></b></div></section>", 320, 200);
+    const struct { int x, y; const char* id; int r, g, b; } points[] = {
+        {10, 10, "b0", 255, 0, 0},     // the menu over the next block
+        {70, 10, "b1", 255, 0, 0},     // without a z-index as well
+        {130, 10, "i2", 0, 0, 255},    // z-index 1 under 2, in different parents
+        {190, 10, "b3", 255, 0, 0},    // and 3 over 2
+        {250, 10, "i4", 0, 0, 255},    // 100 stays in its context of 1
+        {10, 70, "i5", 0, 0, 255},     // -1 goes under its parent
+        {70, 70, "b6", 255, 0, 0},     // unless that is the context
+        {130, 70, "i7", 255, 0, 0},    // a context that is not positioned
+        {190, 110, "i8", 255, 0, 0},   // the same by its transform
+        {250, 70, "i9", 255, 0, 0},    // a flex item
+        {10, 130, "b10", 255, 0, 0},   // cut by a wrapper it is lifted out of
+        {10, 150, "i10", 0, 0, 255},
+        {70, 130, "b11", 255, 0, 0},   // fixed
+        {130, 130, "b12", 255, 0, 0},  // a z-index past the range of int
+        {190, 130, "b13b", 0, 255, 0},
+        {250, 130, "", 255, 255, 255}, // clip-path on a box without a height
+    };
+    for (const auto& at : points) {
+        CHECK(p.near(at.x, at.y, at.r, at.g, at.b));
+        CHECK(p.hit(at.x, at.y) == at.id);
+    }
+    // The order follows changes that move nothing.
+    const auto restyle = [&p](const char* id, const char* style) {
+        weva_element_set_attribute(p.doc, weva_document_query(p.doc, id), "style", style);
+    };
+    restyle("#i9", "background:#f00");                                // no longer lifted
+    restyle("#i7b", "margin-top:-40px;opacity:.999");                 // lifted now, and later
+    restyle("#b2", "z-index:3");
+    p.render();
+    CHECK(p.near(250, 70, 0, 0, 255) && p.hit(250, 70) == "i9b");
+    CHECK(p.near(130, 70, 0, 0, 255) && p.hit(130, 70) == "i7b");
+    CHECK(p.near(130, 10, 255, 0, 0) && p.hit(130, 10) == "b2");
+}
+
+// Random pages, changed step by step, against Appendix E written out over the
+// markup: sort every stacking context, then see which box is on top.
+void test_layers_match_appendix_e() {
+    unsigned seed = 11;
+    const auto random = [&seed](unsigned n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+    struct Node {
+        std::vector<int> children;
+        int parent = -1;
+        std::string position, z;
+        bool isolates = false, clips = false;
+        int left = 0, top = 0, width = 0, height = 0;
+        weva_element_t element = 0;
+        double x = 0, y = 0, w = 0, h = 0;
+        bool positioned() const { return position != "static"; }
+        bool context() const { return isolates || (positioned() && z != "auto"); }
+        bool layer() const { return positioned() || isolates; }
+        int level() const { return positioned() && z != "auto" ? std::atoi(z.c_str()) : 0; }
+    };
+    int lifted = 0;
+    for (int round = 0; round < 60; ++round) {
+        std::vector<Node> nodes(1);
+        nodes[0].isolates = true;
+        const auto restyle = [&](Node& n) {
+            const char* positions[] = {"static", "static", "static", "relative", "relative", "absolute"};
+            const char* levels[] = {"auto", "auto", "auto", "0", "1", "2", "3", "-1"};
+            n.position = positions[random(6)];
+            n.z = levels[random(8)];
+            n.isolates = random(8) == 0;
+            n.clips = random(6) == 0;
+            n.left = static_cast<int>(random(40)) - 10;
+            n.top = static_cast<int>(random(40)) - 10;
+            n.width = 20 + static_cast<int>(random(60));
+            n.height = 10 + static_cast<int>(random(50));
+        };
+        const auto grow = [&](const auto& self, int parent, int depth) -> void {
+            for (unsigned n = depth ? random(4) : 3; n > 0; --n) {
+                const int id = static_cast<int>(nodes.size());
+                nodes.emplace_back();
+                nodes[id].parent = parent;
+                nodes[parent].children.push_back(id);
+                restyle(nodes[id]);
+                if (depth < 4) self(self, id, depth + 1);
+            }
+        };
+        grow(grow, 0, 0);
+        const auto style = [&](int i) {
+            const Node& n = nodes[i];
+            return "position:" + n.position + ";z-index:" + n.z + ";left:" + std::to_string(n.left) + "px;top:" +
+                   std::to_string(n.top) + "px;width:" + std::to_string(n.width) + "px;height:" +
+                   std::to_string(n.height) + "px;background:rgb(" + std::to_string(i % 16 * 16) + "," +
+                   std::to_string(i / 16 * 16) + ",0)" + (n.isolates ? ";isolation:isolate" : "") +
+                   (n.clips ? ";overflow:hidden" : "");
+        };
+        const auto markup = [&](const auto& self, int i) -> std::string {
+            std::string out;
+            for (const int c : nodes[i].children)
+                out += "<div id=n" + std::to_string(c) + " style='" + style(c) + "'>" + self(self, c) + "</div>";
+            return out;
+        };
+        // The body would lie over negative layers, being in the flow.
+        Page p("<div style='position:absolute;z-index:0;width:160px;height:120px'>" + markup(markup, 0) + "</div>", 160, 120);
+        for (size_t i = 1; i < nodes.size(); ++i)
+            nodes[i].element = weva_document_query(p.doc, ("#n" + std::to_string(i)).c_str());
+
+        for (int step = 0; step < 6; ++step) {
+            if (step) {
+                const int i = 1 + static_cast<int>(random(static_cast<unsigned>(nodes.size()) - 1));
+                const Node before = nodes[i];
+                restyle(nodes[i]);
+                // Half of the time only what no layout depends on.
+                if (random(2)) {
+                    const bool isolates = nodes[i].isolates;
+                    nodes[i] = before;
+                    nodes[i].isolates = isolates;
+                }
+                const std::string now = style(i);
+                weva_element_set_attribute(p.doc, nodes[i].element, "style", now.c_str());
+                p.render();
+            }
+            for (size_t i = 1; i < nodes.size(); ++i)
+                weva_element_bounds(p.doc, nodes[i].element, &nodes[i].x, &nodes[i].y, &nodes[i].w, &nodes[i].h);
+            std::vector<int> order;
+            const auto flow = [&](const auto& self, int i) -> void {
+                if (i) order.push_back(i);
+                for (const int c : nodes[i].children) if (!nodes[c].layer()) self(self, c);
+            };
+            const auto paint = [&](const auto& self, int context) -> void {
+                std::vector<int> layers;
+                const auto collect = [&](const auto& again, int i) -> void {
+                    for (const int c : nodes[i].children) {
+                        if (nodes[c].layer()) layers.push_back(c);
+                        if (!nodes[c].context()) again(again, c);
+                        lifted += nodes[c].layer() && i != context;
+                    }
+                };
+                collect(collect, context);
+                std::stable_sort(layers.begin(), layers.end(),
+                                 [&](int a, int b) { return nodes[a].level() < nodes[b].level(); });
+                const auto each = [&](bool behind) {
+                    for (const int l : layers) {
+                        if ((nodes[l].level() < 0) != behind) continue;
+                        if (nodes[l].context()) self(self, l);
+                        else flow(flow, l);
+                    }
+                };
+                if (context) order.push_back(context);
+                each(true);
+                for (const int c : nodes[context].children) if (!nodes[c].layer()) flow(flow, c);
+                each(false);
+            };
+            paint(paint, 0);
+            const auto inside = [&](int i, double x, double y) {
+                const Node& n = nodes[i];
+                return x >= n.x && x < n.x + n.w && y >= n.y && y < n.y + n.h;
+            };
+            const auto shown = [&](int i, double x, double y) {
+                if (!inside(i, x, y)) return false;
+                // A clip between an absolute box and its containing block
+                // does not cut it.
+                bool escaping = nodes[i].position == "absolute";
+                for (int a = nodes[i].parent; a > 0; a = nodes[a].parent) {
+                    if (nodes[a].positioned()) escaping = false;
+                    if (!escaping && nodes[a].clips && !inside(a, x, y)) return false;
+                    if (nodes[a].position == "absolute") escaping = true;
+                }
+                return true;
+            };
+            int wrong = 0;
+            for (int y = 3; y < 120; y += 7)
+                for (int x = 3; x < 160; x += 7) {
+                    int top = 0;
+                    for (const int i : order) if (shown(i, x + 0.5, y + 0.5)) top = i;
+                    const int r = top ? top % 16 * 16 : 255, g = top ? top / 16 * 16 : 255, b = top ? 0 : 255;
+                    wrong += !p.near(x, y, r, g, b);
+                    wrong += p.hit(x + 0.5, y + 0.5) != (top ? "n" + std::to_string(top) : "");
+                }
+            CHECK(wrong == 0);
+            if (wrong) {
+                std::printf("     round %d step %d: %s\n", round, step, markup(markup, 0).c_str());
+                return;
+            }
+        }
+    }
+    CHECK(lifted > 500);
 }

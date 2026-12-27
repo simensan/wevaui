@@ -73,6 +73,10 @@ v1 simplifications:
   also qualify. Both-pinned boxes can reflow after their available size resolves.
 - Positioned descendants with `z-index: auto` do **not** create their own
   stacking context (older-spec behavior); `fixed`/`sticky` always do.
+- Layers belong to the nearest stacking context, as in browsers: a `z-index: 5`
+  inside a plain wrapper rises above the wrapper's later siblings, and
+  `z-index: -1` goes under the wrapper's background. Give the wrapper
+  `isolation: isolate` to keep both inside it.
 
 ## Overflow & scrolling
 

@@ -152,13 +152,24 @@ void run_positioning(BoxTree* tree, BoxId root, const LayoutContext& ctx,
 // to the element underneath.
 void paint_order_children(const BoxTree& tree, BoxId container, std::vector<BoxId>* out);
 
-// Collapsed table borders belong below nonnegative positioned descendants.
-// Shared by painting and pointer routing; negative contexts retain their own
-// descendants instead of promoting those descendants through the context.
-bool table_positioned_layer(const Box& box);
-bool table_positioned_isolation(const Box& box);
-bool has_table_positioned_layer(const BoxTree& tree, BoxId root);
-bool has_table_negative_layer(const BoxTree& tree, BoxId root);
+bool stacking_context(const Box& box);
+StackingLayer compute_stacking_layer(const BoxTree& tree, BoxId id);
+// The overflow pass over a box leaves the answer on each of its children.
+inline StackingLayer stacking_layer(const BoxTree& tree, BoxId id) {
+    const Box& b = tree[id];
+    return b.parent != kNoBox && tree[b.parent].subtree_known ? b.stacking : compute_stacking_layer(tree, id);
+}
+
+// A layer in the list its stacking context sorts; `sequence` is tree order.
+struct LayerPlace {
+    StackingLayer at;
+    size_t sequence = 0;
+    bool operator<(const LayerPlace& o) const {
+        if (at.top != o.at.top) return at.top < o.at.top;
+        if (at.z != o.at.z) return at.z < o.at.z;
+        return sequence < o.sequence;
+    }
+};
 
 // Traverses the existing sibling links when they already follow paint order.
 // Otherwise owns one sorted list for this walk. The tree and its styles must
@@ -192,7 +203,11 @@ public:
     Iterator end() const { return {this, sorted_.empty() ? kNoBox : count_, false}; }
     Iterator rbegin() const { return {this, sorted_.empty() ? last_ : count_ - 1, true}; }
     Iterator rend() const { return {this, kNoBox, true}; }
-    int size() const { return count_; }
+    int size() const {
+        int n = 0;
+        for (Iterator i = begin(); i != end(); ++i) ++n;
+        return n;
+    }
 private:
     struct Entry { BoxId id; int z; int sequence; bool positioned_zero; uint64_t top_order; };
     const BoxTree& tree_;
@@ -211,5 +226,7 @@ private:
 void compute_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx);
 // Re-union one ancestor after a subtree changed, using its children's caches.
 void update_visual_overflow(BoxTree* tree, BoxId root, const LayoutContext& ctx);
+// The subtrees of `changed`, then every box above them once.
+void refresh_visual_overflow(BoxTree* tree, const std::vector<BoxId>& changed, const LayoutContext& ctx);
 
 } // namespace weva

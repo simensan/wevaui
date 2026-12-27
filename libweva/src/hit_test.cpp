@@ -83,7 +83,7 @@ bool rounded_box_contains(const BoxTree& tree, BoxId id, const LayoutContext& ct
 bool outside_clip_path(const BoxTree& tree, BoxId id, const LayoutContext& ctx, double bx, double by,
                        double x, double y) {
     const Box& b = tree[id];
-    if (!b.style || b.width <= 0 || b.height <= 0 || b.kind == BoxKind::Text || b.kind == BoxKind::Line ||
+    if (!b.style || b.kind == BoxKind::Text || b.kind == BoxKind::Line ||
         b.kind == BoxKind::AnonymousBlock || b.kind == BoxKind::AnonymousInline) return false;
     const std::string_view raw = get(b.style, WEVA_PROP("clip-path"));
     if (raw.empty() || raw == "none") return false;
@@ -130,43 +130,41 @@ struct Search {
         return copy;
     }
 
-    struct Positioned {
-        BoxId id;
-        double ox, oy;
-        bool blocked;
-        double x, y;
-        size_t sequence;
+    struct Layer : LayerPlace {
+        BoxId id = kNoBox;
+        double ox = 0, oy = 0;
+        bool blocked = false;
+        double x = 0, y = 0;
         std::shared_ptr<const Overflow> overflow;
-        bool own_only = false;
     };
+
+    // Nothing in a subtree is anywhere near the point. A sticky box and one
+    // that leaves a scroller are not where layout put them.
+    bool misses(BoxId id, double ox, double oy, double x, double y) const {
+        const Box& b = tree[id];
+        const double lx = x - ox - b.x, ly = y - oy - b.y;
+        return b.subtree_known && !b.has_sticky &&
+               (lx < b.ink.x0 - 1 || lx > b.ink.x1 + 1 || ly < b.ink.y0 - 1 || ly > b.ink.y1 + 1) &&
+               !subtree_has_overflow_escape(tree, id);
+    }
 
     // Walks a subtree back to front and returns the deepest, latest box that
     // contains the point. `ox`/`oy` is the box's own origin in document
     // coordinates.
     //
     // Backwards because paint goes forwards: the last box drawn is the one on
-    // top, and the first hit found walking in reverse is that box.
+    // top, and the first hit found walking in reverse is that box. `apart` and
+    // `layers` are those of paint_recursive.
     BoxId visit(BoxId id, double ox, double oy, bool blocked, double x, double y,
-                std::vector<Positioned>* table_positioned = nullptr,
-                std::shared_ptr<const Overflow> overflow = {}, bool own_only = false,
-                std::vector<Positioned>* table_negative = nullptr) const {
+                std::shared_ptr<const Overflow> overflow = {}, bool apart = false,
+                std::vector<Layer>* layers = nullptr) const {
         const Box& b = tree[id];
         if (overflow && (b.position == PositionType::Absolute || b.position == PositionType::Fixed)) {
             const BoxId cb = (b.position == PositionType::Absolute
                 ? resolve_absolute_containing_block(tree, id, ctx) : resolve_fixed_containing_block(tree, id, ctx)).box;
             overflow = applicable(overflow, cb, &ox, &oy);
         }
-        if (table_negative && b.position != PositionType::Static && b.z_index && *b.z_index < 0) {
-            table_negative->push_back({id,ox,oy,blocked,x,y,table_negative->size(),overflow});
-            return kNoBox;
-        }
-        std::optional<Positioned> deferred_self;
-        if (table_positioned && table_positioned_layer(b)) {
-            const bool split = !table_positioned_isolation(b) && has_table_positioned_layer(tree,id);
-            Positioned entry{id, ox, oy, blocked, x, y, table_positioned->size(), overflow, split};
-            if (!split) { table_positioned->push_back(std::move(entry)); return kNoBox; }
-            deferred_self = std::move(entry);
-        }
+        const bool lifted_below = b.has_layers || b.negative_below;
         const double bx = ox + b.x + b.sticky_offset_x, by = oy + b.y + b.sticky_offset_y;
         Transform2D local;
         if (local_transform(tree, id, ctx, &local)) {
@@ -180,7 +178,7 @@ struct Search {
         const bool ignore = options.ignore_pointer_events ? false : (b.style ? ignores_pointer(b.style) : blocked);
         const bool clipped_self = overflow && overflow->any_outside;
         if (clipped_self && !subtree_has_overflow_escape(tree, id)) return kNoBox;
-        bool visit_children = !own_only;
+        bool visit_children = true;
         // Keep the clip's owner so a descendant positioned against an external
         // containing block can escape it. Ordinary offscreen branches still prune.
         if (clips_overflow(b)) {
@@ -210,38 +208,44 @@ struct Search {
         // the child list backwards meant a `position: fixed` popover drawn
         // over a later <div> was not clickable anywhere it overlapped it --
         // every click went to the div underneath.
-        const ChildPaintOrder order(tree, id);
-        std::vector<Positioned> local_positioned;
-        std::vector<Positioned> local_negative;
-        const bool owns_positioned = !own_only && !table_positioned &&
-            (b.display == DisplayKind::Table || b.display == DisplayKind::InlineTable) &&
-            tree.table_borders(id) && has_table_positioned_layer(tree, id);
-        auto* positioned = owns_positioned ? &local_positioned : table_positioned;
-        auto* negative = owns_positioned ? &local_negative : table_negative;
-        if (b.position != PositionType::Static && b.z_index && *b.z_index < 0) positioned = nullptr;
-        BoxId ordinary_hit = kNoBox;
-        for (auto i = order.rbegin(); visit_children && i != order.rend(); ++i) {
-            const BoxId hit = visit(*i, cx, cy, ignore, x, y, positioned, overflow, false, negative);
-            if (hit != kNoBox && ordinary_hit == kNoBox) ordinary_hit = hit;
-            if (!positioned && ordinary_hit != kNoBox) return ordinary_hit;
+        std::vector<Layer> own_layers;
+        const bool sorts = !layers && !apart && lifted_below && visit_children &&
+                           (b.layers_cross || tree.table_borders(id));
+        if (layers || sorts) {
+            std::vector<Layer>* into = layers ? layers : &own_layers;
+            if (visit_children) for (const BoxId c : tree.children(id)) {
+                if (misses(c, cx, cy, x, y)) continue;
+                // A cell is hit where its content is painted, though its
+                // background stays under the table's borders.
+                const StackingLayer at = stacking_layer(tree, c);
+                if (at.layer) into->push_back(Layer{{at, into->size()}, c, cx, cy, ignore, x, y, overflow});
+                if (!at.isolates && (tree[c].has_layers || tree[c].negative_below))
+                    visit(c, cx, cy, ignore, x, y, overflow, true, into);
+            }
+            if (layers) return kNoBox;
+            std::sort(own_layers.begin(), own_layers.end());
         }
-        if (deferred_self) {
-            deferred_self->sequence = table_positioned->size();
-            table_positioned->push_back(std::move(*deferred_self));
-        }
-        if (owns_positioned) {
-            // Collected in reverse paint order already; preserve that order
-            // among equal z values while testing higher layers first.
-            std::sort(local_positioned.begin(), local_positioned.end(), [&](const auto& a, const auto& c) {
-                const int az = tree[a.id].z_index.value_or(0), cz = tree[c.id].z_index.value_or(0);
-                return az != cz ? az > cz : a.sequence < c.sequence;
-            });
-            for (const auto& entry : local_positioned) {
-                const BoxId hit = visit(entry.id, entry.ox, entry.oy, entry.blocked, entry.x, entry.y, nullptr, entry.overflow, entry.own_only);
+        const auto layer_hit = [&](bool behind) {
+            for (auto l = own_layers.rbegin(); l != own_layers.rend(); ++l) {
+                if ((l->at.z < 0) != behind) continue;
+                const BoxId hit = visit(l->id, l->ox, l->oy, l->blocked, l->x, l->y, l->overflow, !l->at.isolates);
                 if (hit != kNoBox) return hit;
             }
+            return kNoBox;
+        };
+        if (const BoxId hit = layer_hit(false); hit != kNoBox) return hit;
+        if (visit_children && (apart || sorts)) {
+            for (BoxId c = b.last_child; c != kNoBox; c = tree[c].prev_sibling) {
+                if (misses(c, cx, cy, x, y) || stacking_layer(tree, c).layer) continue;
+                if (const BoxId hit = visit(c, cx, cy, ignore, x, y, overflow, true); hit != kNoBox) return hit;
+            }
+        } else if (visit_children) {
+            const ChildPaintOrder order(tree, id);
+            for (auto i = order.rbegin(); i != order.rend(); ++i) {
+                if (misses(*i, cx, cy, x, y)) continue;
+                if (const BoxId hit = visit(*i, cx, cy, ignore, x, y, overflow); hit != kNoBox) return hit;
+            }
         }
-        if (ordinary_hit != kNoBox) return ordinary_hit;
         const auto self_hit = [&]() -> BoxId {
         // Internal table tracks contribute backgrounds, but cells (or the
         // table when no cell is above it) are the pointer targets. Events on
@@ -253,7 +257,7 @@ struct Search {
                 return kNoBox;
             default: break;
         }
-        if (deferred_self || ignore || clipped_self) return kNoBox;
+        if (ignore || clipped_self) return kNoBox;
         if (!options.include_hidden && b.style && is_invisible(b.style)) return kNoBox;
         if (b.width <= 0 || b.height <= 0) return kNoBox;
         if (x < bx || x >= bx + b.width || y < by || y >= by + b.height) return kNoBox;
@@ -265,19 +269,8 @@ struct Search {
         if (owner != kNoBox && form_is_inert(*tree[owner].element)) return kNoBox;
         return id;
         };
-        const BoxId self = self_hit();
-        if (self != kNoBox) return self;
-        if (owns_positioned) {
-            std::sort(local_negative.begin(),local_negative.end(),[&](const auto& a,const auto& c) {
-                const int az=tree[a.id].z_index.value_or(0),cz=tree[c.id].z_index.value_or(0);
-                return az != cz ? az > cz : a.sequence < c.sequence;
-            });
-            for (const auto& entry : local_negative) {
-                const BoxId hit=visit(entry.id,entry.ox,entry.oy,entry.blocked,entry.x,entry.y,nullptr,entry.overflow);
-                if (hit != kNoBox) return hit;
-            }
-        }
-        return kNoBox;
+        if (const BoxId hit = layer_hit(true); hit != kNoBox) return hit;
+        return self_hit();
     }
 };
 

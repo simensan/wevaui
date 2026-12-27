@@ -5426,6 +5426,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
     }
 
     std::vector<BoxId> paint_changes;
+    std::vector<BoxId> repainted;   // those that no layout has been over
     // Scroll changes the viewport and every descendant's paint coordinates.
     // Feed that input through the existing subtree version propagation.
     if (input_scroll_change != kNoBox) paint_changes.push_back(input_scroll_change);
@@ -5464,6 +5465,7 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
                     changed = doc->tree[changed].parent;
             }
             paint_changes.push_back(changed);
+            if (change.second < Invalidation::Layout) repainted.push_back(changed);
         }
     }
     const bool reset_paint = (pending >= Invalidation::Layout && !subtree_layout) ||
@@ -5473,13 +5475,8 @@ static weva_status update_document(weva_document_t doc, double dt_seconds,
         std::fprintf(stderr, "  paint reset: layout %d entry %d scroll %zu\n",
                      pending >= Invalidation::Layout && !subtree_layout ? 1 : 0,
                      static_cast<int>(pending_at_entry), subtree_layout ? doc->scroll.size() : 0);
-    if (pending == Invalidation::Paint) {
-        for (BoxId id : paint_changes) {
-            compute_visual_overflow(&doc->tree, id, doc->ctx);
-            for (BoxId p = doc->tree[id].parent; p != kNoBox; p = doc->tree[p].parent)
-                update_visual_overflow(&doc->tree, p, doc->ctx);
-        }
-    }
+    if (pending == Invalidation::Paint || subtree_layout)
+        refresh_visual_overflow(&doc->tree, repainted, doc->ctx);
     doc->backend.prepare_reuse(doc->tree, &doc->textures, paint_changes, reset_paint,
                                doc->incremental_layout, subtree_layout);
     if (!publish_paint) {
