@@ -320,6 +320,7 @@
     X(test_blur_matches_scalar) \
     X(test_replaced_img) \
     X(test_replaced_img_bounds) \
+    X(test_abi_incremental_images) \
     X(test_border_image) \
     X(test_border_image_shorthand) \
     X(test_background_shorthand) \

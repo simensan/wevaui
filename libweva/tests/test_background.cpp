@@ -949,6 +949,63 @@ void test_replaced_img() {
     CHECK(near(card.tree[card.find("card")].width, 1));
 }
 
+// A small change beside or on a picture lays out what a fresh page does.
+void test_abi_incremental_images() {
+    const auto reader = [](void*, const char*, uint8_t* out, size_t capacity) -> size_t {
+        if (out && capacity >= sizeof(k_quad_png)) std::memcpy(out, k_quad_png, sizeof(k_quad_png));
+        return sizeof(k_quad_png);
+    };
+    struct Step { const char* target; const char* style; };
+    const Step steps[] = {{"#t", "width:30px;height:12px"}, {"#i", "max-width:9px"}, {"#t", "height:40px"}, {"#i", "min-height:20px"},
+                          {"#t", "width:70px"}, {"#i", "aspect-ratio:2;width:20px"}, {"#i", "margin:auto"}, {"#t", ""}, {"#i", ""}};
+    const std::string html = "<main><section><div id=t></div><div class=p><img id=i src=q.png></div><img src=q.png><b>text</b></section></main>"
+                             "<p>below</p><p>below</p><p>below</p><p>below</p>";
+    const auto open = [&](const std::string& css) {
+        weva_config cfg{};
+        cfg.viewport_width = 200; cfg.viewport_height = 200; cfg.use_user_agent_stylesheet = 1;
+        const weva_document_t doc = weva_document_create(&cfg);
+        weva_document_set_asset_reader(doc, reader, nullptr);
+        weva_document_add_css(doc, css.data(), css.size());
+        CHECK(weva_document_load_html(doc, html.data(), html.size()) == WEVA_OK);
+        return doc;
+    };
+    const auto boxes = [](weva_document_t doc) {
+        weva_element_t all[64];
+        std::string out;
+        const size_t count = weva_document_query_all(doc, "*", all, 64);
+        for (size_t i = 0; i < count; ++i) {
+            double x = 0, y = 0, w = 0, h = 0;
+            weva_element_bounds(doc, all[i], &x, &y, &w, &h);
+            char line[96];
+            std::snprintf(line, sizeof(line), "%.3f,%.3f %.3fx%.3f\n", x, y, w, h);
+            out += line;
+        }
+        return out;
+    };
+    for (const char* layout : {"", "display:flex", "display:flex;height:50px", "display:flex;flex-direction:column", "display:grid",
+                               "display:flex;flex-direction:column;align-items:center", "display:flex;width:80px;aspect-ratio:3",
+                               "display:grid;grid-template-columns:auto 1fr;width:90px", "position:absolute;max-width:60px"}) {
+        for (const char* inner : {"", "display:flex", "display:flex;flex-direction:column;aspect-ratio:3", "height:50%"}) {
+            const std::string css = std::string("body{margin:0;font:10px/12px monospace}img{max-width:100%}section{") + layout + "}.p{" + inner + "}";
+            const weva_document_t live = open(css);
+            CHECK(weva_document_update(live, 0) == WEVA_OK);
+            for (size_t n = 0; n < sizeof(steps) / sizeof(steps[0]); ++n) {
+                weva_element_set_attribute(live, weva_document_query(live, steps[n].target), "style", steps[n].style);
+                CHECK(weva_document_update(live, 0) == WEVA_OK);
+                const weva_document_t fresh = open(css);
+                for (size_t i = 0; i <= n; ++i)
+                    weva_element_set_attribute(fresh, weva_document_query(fresh, steps[i].target), "style", steps[i].style);
+                CHECK(weva_document_update(fresh, 0) == WEVA_OK);
+                const std::string a = boxes(live), b = boxes(fresh);
+                if (a != b) std::printf("  section{%s} .p{%s} step %zu:\n%sfresh:\n%s", layout, inner, n, a.c_str(), b.c_str());
+                CHECK(a == b);
+                weva_document_destroy(fresh);
+            }
+            weva_document_destroy(live);
+        }
+    }
+}
+
 // The 2x2 picture in a 100x60 box, where Chrome puts it: its position and size,
 // and the width of the box.
 void test_replaced_img_bounds() {
