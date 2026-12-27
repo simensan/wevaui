@@ -1,11 +1,17 @@
 #include "check.h"
 #include "weva/animation.h"
+#include "weva/computed_style.h"
 #include "weva/css_properties.h"
+#include "weva/css_value.h"
+#include "weva/paint.h"
 #include "weva/shorthand.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace weva;
 
@@ -19,7 +25,135 @@ std::string mix(const char* from, const char* to, double t) {
     return out;
 }
 
+struct InterpolationCase { const char *property, *from, *to, *quarter, *three_quarters; };
+#include "interpolation_cases.inc"
+
+LayoutContext chrome_window() {
+    LayoutContext ctx;
+    ctx.viewport_width_px = 400;
+    ctx.viewport_height_px = 300;
+    return ctx;
+}
+
+std::string at(const InterpolationCase& c, double t) {
+    std::string out;
+    CHECK(interpolate_property(CssPropertyRegistry::instance().id_of(c.property), c.from, c.to, t, &out, "#080"));
+    return out;
+}
+
+// The words and numbers of a value in a fixed order, so that calc(1% + 2px)
+// is calc(2px + 1%), a colour is one however it is written and 0% is 0px.
+std::vector<std::string> parts_of(std::string text) {
+    std::vector<std::string> out;
+    for (size_t i; (i = text.find("rgb")) != std::string::npos;) {
+        const size_t end = text.find(')', i) + 1;
+        CssParseError error;
+        const CssValuePtr v = parse_css_value(text.substr(i, end - i), &error);
+        CHECK(v && v->kind() == CssValueKind::Color);
+        if (v) {
+            const auto& c = static_cast<const CssColor&>(*v);
+            char name[48];
+            std::snprintf(name, sizeof(name), "color:%d,%d,%d,%.2f", static_cast<int>(c.r), static_cast<int>(c.g),
+                          static_cast<int>(c.b), c.a);
+            out.push_back(name);
+        }
+        text.erase(i, end - i);
+    }
+    for (size_t i = 0; i < text.size();) {
+        const auto part = [&](size_t j) {
+            return std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '.' || text[j] == '%' || text[j] == '-'; };
+        if (!part(i)) { ++i; continue; }
+        size_t end = i;
+        while (end < text.size() && part(end)) ++end;
+        const std::string word = text.substr(i, end - i);
+        i = end;
+        if (word == "red") { out.push_back("color:255,0,0,1.00"); continue; }
+        char* unit = nullptr;
+        const double v = std::strtod(word.c_str(), &unit);
+        char number[48];
+        std::snprintf(number, sizeof(number), "%.2f%s", v, unit);
+        if (unit == word.c_str()) { if (word != "calc") out.push_back(word); }
+        else if (std::fabs(v) >= 0.005) out.push_back(number);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 }   // namespace
+
+void test_interpolation_matches_chrome() {
+    const LayoutContext ctx = chrome_window();
+    const int transform = CssPropertyRegistry::instance().id_of("transform");
+    for (const InterpolationCase& c : kTransforms) {
+        for (const double t : {0.25, 0.75}) {
+            double want[6];
+            CHECK(std::sscanf(t < 0.5 ? c.quarter : c.three_quarters, "matrix(%lf, %lf, %lf, %lf, %lf, %lf)", &want[0],
+                              &want[1], &want[2], &want[3], &want[4], &want[5]) == 6);
+            ComputedStyle style;
+            const std::string value = at(c, t);
+            style.set(transform, value);
+            style.set(CssPropertyRegistry::instance().id_of("transform-origin"), "0 0");
+            Transform2D m;
+            const bool any = resolve_transform(&style, ctx, 16, 100, 50, &m);
+            const double got[6] = {m.a, m.b, m.c, m.d, m.tx, m.ty};
+            const bool same = any && std::equal(got, got + 6, want, [](double a, double b) { return std::fabs(a - b) < 2e-3; });
+            if (!same) std::printf("%s to %s at %g: %s is %g %g %g %g %g %g\n", c.from, c.to, t, value.c_str(), got[0],
+                                   got[1], got[2], got[3], got[4], got[5]);
+            CHECK(same);
+        }
+    }
+    for (const InterpolationCase& c : kLengths) {
+        const double basis = std::string(c.property) == "top" ? 100 : 200;
+        for (const double t : {0.25, 0.75}) {
+            const std::string value = at(c, t);
+            const double got = resolve_length_px(value, -1, ctx, 16, basis);
+            const double want = resolve_length_px(t < 0.5 ? c.quarter : c.three_quarters, -2, ctx, 16, basis);
+            if (!near(got, want, 0.02)) std::printf("%s %s to %s at %g: %s\n", c.property, c.from, c.to, t, value.c_str());
+            CHECK(near(got, want, 0.02));
+        }
+    }
+    for (const InterpolationCase& c : kValues) {
+        for (const double t : {0.25, 0.75}) {
+            const std::string value = at(c, t), want = t < 0.5 ? c.quarter : c.three_quarters;
+            const bool same = parts_of(value) == parts_of(want);
+            if (!same) std::printf("%s %s to %s at %g: %s, Chrome %s\n", c.property, c.from, c.to, t, value.c_str(), want.c_str());
+            CHECK(same);
+        }
+    }
+}
+
+// Where an animation or an easing leaves off is where the next one starts:
+// values this wrote have to be ones it reads, and never grow.
+void test_interpolation_reads_what_it_wrote() {
+    std::string last;
+    for (const auto* list : {kTransforms, kLengths, kValues}) {
+        const size_t count = list == kTransforms ? std::size(kTransforms) : list == kLengths ? std::size(kLengths) : std::size(kValues);
+        for (size_t i = 0; i < count; ++i) {
+            const InterpolationCase& c = list[i];
+            std::string value = at(c, 0.4);
+            const bool jumps = value == c.from;
+            size_t longest = value.size();
+            for (int turn = 0; turn < 12; ++turn) {
+                const InterpolationCase next = {c.property, value.c_str(), turn % 2 ? c.to : c.from, "", ""};
+                std::string then = at(next, 0.3);
+                if (jumps) { CHECK(then == value || then == next.to); }
+                value = std::move(then);
+                longest = std::max(longest, value.size());
+            }
+            if (longest > 240) std::printf("%s %s to %s: %s\n", c.property, c.from, c.to, value.c_str());
+            CHECK(longest <= 240);
+        }
+    }
+    // Overshooting past either end stays a value the property takes.
+    CHECK(mix("0px", "10px", -0.5) == "-5px");
+    const auto shot = [](const char* property, const char* from, const char* to, double t) {
+        return at({property, from, to, "", ""}, t); };
+    CHECK(shot("filter", "blur(0)", "blur(4px)", -0.5) == "blur(0px)");
+    CHECK(shot("filter", "none", "brightness(3)", -2) == "brightness(0)");
+    CHECK(shot("box-shadow", "none", "0 0 4px red", -0.5) == "0px 0px 0px rgba(0, 0, 0, 0)");
+    CHECK(shot("visibility", "hidden", "visible", -0.1) == "hidden" && shot("visibility", "hidden", "visible", 1.1) == "visible");
+    CHECK(shot("grid-template-rows", "0fr", "1fr", -0.2) == "0fr");
+}
 
 // Every shorthand the expander knows has to answer, or transitions that name
 // it would not run.

@@ -644,8 +644,8 @@ Do not make these caches depend on a render serial: data can change before paint
 
 Transitions and CSS keyframes operate on retained style values. Timing supports
 cubic-bezier and step curves, delays, duration and the implemented animation
-state. Numeric compatible-unit values and colors interpolate; unsupported
-function structures can switch discretely. A changing value is classified for
+state. `interpolation.cpp` mixes numbers, lengths, colors, transforms, filters,
+shadows and shapes; anything else switches halfway. A changing value is classified for
 paint/layout invalidation just like an authored mutation. This is not a general
 GPU animation/compositor independent of main-thread layout.
 

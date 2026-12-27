@@ -47,6 +47,7 @@ add_library(weva STATIC
     src/env_attr.cpp
     src/logical.cpp
     src/animation.cpp
+    src/interpolation.cpp
     src/at_property.cpp
     src/keyword_resolver.cpp
     src/binding.cpp

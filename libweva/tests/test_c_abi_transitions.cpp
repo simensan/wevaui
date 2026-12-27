@@ -97,6 +97,33 @@ void test_abi_transition_property_names() {
     }
 }
 
+// A menu that fades and shrinks away can be seen, and pressed, until it is
+// gone, and moves all the way there.
+void test_abi_transition_out_of_sight() {
+    Doc doc("body{margin:0}#a{position:absolute;width:100px;height:100px;transition:opacity 1s linear,visibility 1s linear,"
+            "transform 1s linear}.gone{opacity:0;visibility:hidden;transform:scale(0)}", kHtml);
+    const auto a = weva_document_query(doc.d, "#a");
+    const auto shown = [&](const char* property) {
+        char text[128];
+        weva_element_computed_style(doc.d, a, property, text, sizeof(text));
+        return std::string(text);
+    };
+    weva_element_set_attribute(doc.d, a, "class", "gone");
+    weva_document_update(doc.d, 0);
+    CHECK(shown("visibility") == "visible" && weva_document_element_at(doc.d, 5, 50) == a);
+    weva_document_update(doc.d, .75);
+    CHECK(shown("visibility") == "visible" && shown("transform") == "scale(0.25, 0.25)" && shown("opacity") == "0.25");
+    CHECK(weva_document_element_at(doc.d, 45, 50) == a && weva_document_element_at(doc.d, 30, 50) != a);
+    weva_document_update(doc.d, .3);
+    CHECK(shown("visibility") == "hidden" && weva_document_element_at(doc.d, 50, 50) != a);
+    // And back again, visible from the first moment.
+    weva_element_set_attribute(doc.d, a, "class", "");
+    weva_document_update(doc.d, 0);
+    weva_document_update(doc.d, .25);
+    CHECK(shown("visibility") == "visible" && shown("transform") == "scale(0.25, 0.25)");
+    CHECK(weva_document_element_at(doc.d, 45, 50) == a);
+}
+
 void test_abi_transition_runs() {
     struct EasedReversalCase { const char* easing; double forward; double widths[4]; };
     // Chrome 152 getBoundingClientRect samples; tolerate its 1/64px rounding.

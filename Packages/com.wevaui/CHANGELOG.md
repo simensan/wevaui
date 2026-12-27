@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `transform`, `filter`, `box-shadow`, `text-shadow`, `clip-path`, grid tracks
+  and lengths in different units animate smoothly, as in a browser. They used to
+  switch halfway, so a page that relied on the switch now moves. `visibility`
+  stays visible until a transition to `hidden` ends.
+
 ### Fixed
 - Input: wheel notches that arrive in one frame add up; a press and release in
   one frame is a click; a button pressed in one document is not pressed again

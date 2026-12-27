@@ -62,6 +62,7 @@ void collect_keyframes(const Stylesheet& sheet,
 // `underlying` is the value without this animation, and stands in for a 0% or
 // 100% frame that does not set the property (CSS Animations 1 §3).
 bool keyframe_value_at(const KeyframeAnimation& animation, int property_id, double progress,
-                       const Easing& easing, std::string_view underlying, std::string* out);
+                       const Easing& easing, std::string_view underlying, std::string* out,
+                       std::string_view current_color = {});
 
 }   // namespace weva

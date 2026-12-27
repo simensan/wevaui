@@ -158,7 +158,8 @@ void collect_keyframes(const Stylesheet& sheet, std::map<std::string, KeyframeAn
 }
 
 bool keyframe_value_at(const KeyframeAnimation& animation, int property_id, double progress,
-                       const Easing& easing, std::string_view underlying, std::string* out) {
+                       const Easing& easing, std::string_view underlying, std::string* out,
+                       std::string_view current_color) {
     if (!out) return false;
     const Keyframe* before = nullptr;
     const Keyframe* after = nullptr;
@@ -179,7 +180,8 @@ bool keyframe_value_at(const KeyframeAnimation& animation, int property_id, doub
     const double start = before ? before->offset : 0, end = after ? after->offset : 1;
     if (start >= end) { *out = std::string(from); return true; }
     const Easing& curve = before && before->easing ? *before->easing : easing;
-    return interpolate_property(property_id, from, to, curve((progress - start) / (end - start)), out);
+    return interpolate_property(property_id, from, to, curve((progress - start) / (end - start)), out,
+                                current_color);
 }
 
 }   // namespace weva

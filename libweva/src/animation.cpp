@@ -7,9 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -38,16 +35,6 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
-bool has_list_separator(std::string_view s, char sep) {
-    int depth = 0;
-    for (char c : s) {
-        if (c == '(') ++depth;
-        else if (c == ')') { if (depth > 0) --depth; }
-        else if (depth == 0 && (sep == ' ' ? (c == ' ' || c == '\t') : c == sep)) return true;
-    }
-    return false;
-}
-
 // Splits on a separator at paren depth 0.
 std::vector<std::string_view> split(std::string_view s, char sep) {
     std::vector<std::string_view> out;
@@ -65,119 +52,6 @@ std::vector<std::string_view> split(std::string_view s, char sep) {
     const std::string_view last = trim(s.substr(start));
     if (!last.empty()) out.push_back(last);
     return out;
-}
-
-std::string num(double v) { return css_number_text(v); }
-
-const char* unit_name(CssLengthUnit u) {
-    switch (u) {
-        case CssLengthUnit::Px: return "px";
-        case CssLengthUnit::Em: return "em";
-        case CssLengthUnit::Rem: return "rem";
-        case CssLengthUnit::Percent: return "%";
-        case CssLengthUnit::Vh: return "vh";
-        case CssLengthUnit::Vw: return "vw";
-        case CssLengthUnit::Vmin: return "vmin";
-        case CssLengthUnit::Vmax: return "vmax";
-        case CssLengthUnit::Pt: return "pt";
-        case CssLengthUnit::Pc: return "pc";
-        case CssLengthUnit::In: return "in";
-        case CssLengthUnit::Cm: return "cm";
-        case CssLengthUnit::Mm: return "mm";
-        case CssLengthUnit::Ch: return "ch";
-        case CssLengthUnit::Ex: return "ex";
-        default: return nullptr;   // a unit with no round trip is left discrete
-    }
-}
-
-const char* angle_unit_name(CssAngleUnit u) {
-    switch (u) {
-        case CssAngleUnit::Deg: return "deg";
-        case CssAngleUnit::Rad: return "rad";
-        case CssAngleUnit::Grad: return "grad";
-        case CssAngleUnit::Turn: return "turn";
-    }
-    return nullptr;
-}
-
-double lerp(double a, double b, double t) { return a + (b - a) * t; }
-
-// From a bare 0 to a length or a percentage, at `share` of the way.
-bool interpolate_from_zero(const CssValue& zero, const CssValue& v, double share, std::string* out) {
-    if (zero.kind() != CssValueKind::Number || static_cast<const CssNumber&>(zero).value != 0) return false;
-    if (v.kind() == CssValueKind::Percentage) {
-        *out = num(static_cast<const CssPercentage&>(v).value * share) + "%";
-        return true;
-    }
-    if (v.kind() != CssValueKind::Length) return false;
-    const auto& length = static_cast<const CssLength&>(v);
-    const char* unit = unit_name(length.unit);
-    if (unit) *out = num(length.value * share) + unit;
-    return unit != nullptr;
-}
-
-// One value, when both sides are the same kind and that kind has a meaningful
-// midpoint. Returns false for everything else, which the caller turns into a
-// discrete flip.
-bool interpolate_one(const CssValue& a, const CssValue& b, double t, bool zero_is_length, std::string* out) {
-    if (a.kind() != b.kind())
-        return zero_is_length && (interpolate_from_zero(a, b, t, out) || interpolate_from_zero(b, a, 1 - t, out));
-    switch (a.kind()) {
-        case CssValueKind::Number:
-            *out = num(lerp(static_cast<const CssNumber&>(a).value,
-                            static_cast<const CssNumber&>(b).value, t));
-            return true;
-        case CssValueKind::Percentage:
-            *out = num(lerp(static_cast<const CssPercentage&>(a).value,
-                            static_cast<const CssPercentage&>(b).value, t)) + "%";
-            return true;
-        case CssValueKind::Length: {
-            const auto& la = static_cast<const CssLength&>(a);
-            const auto& lb = static_cast<const CssLength&>(b);
-            // Mixed units need a resolution context this does not have -- `1em`
-            // to `20px` depends on the font size. Same-unit is the case that
-            // covers real stylesheets, and the rest stays discrete rather than
-            // guessing.
-            if (la.unit != lb.unit) return false;
-            const char* u = unit_name(la.unit);
-            if (!u) return false;
-            *out = num(lerp(la.value, lb.value, t)) + u;
-            return true;
-        }
-        case CssValueKind::Angle: {
-            const auto& aa = static_cast<const CssAngle&>(a);
-            const auto& ab = static_cast<const CssAngle&>(b);
-            if (aa.unit != ab.unit) return false;
-            const char* u = angle_unit_name(aa.unit);
-            if (!u) return false;
-            *out = num(lerp(aa.value, ab.value, t)) + u;
-            return true;
-        }
-        case CssValueKind::Color: {
-            const auto& ca = static_cast<const CssColor&>(a);
-            const auto& cb = static_cast<const CssColor&>(b);
-            // Premultiplied, so a fade to `transparent` does not travel through
-            // black on the way: `transparent` is rgba(0,0,0,0), and mixing its
-            // UNpremultiplied channels darkens everything it touches.
-            const double aa = ca.a, ba = cb.a;
-            const double alpha = lerp(aa, ba, t);
-            const auto channel = [&](double x, double y) {
-                if (alpha <= 0) return 0.0;
-                return lerp(x * aa, y * ba, t) / alpha;
-            };
-            const auto byte = [](double v) {
-                return static_cast<int>(std::lround(std::clamp(v, 0.0, 255.0)));
-            };
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "rgba(%d, %d, %d, %s)",
-                          byte(channel(ca.r, cb.r)), byte(channel(ca.g, cb.g)),
-                          byte(channel(ca.b, cb.b)), num(alpha).c_str());
-            *out = buf;
-            return true;
-        }
-        default:
-            return false;
-    }
 }
 
 }   // namespace
@@ -283,61 +157,6 @@ bool parse_easing(std::string_view raw, Easing* out) {
 
 bool parse_time_seconds(std::string_view raw, double* out) {
     return out && css_time(raw, out);
-}
-
-bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out) {
-    // In these a number means something else than a length of that many px.
-    static const int kTakesBoth[] = {
-        CssPropertyRegistry::instance().id_of("line-height"),
-        CssPropertyRegistry::instance().id_of("tab-size"),
-        CssPropertyRegistry::instance().id_of("border-image-width"),
-        CssPropertyRegistry::instance().id_of("border-image-outset"),
-    };
-    const bool takes_both = std::find(std::begin(kTakesBoth), std::end(kTakesBoth), property_id) != std::end(kTakesBoth);
-    return interpolate_css(from, to, t, out, !takes_both);
-}
-
-bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out, bool zero_is_length) {
-    if (!out) return false;
-    from = trim(from);
-    to = trim(to);
-    if (from == to) { *out = std::string(to); return true; }
-
-    // The discrete rule, which is also the fallback for everything that cannot
-    // be mixed: CSS Transitions L1 §4 flips at the halfway point.
-    const auto discrete = [&] {
-        *out = std::string(t < 0.5 ? from : to);
-        return true;
-    };
-    if (from.empty() || to.empty()) return discrete();
-
-    // Lists interpolate item by item when they have the same shape, which is
-    // what carries `padding: 4px 8px` and a multi-stop shadow. A different
-    // length means a different shape, and that is discrete.
-    for (const char sep : {',', ' '}) {
-        // Scalar endpoints (including functions with internal separators)
-        // cannot form matching multi-item lists. Avoid four temporary vectors.
-        if (!has_list_separator(from, sep) || !has_list_separator(to, sep)) continue;
-        const std::vector<std::string_view> a = split(from, sep);
-        const std::vector<std::string_view> b = split(to, sep);
-        if (a.size() < 2 || a.size() != b.size()) continue;
-        std::string joined;
-        for (size_t i = 0; i < a.size(); ++i) {
-            std::string piece;
-            if (!interpolate_css(a[i], b[i], t, &piece, zero_is_length)) return discrete();
-            if (i) joined += (sep == ',' ? ", " : " ");
-            joined += piece;
-        }
-        *out = joined;
-        return true;
-    }
-
-    CssParseError err;
-    const CssValuePtr va = parse_css_value(from, &err);
-    const CssValuePtr vb = parse_css_value(to, &err);
-    if (!va || !vb) return discrete();
-    if (interpolate_one(*va, *vb, t, zero_is_length, out)) return true;
-    return discrete();
 }
 
 const std::vector<int>& longhands_of(int property_id) {

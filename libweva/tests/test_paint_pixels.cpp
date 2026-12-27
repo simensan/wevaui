@@ -532,3 +532,16 @@ void test_numbers_written_as_functions() {
         CHECK(same);
     }
 }
+
+// drop-shadow() takes its colour first or last, and without one the text
+// colour; its lengths, and a blur's, may be calc().
+void test_filter_arguments() {
+    const Page p(
+        "<style>div{position:absolute;width:20px;height:20px;background:#00f;color:#0f0}</style>"
+        "<div style='left:20px;top:20px;filter:drop-shadow(red 30px 0)'></div>"
+        "<div style='left:100px;top:20px;filter:drop-shadow(30px 0)'></div>"
+        "<div style='left:180px;top:20px;filter:drop-shadow(calc(10px + 1em) 0 0 rgb(255 0 0))'></div>"
+        "<div style='left:20px;top:80px;filter:blur(calc(2px * 2))'></div>");
+    CHECK(p.near(60, 30, 255, 0, 0) && p.near(140, 30, 0, 255, 0) && p.near(216, 30, 255, 0, 0));
+    CHECK(p.near(18, 90, 166, 166, 255, 12));
+}

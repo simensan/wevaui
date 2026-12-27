@@ -37,21 +37,21 @@ bool parse_time_seconds(std::string_view raw, double* out);
 
 // The value `t` of the way from `from` to `to`, formatted as CSS.
 //
-// Covers what UI actually transitions: colours, lengths and angles that share
-// a unit, plain numbers and percentages, and space- or comma-separated lists
-// of those -- which is what carries `padding: 4px 8px` and a two-stop
-// `box-shadow`. Anything else is DISCRETE: CSS Transitions L1 §4 says such a
-// property flips at the halfway point, and that is what happens here.
-//
-// Returns false when neither side parses at all, so a caller can leave the
-// declared value in place rather than write something worse than it.
+// Mixes colours, lengths and angles that share a unit, plain numbers and
+// percentages, and space- or comma-separated lists of those. Anything else is
+// DISCRETE: CSS Transitions L1 §4 says such a value flips at the halfway
+// point, and that is what happens here.
 //
 // `zero_is_length`: a bare 0 mixes with a length or a percentage.
 bool interpolate_css(std::string_view from, std::string_view to, double t, std::string* out,
                      bool zero_is_length = true);
-// The same for a given property. `line-height: 0` is a multiplier and does not
-// mix with `20px`.
-bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out);
+// The same for a given property, with what only the property can say: a
+// transform, a filter or a shadow list mixes with `none`, sizes and offsets mix
+// across units through calc(), z-index stays an integer, and visibility is
+// visible all the way. `current_color` is what currentcolor means there, for a
+// shadow that changes to or from another colour.
+bool interpolate_property(int property_id, std::string_view from, std::string_view to, double t, std::string* out,
+                          std::string_view current_color = {});
 
 // The longhands a shorthand sets, and none for any other property: what an
 // entry of `transition-property` covers besides itself.

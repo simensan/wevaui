@@ -3,8 +3,8 @@
 [← Back to index](index.md)
 
 CSS transitions animate changed styles; `@keyframes` animations run on the
-document's animation clock. The current core supports a limited interpolation
-surface, so check the value types below before relying on smooth motion.
+document's animation clock. Most values move smoothly, as in a browser; the
+table below lists what does not.
 
 ## Transitions
 
@@ -50,10 +50,19 @@ The multi-point `linear(...)` function is not implemented, including in longhand
 | Values | Current interpolation |
 |---|---|
 | Numbers and percentages | Numeric interpolation |
-| Lengths and angles | Smooth when both endpoints use the same supported unit, or one is a bare `0`; mixed units switch discretely |
+| Lengths and angles | Smooth between the same unit, or from a bare `0` |
+| Sizes, `inset` sides, margins, padding, gaps, `flex-basis`, `translate` | Smooth between any units, percentages and sums in `calc()`. Not to or from `auto` or another keyword |
+| `transform` | Function by function while both lists have the same kinds in the same order, else as matrices; `none` is no effect. A list that needs matrices must not turn or skew before a percentage, and `rotateX()`, `rotateY()` and `rotate3d()` mix only with their own kind |
+| `rotate`, `scale` | Smooth, also to and from `none` |
+| `filter`, `backdrop-filter` | Smooth when one list begins with the other's functions; `none` is no effect |
+| `box-shadow`, `text-shadow` | Shadow by shadow; a missing one grows from nothing. An `inset` shadow does not mix with an outer one |
+| `clip-path` | The same shape on both sides; a polygon needs the same number of points |
+| `grid-template-columns`, `grid-template-rows` | Lists of plain tracks of one length, including `fr` |
+| `z-index`, `order` | Whole numbers |
+| `visibility` | Visible all the way while one end is, so a menu that fades out stays until it is gone |
 | Colors | Premultiplied sRGB interpolation, not OKLab |
-| Matching comma/space lists | Each item follows these rules; unsupported items switch discretely |
-| Function values such as `transform`, gradients, filters and `clip-path` | Discrete; no transform matrix decomposition or per-stop gradient interpolation |
+| Other matching comma/space lists | Each item follows these rules |
+| Gradients, keywords, everything else | Discrete |
 
 Unsupported or mismatched values switch at the midpoint. Start with opacity,
 same-unit dimensions and colors when you need smooth transitions. A property

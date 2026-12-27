@@ -118,6 +118,8 @@
     X(test_logical_vs_physical_order) \
     X(test_logical_before_substitution) \
     X(test_css_property_index) \
+    X(test_interpolation_matches_chrome) \
+    X(test_interpolation_reads_what_it_wrote) \
     X(test_shorthand_longhands) \
     X(test_easing_curves) \
     X(test_keyframes_parsing) \
@@ -354,6 +356,7 @@
     X(test_background_position_offsets) \
     X(test_decorations_reach_into_a_clip) \
     X(test_numbers_written_as_functions) \
+    X(test_filter_arguments) \
     X(test_text_decoration_layers) \
     X(test_background_clip_text_reaches_nested_text) \
     X(test_clips_agree_between_paint_and_hits) \
@@ -562,6 +565,7 @@
     X(test_abi_hit_testing_opt_out) \
     X(test_abi_hover_active_focus) \
     X(test_abi_transition_property_names) \
+    X(test_abi_transition_out_of_sight) \
     X(test_abi_transition_runs) \
     X(test_transition_shorthand_lists) \
     X(test_abi_query_and_bounds) \

@@ -1100,44 +1100,6 @@ bool parse_transform_uncached(const ComputedStyle* style, const LayoutContext& c
     return true;
 }
 
-// ---- text-shadow (CSS Text Decoration L3 §4) ------------------------------
-
-struct TextShadow {
-    double x = 0, y = 0, blur = 0;
-    LinearColor color;
-};
-
-std::vector<TextShadow> parse_text_shadows(const ComputedStyle* style, const LayoutContext& ctx,
-                                           double font_size, const LinearColor& current) {
-    std::vector<TextShadow> out;
-    const std::string_view raw = get(style, WEVA_PROP("text-shadow"));
-    if (raw.empty() || raw == "none") return out;
-    for (std::string_view layer : split_shadow_list(raw, ',')) {
-        TextShadow sh;
-        sh.color = current;
-        std::vector<double> lengths;
-        for (std::string_view tok : split_shadow_list(layer, ' ')) {
-            const ResolvedLength r = resolve_length(tok, ctx, font_size, std::nullopt);
-            if (r.kind == LengthKind::Length) { lengths.push_back(r.pixels); continue; }
-            if (tok == "currentcolor" || tok == "currentColor") continue;
-            CssParseError err;
-            CssValuePtr v = parse_css_value(tok, &err);
-            if (v && v->kind() == CssValueKind::Color) {
-                const auto& c = static_cast<const CssColor&>(*v);
-                sh.color = LinearColor::from_srgb(c.r, c.g, c.b, c.a);
-                continue;
-            }
-            return {};
-        }
-        if (lengths.size() < 2) return {};
-        sh.x = lengths[0];
-        sh.y = lengths[1];
-        if (lengths.size() > 2) sh.blur = std::max(0.0, lengths[2]);
-        if (sh.color.a > 0) out.push_back(sh);
-    }
-    return out;
-}
-
 float srgb_to_linear_f(float v) {
     if (v <= 0) return 0;
     if (v >= 1) return 1;
@@ -1161,15 +1123,19 @@ double blur_filter_radius(const ComputedStyle* style, const LayoutContext& ctx, 
     const std::string_view raw = get(style, property);
     const size_t at = raw.find("blur(");
     if (at == std::string_view::npos) return 0;
-    const size_t close = raw.find(')', at);
-    if (close == std::string_view::npos) return 0;
+    size_t close = at + 5;
+    for (int depth = 1; close < raw.size(); ++close) {
+        if (raw[close] == '(') ++depth;
+        else if (raw[close] == ')' && --depth == 0) break;
+    }
+    if (close == raw.size()) return 0;
     std::string_view arg = raw.substr(at + 5, close - at - 5);
     while (!arg.empty() && arg.front() == ' ') arg.remove_prefix(1);
     const ResolvedLength r = resolve_length(arg, ctx, font_size, std::nullopt);
     return r.kind == LengthKind::Length ? std::max(0.0, r.pixels) : 0;
 }
 
-// ---- box-shadow (CSS Backgrounds L3 §7.1) --------------------------------
+// ---- box-shadow (CSS Backgrounds L3 §7.1), text-shadow and drop-shadow() ---
 
 struct Shadow {
     double x = 0, y = 0, blur = 0, spread = 0;
@@ -1194,43 +1160,59 @@ std::vector<std::string_view> split_shadow_list(std::string_view s, char sep) {
     return out;
 }
 
+bool ci_equal(std::string_view a, std::string_view b);   // defined with the form controls below
+
 // `[inset] <x> <y> [<blur> [<spread>]] [<color>]`, colour anywhere; a missing
-// colour is currentcolor. Anything unreadable drops the whole list, as the
-// cascade would.
-std::vector<Shadow> parse_box_shadows(const ComputedStyle* style, const LayoutContext& ctx,
-                                      double font_size, const LinearColor& current) {
+// colour is currentcolor.
+bool read_shadow(std::string_view text, const LayoutContext& ctx, double font_size, const LinearColor& current,
+                 Shadow* out) {
+    out->color = current;
+    double lengths[4] = {0, 0, 0, 0};
+    size_t count = 0;
+    for (std::string_view tok : split_shadow_list(text, ' ')) {
+        if (tok == "inset") { out->inset = true; continue; }
+        const ResolvedLength r = resolve_length(tok, ctx, font_size, std::nullopt);
+        if (r.kind == LengthKind::Length) {
+            if (count == 4) return false;
+            lengths[count++] = r.pixels;
+            continue;
+        }
+        if (ci_equal(tok, "currentcolor")) continue;
+        CssParseError err;
+        CssValuePtr v = parse_css_value(tok, &err);
+        if (!v || v->kind() != CssValueKind::Color) return false;
+        const auto& c = static_cast<const CssColor&>(*v);
+        out->color = LinearColor::from_srgb(c.r, c.g, c.b, c.a);
+    }
+    out->x = lengths[0];
+    out->y = lengths[1];
+    out->blur = std::max(0.0, lengths[2]);
+    out->spread = lengths[3];
+    return count >= 2;
+}
+
+// Anything unreadable drops the whole list, as the cascade would.
+std::vector<Shadow> parse_shadows(const ComputedStyle* style, PropertyName property, const LayoutContext& ctx,
+                                  double font_size, const LinearColor& current) {
     std::vector<Shadow> out;
-    const std::string_view raw = get(style, WEVA_PROP("box-shadow"));
+    const std::string_view raw = get(style, property);
     if (raw.empty() || raw == "none") return out;
     for (std::string_view layer : split_shadow_list(raw, ',')) {
         Shadow sh;
-        sh.color = current;
-        bool has_color = false;
-        std::vector<double> lengths;
-        for (std::string_view tok : split_shadow_list(layer, ' ')) {
-            if (tok == "inset") { sh.inset = true; continue; }
-            const ResolvedLength r = resolve_length(tok, ctx, font_size, std::nullopt);
-            if (r.kind == LengthKind::Length) { lengths.push_back(r.pixels); continue; }
-            if (tok == "currentcolor" || tok == "currentColor") { has_color = true; continue; }
-            CssParseError err;
-            CssValuePtr v = parse_css_value(tok, &err);
-            if (v && v->kind() == CssValueKind::Color) {
-                const auto& c = static_cast<const CssColor&>(*v);
-                sh.color = LinearColor::from_srgb(c.r, c.g, c.b, c.a);
-                has_color = true;
-                continue;
-            }
-            return {};
-        }
-        (void)has_color;
-        if (lengths.size() < 2) return {};
-        sh.x = lengths[0];
-        sh.y = lengths[1];
-        if (lengths.size() > 2) sh.blur = std::max(0.0, lengths[2]);
-        if (lengths.size() > 3) sh.spread = lengths[3];
+        if (!read_shadow(layer, ctx, font_size, current, &sh)) return {};
         if (sh.color.a > 0) out.push_back(sh);
     }
     return out;
+}
+
+std::vector<Shadow> parse_box_shadows(const ComputedStyle* style, const LayoutContext& ctx,
+                                      double font_size, const LinearColor& current) {
+    return parse_shadows(style, WEVA_PROP("box-shadow"), ctx, font_size, current);
+}
+
+std::vector<Shadow> parse_text_shadows(const ComputedStyle* style, const LayoutContext& ctx,
+                                       double font_size, const LinearColor& current) {
+    return parse_shadows(style, WEVA_PROP("text-shadow"), ctx, font_size, current);
 }
 
 BorderRadii grow_radii(const BorderRadii& r, double d) {
@@ -1689,7 +1671,6 @@ struct PaintState {
     Rect text_clip_area;
 };
 
-bool ci_equal(std::string_view a, std::string_view b);
 std::string_view trim_view(std::string_view s);
 std::vector<std::string_view> split_ws(std::string_view s);
 
@@ -1766,41 +1747,10 @@ bool parse_color_filter(const ComputedStyle* style, const LayoutContext& ctx, do
             f.m[2][0] = 0.213f - c * 0.213f - sn * 0.787f; f.m[2][1] = 0.715f - c * 0.715f + sn * 0.715f; f.m[2][2] = 0.072f + c * 0.928f + sn * 0.072f;
         } else if (name == "drop-shadow") {
             colour = false;
-            // <offset-x> <offset-y> [<blur>]? <color>? — parsed like a box-shadow
-            // without spread; the box's border box stands in for its alpha
-            // shape, which is right for a card and rough for text.
-            const std::vector<std::string_view> parts = split_ws(arg);
+            // Like a box-shadow without spread; the box's border box stands in
+            // for its alpha shape, which is right for a card and rough for text.
             Shadow sh;
-            sh.color = LinearColor(0, 0, 0, 1);
-            std::vector<double> lengths;
-            std::string colour_text;
-            for (size_t k = 0; k < parts.size(); ++k) {
-                const ResolvedLength r = resolve_length(parts[k], ctx, font_size, std::nullopt);
-                if (r.kind == LengthKind::Length && lengths.size() < 3 &&
-                    (std::isdigit(static_cast<unsigned char>(parts[k][0])) || parts[k][0] == '-' ||
-                     parts[k][0] == '.' || parts[k][0] == '+')) {
-                    lengths.push_back(r.pixels);
-                } else {
-                    // The colour may itself contain spaces: rejoin the rest.
-                    for (size_t q = k; q < parts.size(); ++q) {
-                        if (!colour_text.empty()) colour_text += ' ';
-                        colour_text += std::string(parts[q]);
-                    }
-                    break;
-                }
-            }
-            if (lengths.size() >= 2) {
-                sh.x = lengths[0];
-                sh.y = lengths[1];
-                if (lengths.size() > 2) sh.blur = lengths[2];
-                if (!colour_text.empty()) {
-                    CssParseError err;
-                    CssValuePtr v = parse_css_value(colour_text, &err);
-                    if (v && v->kind() == CssValueKind::Color) {
-                        const auto& c = static_cast<const CssColor&>(*v);
-                        sh.color = LinearColor::from_srgb(c.r, c.g, c.b, c.a);
-                    }
-                }
+            if (read_shadow(arg, ctx, font_size, resolve_color(style, "color"), &sh)) {
                 if (drop_shadows) drop_shadows->push_back(sh);
                 any = true;
             }
@@ -1844,7 +1794,6 @@ void push_clip(PaintState* state, std::vector<ClipPoint> polygon, BoxId overflow
 // like any other; percentages against the box's width (x) or height (y),
 // and for a circle's radius against sqrt(w^2 + h^2) / sqrt(2).
 
-bool ci_equal(std::string_view a, std::string_view b);   // defined with the form controls below
 
 // Clears `valid` for anything but a length or percentage.
 double clip_len(std::string_view raw, const LayoutContext& ctx, double font_size, double basis, bool* valid) {
@@ -3158,7 +3107,7 @@ void color_text_from_background(const BoxTree& tree, BoxId owner, const Rect& ar
 // textured quad. Better and cheaper: one draw instead of twenty-five.
 void paint_blurred_text_shadow(std::string_view text, double x, double baseline_y,
                                double font_size, double letter_spacing, const FaceHandle& face,
-                               const TextShadow& sh, const PaintContext& paint, double opacity,
+                               const Shadow& sh, const PaintContext& paint, double opacity,
                                const Transform2D* xf, const ClipNode* clip,
                                const ColorFilter* filter) {
     if (!paint.font || !paint.atlas || !paint.backend || text.empty()) return;
@@ -4138,7 +4087,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
                 v.position.y = static_cast<float>(y + along + dy);
             }
         };
-        for (const TextShadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
+        for (const Shadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
             if (sh.blur <= 0) {
                 Mesh shadow;
                 build_text_geometry(b.text, 0, rotated_baseline, b.font_size, sh.color, paint,
@@ -4194,7 +4143,7 @@ void paint_recursive(const BoxTree& tree, BoxId id, const LayoutContext& ctx, do
         const FaceHandle run_face = face_for_run(b, ctx, paint);
         // text-shadow first, under the glyphs: the offset run in the shadow
         // colour, blurred with sigma = blur / 2.
-        for (const TextShadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
+        for (const Shadow& sh : parse_text_shadows(b.style, ctx, b.font_size, text_color)) {
             if (sh.blur <= 0) {
                 Mesh shadow;
                 build_text_geometry(b.text, x + sh.x, baseline + sh.y, b.font_size, sh.color, paint,

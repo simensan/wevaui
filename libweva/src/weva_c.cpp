@@ -801,12 +801,13 @@ struct RunningTransition {
     // Where it is now. Before the delay it holds `from`; after the duration it
     // IS `to`, exactly -- a transition that lands near its declared value
     // rather than on it leaves the document subtly wrong for good.
-    std::string value_now(bool* finished) const {
+    // `current` is what currentcolor means on the element.
+    std::string value_now(bool* finished, std::string_view current) const {
         const double t = elapsed - delay;
         if (t < 0) { *finished = false; return from; }
         if (t >= duration) { *finished = true; return to; }
         std::string out;
-        if (!interpolate_property(property_id, from, to, easing(t / duration), &out)) { *finished = true; return to; }
+        if (!interpolate_property(property_id, from, to, easing(t / duration), &out, current)) { *finished = true; return to; }
         *finished = false;
         return out;
     }
@@ -1184,7 +1185,7 @@ struct StyleMap : StyleProvider {
                 for (const int id : animation.properties) {
                     auto& result = composed[id];
                     std::string value;
-                    keyframe_value_at(animation, id, progress, easing, underlying(id, result), &value);
+                    keyframe_value_at(animation, id, progress, easing, underlying(id, result), &value, live->get("color"));
                     result.pending = std::move(value);
                     result.active = true;
                 }
@@ -1361,7 +1362,7 @@ struct StyleMap : StyleProvider {
             for (size_t i = 0; i < list.size();) {
                 list[i].elapsed += dt;
                 bool finished = false;
-                const std::string now = list[i].value_now(&finished);
+                const std::string now = list[i].value_now(&finished, live->get("color"));
                 // Delays and stepped timing can hold an unchanged value for
                 // many frames. Advance the clock without invalidating output.
                 if (live->get(list[i].property_id) != now) {
@@ -1573,7 +1574,7 @@ struct StyleMap : StyleProvider {
                     // where it is, which is what stops a hover flicker from
                     // snapping.
                     bool finished = false;
-                    const std::string current = t.value_now(&finished);
+                    const std::string current = t.value_now(&finished, live->get("color"));
                     if (target == t.reversing_start) {
                         const double progress = t.duration > 0 ?
                             std::clamp((t.elapsed - t.delay) / t.duration, 0.0, 1.0) : 1.0;
@@ -1624,7 +1625,7 @@ struct StyleMap : StyleProvider {
         if (running) {
             for (const RunningTransition& t : *running) {
                 bool finished = false;
-                live->set(t.property_id, t.value_now(&finished));
+                live->set(t.property_id, t.value_now(&finished, live->get("color")));
             }
         }
 
