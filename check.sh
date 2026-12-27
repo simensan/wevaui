@@ -87,6 +87,13 @@ fi
 step() { printf '\n=== %s ===\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 skip() { printf 'skip  %s\n' "$1"; skipped=$((skipped + 1)); }
+# An incremental build only warns about what it compiles; --clean covers it all.
+no_warnings() {
+    local count; count=$(grep -c "warning:" "$2")
+    [ "$count" -eq 0 ] && return
+    fail "$1: $count compiler warning(s)"
+    grep "warning:" "$2" | sort -u | head -5
+}
 
 if [ "$clean" -eq 1 ]; then
     step "clean build"
@@ -124,6 +131,7 @@ if ! ( cd "$GCC" && ninja ) > $LOGS/build.log 2>&1; then
     exit 1 # A stale binary must not supply evidence after a failed build.
 else
     echo "release ok"
+    no_warnings "release build" $LOGS/build.log
 fi
 
 # ---- complete core suite -------------------------------------------------
@@ -149,6 +157,7 @@ if [ -f "$CLANG/CMakeCache.txt" ]; then
         fail "sanitizer configure/build"
         tail -20 $LOGS/san-build.log
     else
+        no_warnings "sanitizer build" $LOGS/san-build.log
         # Include retained/full sample mutations, allocation guards and CLI
         # checks, and require the expected ASan/UBSan positive-control reports.
         if WEVA_INCREMENTAL_CORPUS="$SAMPLES" ctest --test-dir "$CLANG" \
